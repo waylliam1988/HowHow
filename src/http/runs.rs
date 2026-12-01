@@ -251,9 +251,6 @@ async fn stop(State(app): State<Arc<Application>>, Path(id): Path<String>) -> Ap
         app.publish(&handle, &owner).await?;
     }
     let response = json!(owner.runs.iter().find(|run| run.id == run_id));
-    let parent_id = owner.id.0.clone();
-    drop(owner);
-    crate::interaction::cancel_children(&app, &parent_id).await;
     Ok(Json(response))
 }
 

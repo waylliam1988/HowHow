@@ -30,7 +30,6 @@ def check_startup_recovery(browser, url, sid):
         assert response.value.status == 401
         error = page.locator("#startup-error")
         expect(error.get_by_role("alert")).to_contain_text("操作者认证失效")
-        expect(page.locator(".howhow-plan-dock")).to_be_hidden()
         expect(page.locator("#draft")).to_have_attribute("contenteditable", "false")
         expect(page.locator("#send")).to_be_disabled()
         expect(page.locator('#send svg[data-icon="primary-send"]')).to_be_visible()
@@ -59,7 +58,7 @@ def main():
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel="msedge", headless=True)
             check_startup_recovery(browser, client.url, sid)
-            checks.append({"check": "启动 401 时隐藏空计划、保留发送图标，刷新后恢复对话与草稿"})
+            checks.append({"check": "启动 401 时保留发送图标，刷新后恢复对话与草稿"})
             context = browser.new_context(viewport={"width": 1440, "height": 1000}, device_scale_factor=1, color_scheme="light")
             context.add_init_script(f"""
                 if (!localStorage.getItem('howhow.last-session')) {{

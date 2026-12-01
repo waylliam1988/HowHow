@@ -209,7 +209,7 @@ history = createHistory({ getSessionId: () => current?.id,
   notify,
   canRead: () => !layout.geometry()?.drawerOpen && !layout.geometry()?.fullscreen && !document.querySelector('dialog[open]'),
 });
-const questionComposer = createQuestionComposer({ onRestoreFocus: composer.focus });
+const questionComposer = createQuestionComposer({ onRestoreFocus: composer.focus, onStop: composer.stop });
 const timeline = createTimeline(requiredElement('#timeline'), {
   onWithdraw: message => composer.withdraw(message), onRestore: message => composer.restore(message),
   hasRestored: composer.hasRestored,
@@ -224,7 +224,7 @@ const timeline = createTimeline(requiredElement('#timeline'), {
   openQuestion: questionComposer.open,
 });
 const sessionViews = createSessionViews({
-  onSession: renderSnapshot, openSession, notify, openTool: id => rightbar.openTool(id),
+  notify, openTool: id => rightbar.openTool(id),
   openGit: () => { sessionPanel.dismissOverlay(); rightbar.openGit(); },
   draftChangeRequest: () => {
     sessionPanel.dismissOverlay();
@@ -236,7 +236,7 @@ attachments=createAttachments({getSession:()=>current,notify,changed:()=>compose
 queuedInput=createQueuedInput({getSession:()=>current,onSession:renderSnapshot,notify,onModeChange:()=>composer.update()});
 const inputAssist = installInputAssist({getSession:()=>current,composer,notify,pickFiles:()=>attachments.pickFiles(),commands:{
  new:{label:'新对话',run:()=>newChat()},files:{label:'项目文件',run:()=>rightbar.searchFiles()},terminal:{label:'新建终端',run:()=>document.dispatchEvent(new Event('howhow-new-terminal'))},
- settings:{label:'设置',run:()=>settingsUI.show()},plan:{label:'计划与会话信息',run:()=>sessionPanel.toggle()},stop:{label:'停止当前运行',run:()=>composer.stop()},
+ settings:{label:'设置',run:()=>settingsUI.show()},plan:{label:'会话信息',run:()=>sessionPanel.toggle()},stop:{label:'停止当前运行',run:()=>composer.stop()},
  fork:{label:'从当前对话分支',run:async()=>{if (!current) return; const child=await request(wire.session, `/api/sessions/${current.id}/fork`,{method:'POST',body:{}});await openSession(child.id);}},model:{label:'模型连接',run:()=>settingsUI.show('models')}
 }});
 
@@ -337,7 +337,7 @@ function renderSnapshot(snapshot) {
   sessionViews.update(snapshot);
   sessionPanel.update(snapshot);
   attachments.update(snapshot);queuedInput.update(snapshot);
-  const origin=snapshot.experience?.origin??snapshot.experience?.parent_task;
+  const origin=snapshot.experience?.origin;
   const crumbs = requiredElement('.conversation-crumbs');
   const existing = crumbs.querySelector('[data-session-lineage]');
   let lineage = existing instanceof HTMLButtonElement ? existing : null;
@@ -455,7 +455,6 @@ document.addEventListener('howhow-open-file', event => {
   catch (error) { notify(errorMessage(error)); }
 });
 window.addEventListener('howhow-profiles-changed',()=>{profileKey=undefined;if(current)renderSnapshot(current);});
-document.addEventListener('howhow-open-session',event=>{void openSession(event.detail.id).catch(/** @param {unknown} error */ (error)=>notify(errorMessage(error)));});
 document.addEventListener('howhow-new-terminal', () => void newTerminal());
 document.addEventListener('howhow-fork',async event=>{const source=current?.id;if(!source)return;try{const child=await request(wire.session, `/api/sessions/${source}/fork`,{method:'POST',body:{message_id:event.detail.message_id}});await refreshSessions();await openSession(child.id);}catch(error){notify(errorMessage(error));}});
 installTextActions({ quote: text => composer.quote(text), notify });
@@ -472,8 +471,6 @@ try {
     if (!session) return;
     history.sessionMenu(session.id, sessionMenu, point, [
       ...systemFileActions(session.id, '.', notify, true),
-      { label: '编辑计划', run: () => sessionViews.editPlan(session) },
-      { label: '新建只读子任务', disabled: !!session.experience?.parent_task, run: () => sessionViews.newTask(session) },
       ...sessionExportActions(session, notify),
     ]);
   };

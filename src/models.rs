@@ -449,17 +449,18 @@ mod tests {
             retry: Default::default(),
             reasoning_capability: capability,
         };
-        let request = crate::provider::request(&connection, vec![], true);
+        let request = crate::provider::request(&connection, vec![], crate::provider::ToolSet::Full);
         assert_eq!(request["reasoning_effort"], "xhigh");
         assert_eq!(request["thinking_budget_tokens"], 3072);
         connection.reasoning = Reasoning::Medium;
         assert_eq!(
-            crate::provider::request(&connection, vec![], true)["reasoning_effort"],
+            crate::provider::request(&connection, vec![], crate::provider::ToolSet::Full)["reasoning_effort"],
             "medium"
         );
         connection.reasoning = Reasoning::Off;
         assert_eq!(
-            crate::provider::request(&connection, vec![], true)["chat_template_kwargs"]["enable_thinking"],
+            crate::provider::request(&connection, vec![], crate::provider::ToolSet::Full)["chat_template_kwargs"]
+                ["enable_thinking"],
             false
         );
     }
@@ -502,15 +503,15 @@ mod tests {
             retry: Default::default(),
             reasoning_capability: Capability::Unknown,
         };
-        let request = crate::provider::request(&connection, vec![], false);
+        let request = crate::provider::request(&connection, vec![], crate::provider::ToolSet::None);
         assert!(request.get("reasoning_effort").is_none());
         connection.reasoning = Reasoning::High;
-        let request = crate::provider::request(&connection, vec![], false);
+        let request = crate::provider::request(&connection, vec![], crate::provider::ToolSet::None);
         assert_eq!(request["thinking_budget_tokens"], 1536);
         assert_eq!(request["max_tokens"], 2048);
         assert_eq!(request["model"], "raw/model");
         connection.reasoning = Reasoning::Off;
-        let request = crate::provider::request(&connection, vec![], false);
+        let request = crate::provider::request(&connection, vec![], crate::provider::ToolSet::None);
         assert_eq!(request["reasoning_effort"], "none");
         assert_eq!(request["chat_template_kwargs"]["enable_thinking"], false);
     }

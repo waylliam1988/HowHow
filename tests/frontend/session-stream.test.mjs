@@ -12,8 +12,8 @@ const initial = checked(session, {
   summary: { id: 'session', title: 'Draft', project: 'project', updated_ms: 0, blank: true,
     status: { kind: 'idle' }, navigation: sessionNavigation },
   draft: { text: '', restored_ids: [] }, model_name: null, retry_run: null,
-  experience: { origin: null, profile_id: null, permission: null, parent_task: null,
-    queue: [], attachments: [], message_attachments: {}, plan: [], questions: [] },
+  experience: { origin: null, profile_id: null, permission: null,
+    queue: [], attachments: [], message_attachments: {}, questions: [] },
 }, 'test snapshot');
 
 const message = { id: 'message', run_id: 'run', role: 'user', blocks: [], step: 0,

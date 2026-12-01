@@ -8,7 +8,6 @@ import * as wire from './contracts.js';
 import { errorMessage, isRecord, storedValue } from './validation.js';
 import { humanError } from './errors.js';
 import { element, icon, setText, copyButton } from './dom.js';
-import { renderMarkdown } from './markdown.js';
 import { highlightTokens, tokenSpans, languageForHint } from './highlight.js';
 import { createCodeToolbar } from './code-card.js';
 import { renderDiffCard, renderInlineDiff } from './changes.js';
@@ -129,7 +128,7 @@ export function renderToolInspection(block, readOutput) {
     const result = wire.toolDetails(value.result) ? value.result : undefined;
     const search = wire.searchResult(value.result) ? value.result : undefined;
     /** @type {Record<string, string>} */
-    const names = { read_file: '读取文件', grep: '搜索内容', glob: '查找文件', write_file: '创建文件', edit: '编辑文件', delete_file: '删除文件', run: '执行命令', read_output: '读取输出', update_plan:'更新计划', ask_user:'询问用户', spawn_task:'创建只读子任务', task_status:'检查子任务' };
+    const names = { read_file: '读取文件', grep: '搜索内容', glob: '查找文件', write_file: '创建文件', edit: '编辑文件', delete_file: '删除文件', run: '执行命令', read_output: '读取输出', ask_user_question: '询问用户' };
     const outcome = value.command?.state.kind === 'finished' ? value.command.state.outcome : undefined;
     const state = outcome?.kind === 'exited' ? (outcome.code === 0 ? 'ok' : 'error') : outcome?.kind ?? value.command?.state.kind ?? value.state;
     const labels = { preparing: '准备中', launching: '正在启动', stopped: '已停止', pending: '等待执行', running: '执行中', succeeded: '已完成', completed: '已完成', ok: '已完成', failed: '失败', spawn_failed: '启动失败', error: '失败', awaiting_approval: '等待审批', finished: '已结束', cancelled: '已停止', interrupted: '已中断', timed_out: '已超时', denied: '未获批准', proposed: '准备中', done: '已完成' };
@@ -166,17 +165,6 @@ export function renderToolInspection(block, readOutput) {
         else if(result?.change)preview.append(renderDiffCard(result.change,{maxLines:80}));
         else if(wire.fileDiff(value.result))preview.append(renderDiffCard(value.result,{maxLines:80}));
         else if(value.name==='edit'){const args = storedValue(value.arguments, wire.toolArguments);for(const replacement of args?.replacements??[]){const section=element('section','details-group');section.append(element('h4','','修改前'),element('pre','output-page',replacement.old_string),element('h4','','修改后'),element('pre','output-page',replacement.new_string));preview.append(section);}}
-        if(result?.plan){for(const step of result.plan)preview.append(element('div','howhow-plan-row',`${step.state} · ${step.text}`));}
-        if(value.name==='ask_user'&&result?.answer)preview.append(element('blockquote','',result.answer));
-        const child = result?.session_id;
-        if (value.name === 'spawn_task' && child) {
-          const link = element('button', 'howhow-task-link', result?.title ?? '打开子任务');
-          link.type = 'button';
-          link.addEventListener('click', () => document.dispatchEvent(new CustomEvent('howhow-open-session', {detail: {id: child}})));
-          preview.append(link);
-        }
-        if(value.name==='task_status'&&result?.answer)renderMarkdown(preview,result.answer);
-
       }
     }
     const currentOutput = value.command ? (value.command.state.kind === 'finished' ? value.command.output_id : undefined) : value.output_id;

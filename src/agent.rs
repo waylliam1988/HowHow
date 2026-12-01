@@ -27,24 +27,7 @@ pub async fn start_run_checked(
     text: String,
     retry: Option<session::RunId>,
 ) -> anyhow::Result<session::RunId> {
-    start_run_inner(app, handle, id, text, retry, None).await
-}
-
-pub async fn start_question_reply(
-    app: Arc<Application>,
-    handle: Arc<session::SessionHandle>,
-    reply: crate::questions::LateReply,
-    text: String,
-) -> anyhow::Result<session::RunId> {
-    start_run_inner(
-        app,
-        handle,
-        reply.message_id.clone(),
-        text,
-        None,
-        Some(reply),
-    )
-    .await
+    start_run_inner(app, handle, id, text, retry).await
 }
 
 async fn start_run_inner(
@@ -53,13 +36,8 @@ async fn start_run_inner(
     id: session::MessageId,
     text: String,
     retry: Option<session::RunId>,
-    reply: Option<crate::questions::LateReply>,
 ) -> anyhow::Result<session::RunId> {
-    let references = if reply.is_some() {
-        Vec::new()
-    } else {
-        crate::references::prepare(&app, &handle, &id.0, &text).await?
-    };
+    let references = crate::references::prepare(&app, &handle, &id.0, &text).await?;
     let owner = handle.owner.lock().await;
     anyhow::ensure!(
         !app.shutdown.is_cancelled(),
@@ -134,7 +112,7 @@ async fn start_run_inner(
         );
     }
     anyhow::ensure!(
-        !projects.contains_key(&owner.project) || owner.experience.parent_task.is_some(),
+        !projects.contains_key(&owner.project),
         "ProjectBusy: 此项目已有活动运行"
     );
     if let Some(item) = owner.experience.queue.iter().find(|item| item.id == id.0) {
@@ -145,13 +123,6 @@ async fn start_run_inner(
     }
     let run_id = session::RunId::new();
     let mut next = owner.clone();
-    if let Some(reply) = reply {
-        anyhow::ensure!(
-            next.navigation.visibility == crate::navigation::Visibility::Active,
-            "ArchivedSession: 请先取消归档，再继续此对话"
-        );
-        reply.admit(&mut next)?;
-    }
     if !references.is_empty() {
         next.experience
             .message_references
@@ -185,9 +156,7 @@ async fn start_run_inner(
     app.store.save(&next).await?;
     *owner = next;
     app.index_session(&owner).await;
-    if owner.experience.parent_task.is_none() && !projects.contains_key(&owner.project) {
-        projects.insert(owner.project.clone(), run_id.clone());
-    }
+    projects.insert(owner.project.clone(), run_id.clone());
     drop(projects);
     let cancellation = CancellationToken::new();
     *handle.cancellation.lock().await = Some((run_id.clone(), cancellation.clone()));
@@ -279,6 +248,7 @@ fn same_context(left: &session::Session, right: &session::Session) -> bool {
             .zip(&right.messages)
             .all(|(a, b)| a.same_revision(b))
         && left.projection == right.projection
+        && provider::ToolSet::for_session(left) == provider::ToolSet::for_session(right)
 }
 async fn drive_run(
     app: &Application,
@@ -293,6 +263,7 @@ async fn drive_run(
             owner.active_run_mut(run_id)?.connection.clone(),
         )
     };
+    let shell_guidance = shell::guidance(&app.shell);
     let mut step = 0;
     let mut previous_failure = FailureStreak::None;
     let mut read_progress = ReadProgress::Advancing;
@@ -303,17 +274,14 @@ async fn drive_run(
             step <= 256,
             "RunStepLimit: 本轮已达到 256 次模型请求，已停止继续空转；历史和未发送输入保留，请检查结果后继续"
         );
-        let instructions = format!(
-            "{}\n{}",
-            instructions(handle).await?,
-            shell::guidance(&app.shell)
-        );
+        let instructions = instructions(handle).await?;
         let maintenance = ContextMaintenance {
             app,
             connection: &connection,
             run_id,
             session_id: &session_id,
             instructions: &instructions,
+            shell_guidance: &shell_guidance,
             cancel,
         };
         prepare_request_context(&maintenance, handle, step).await?;
@@ -324,8 +292,8 @@ async fn drive_run(
             let source = handle.owner.lock().await.clone();
             let request = provider::request(
                 &connection,
-                context::build_messages(&source, run_id, &instructions, true),
-                true,
+                context::build_messages(&source, run_id, &instructions, &shell_guidance, true),
+                provider::ToolSet::for_session(&source),
             );
             let budget = measured_budget(app, &connection, &request, cancel).await?;
             let mut owner = handle.owner.lock().await;

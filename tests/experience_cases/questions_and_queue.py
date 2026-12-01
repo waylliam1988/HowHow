@@ -1,6 +1,5 @@
 import base64
-import json
-import threading
+import time
 from .support import ExperienceCase, identity, wait_for
 
 
@@ -26,21 +25,68 @@ class QuestionsAndQueue(ExperienceCase):
         self.assertEqual(sum(m['id']==queued for m in done['messages']),1)
         self.error(f'/api/sessions/{sid}/queue/{queued}',{'action':'edit','text':'too late'},'PUT','AlreadyIncluded')
 
-    def test_question_plan_and_read_only_child_task(self):
-        self.f.mode='question';self.start()
-        question=wait_for(lambda: (self.c.snapshot(self.sid)['experience']['questions'] or [None])[0])
-        self.c.call(f'/api/sessions/{self.sid}/questions/{question["id"]}',{'answer':'乙'},'PUT')
-        done=self.c.wait_finished(self.sid);self.assertEqual(done['experience']['questions'][0]['state']['answer'],'乙')
-        plan=[{'text':'inspect','state':'done'},{'text':'verify','state':'running'}]
-        self.c.call(f'/api/sessions/{self.sid}/plan',plan,'PUT')
-        self.assertEqual(self.c.snapshot(self.sid)['experience']['plan'],plan)
-        self.f.mode='taskguard';child=self.c.call(f'/api/sessions/{self.sid}/tasks',{'prompt':'check only','title':'readonly'})
-        wait_for(lambda:self.c.snapshot(child['id'])['runs'])
-        done=self.c.wait_finished(child['id'])
-        self.assertEqual(done['experience']['permission'],'read_only')
-        self.assertFalse((self.f.project/'must-not-exist.txt').exists());self.assertEqual(done['commands'],[])
-        self.error(f'/api/sessions/{child["id"]}/permission','allow_commands','PUT','ReadOnlyTask')
-        self.error(f'/api/sessions/{child["id"]}/terminals',{'cwd':'.'},code='ReadOnly')
+    def test_tool_lists_and_read_only_execution(self):
+        self.start()
+        self.c.wait_finished(self.sid)
+        expected = {'glob', 'grep', 'read_file', 'read_output', 'write_file', 'edit', 'delete_file', 'run', 'ask_user_question'}
+        self.assertEqual({row['function']['name'] for row in self.f.requests[-1]['tools']}, expected)
+        self.c.call(f'/api/sessions/{self.sid}/permission', 'read_only', 'PUT')
+        self.f.mode = 'readonly-guard'
+        self.start()
+        done = self.c.wait_finished(self.sid)
+        request = self.f.requests[-1]
+        self.assertEqual({row['function']['name'] for row in request['tools']},
+                         expected - {'run', 'write_file', 'edit', 'delete_file'})
+        system = next(message['content'] for message in request['messages'] if message['role'] == 'system')
+        self.assertIn('只读', system)
+        for forbidden in ('PowerShell', 'write_file', 'delete_file', 'timeout_seconds'):
+            self.assertNotIn(forbidden, system)
+        errors = [block['result']['error']['code'] for message in done['messages']
+                  for block in message['blocks'] if block['kind'] == 'tool']
+        self.assertEqual(errors, ['ReadOnly', 'ReadOnly', 'UnknownTool'])
+        self.assertFalse((self.f.project / 'must-not-exist.txt').exists())
+        self.assertEqual(done['commands'], [])
+        self.f.mode = 'question'
+        self.start()
+        question = wait_for(lambda: next(iter(self.c.snapshot(self.sid)['experience']['questions']), None))
+        self.c.call(f'/api/sessions/{self.sid}/questions/{question["id"]}', {'answers': [{'selected': ['乙']}]}, 'PUT')
+        self.assertEqual(self.c.wait_finished(self.sid)['experience']['questions'][0]['state']['kind'], 'answered')
+
+    def test_question_batch_limit(self):
+        self.f.mode = 'question-max'
+        self.start()
+        question = wait_for(lambda: next(iter(self.c.snapshot(self.sid)['experience']['questions']), None))
+        schema = next(row['function'] for row in self.f.requests[-1]['tools'] if row['function']['name'] == 'ask_user_question')
+        batch = schema['parameters']['properties']['questions']
+        self.assertEqual(batch['maxItems'], 16)
+        self.assertEqual(set(batch['items']['properties']), {'question', 'options', 'multi_select'})
+        self.assertEqual(len(question['questions']), 16)
+        endpoint = f'/api/sessions/{self.sid}/questions/{question["id"]}'
+        skipped = {'selected': []}
+        for count in (15, 17):
+            self.error(endpoint, {'answers': [skipped] * count}, 'PUT', 'InvalidQuestion')
+        self.c.call(endpoint, {'answers': [skipped] * 16}, 'PUT')
+        self.c.wait_finished(self.sid)
+        self.f.mode = 'question-too-many'
+        self.start()
+        snapshot = self.c.wait_finished(self.sid)
+        self.assertEqual(len(snapshot['experience']['questions']), 1)
+        self.assertEqual(snapshot['messages'][-2]['blocks'][-1]['result']['error']['code'], 'InvalidQuestion')
+
+    def test_question_batches_are_rejected_before_side_effects_and_count_once(self):
+        for mode in ('question-mixed', 'question-duplicate'):
+            with self.subTest(mode=mode):
+                self.f.mode = mode
+                before = len(self.f.requests)
+                run = self.start(mode)
+                snapshot = self.c.wait_finished(self.sid)
+                self.assertEqual(len(self.f.requests) - before, 3)
+                self.assertEqual(snapshot['experience']['questions'], [])
+                self.assertFalse((self.f.project / 'must-not-exist.txt').exists())
+                self.assertIn('RepeatedToolError', snapshot['runs'][-1]['error'])
+                errors = [block['result']['error']['code'] for message in snapshot['messages']
+                          if message['run_id'] == run for block in message['blocks'] if block['kind'] == 'tool']
+                self.assertEqual(errors, ['QuestionMustBeAlone'] * 6)
 
     def test_model_question_uses_composer_and_preserves_unsubmitted_answers(self):
         from playwright.sync_api import expect, sync_playwright
@@ -50,6 +96,7 @@ class QuestionsAndQueue(ExperienceCase):
             page = browser.new_page(viewport={'width': 640, 'height': 720})
             page.goto(self.c.url)
             draft = page.locator('#draft')
+            expect(draft).to_have_attribute('contenteditable', 'true')
             draft.fill('保留普通聊天草稿')
 
             self.f.mode = 'question'
@@ -61,28 +108,28 @@ class QuestionsAndQueue(ExperienceCase):
             question = self.c.snapshot(self.sid)['experience']['questions'][0]
             endpoint = f'/api/sessions/{self.sid}/questions/{question["id"]}'
             tool = page.locator('#timeline .question-tool')
-            choice = card.get_by_role('button', name='乙', exact=True)
+            choice = card.get_by_role('radio', name='乙', exact=True)
             choice.click()
-            expect(choice).to_have_attribute('aria-pressed', 'true')
+            expect(choice).to_have_attribute('aria-checked', 'true')
             self.assertEqual(self.c.snapshot(self.sid)['experience']['questions'][0]['state']['kind'], 'pending')
 
             card.get_by_role('button', name='收起提问').click()
             expect(choice).to_be_hidden()
             card.get_by_role('button', name='展开提问').click()
-            expect(choice).to_have_attribute('aria-pressed', 'true')
+            expect(choice).to_have_attribute('aria-checked', 'true')
             card.get_by_role('button', name='关闭提问').click()
             expect(draft).to_have_text('保留普通聊天草稿')
             tool.click()
-            expect(choice).to_have_attribute('aria-pressed', 'true')
+            expect(choice).to_have_attribute('aria-checked', 'true')
             page.reload()
-            expect(choice).to_have_attribute('aria-pressed', 'true')
+            expect(choice).to_have_attribute('aria-checked', 'true')
 
             answer = card.get_by_role('textbox', name='自定义回答')
             answer.fill('第一行')
             answer.press('End')
             answer.press('Shift+Enter')
             answer.type('second line')
-            expect(choice).to_have_attribute('aria-pressed', 'false')
+            expect(choice).to_have_attribute('aria-checked', 'false')
             expect(answer).to_have_value('第一行\nsecond line')
             page.route('**' + endpoint, lambda route: route.fulfill(status=503, json={'error': {'message': '请重试'}}))
             answer.press('Enter')
@@ -96,11 +143,17 @@ class QuestionsAndQueue(ExperienceCase):
             done = self.c.wait_finished(self.sid)
             self.assertEqual(done['runs'][-1]['state']['outcome'], 'completed')
             settled = done['experience']['questions'][0]
-            self.assertEqual(settled['state']['answer'], '第一行\nsecond line')
+            self.assertEqual(settled['state']['answers'][0]['custom'], '第一行\nsecond line')
             blocks = [block for message in done['messages'] for block in message['blocks']]
-            self.assertEqual(next(block for block in blocks if block['id'] == settled['block_id'])['result']['answer'],
-                             '第一行\nsecond line')
+            self.assertEqual(next(block for block in blocks if block['id'] == settled['block_id'])['result']['answers'],
+                             [{'question': '使用哪个名称？', 'selected': [], 'custom': '第一行\nsecond line'}])
 
+            fork = self.c.call(f'/api/sessions/{self.sid}/fork', {})
+            fork_page = browser.new_page()
+            fork_page.goto(self.c.url)
+            fork_page.locator(f'[data-session-id="{fork["id"]}"]').click()
+            expect(fork_page.locator('.question-reply')).to_contain_text('second line')
+            fork_page.close()
             page.reload()
             expect(page.locator('.question-reply')).to_have_count(1)
             tool.click()
@@ -114,44 +167,51 @@ class QuestionsAndQueue(ExperienceCase):
             expect(card.get_by_role('button', name='跳过')).to_be_visible()
             skip_question = self.c.snapshot(self.sid)['experience']['questions'][-1]
             skip_endpoint = f'/api/sessions/{self.sid}/questions/{skip_question["id"]}'
-            self.error(skip_endpoint, {'answer': '甲', 'skip': True}, 'PUT', 'InvalidQuestion')
+            self.error(skip_endpoint, {'answers': [{'selected': ['甲'], 'custom': '乙'}]}, 'PUT', 'InvalidQuestion')
             card.get_by_role('button', name='跳过').click()
             expect(card).to_have_count(0)
             expect(page.locator('.question-reply').last).to_contain_text('已跳过')
             done = self.c.wait_finished(self.sid)
-            self.assertEqual(done['experience']['questions'][-1]['state'], {'kind': 'skipped'})
-            self.c.call(skip_endpoint, {'skip': True}, 'PUT')
-            self.error(skip_endpoint, {'answer': '甲'}, 'PUT', 'AlreadyAnswered')
+            self.assertEqual(done['experience']['questions'][-1]['state'], {'kind': 'answered', 'answers': [{'selected': []}]})
+            self.c.call(skip_endpoint, {'answers': [{'selected': []}]}, 'PUT')
+            self.error(skip_endpoint, {'answers': [{'selected': ['甲']}]}, 'PUT', 'AlreadyAnswered')
+
+            question_message = next(message for message in done['messages']
+                                    if any(block['id'] == settled['block_id'] for block in message['blocks']))
+            page.set_viewport_size({'width': 1500, 'height': 940})
+            page.get_by_role('tab', name='轨迹', exact=True).click()
+            page.locator(f'[data-request-id="{question_message["id"]}"]').click()
+            page.get_by_role('button', name='查看工具详情 · ask_user_question').click()
+            inspection = page.locator('.tool-inspection')
+            expect(inspection.get_by_text('询问用户', exact=True)).to_be_visible()
+            expect(inspection.locator('.details-fields')).to_contain_text('使用哪个名称？')
+            expect(inspection.locator('[data-inspection-saved-output]')).to_contain_text('second line')
+            expect(inspection.locator('[data-inspection-preview]')).to_be_empty()
             browser.close()
 
-    def test_question_batch_pages_recommendations_and_timer_hold(self):
+    def test_question_batch_pages_unselected_options_and_drafts(self):
         from playwright.sync_api import expect, sync_playwright
 
         self.f.mode = 'question-batch'
         self.start()
         question = wait_for(lambda: next(iter(self.c.snapshot(self.sid)['experience']['questions']), None))
         endpoint = f'/api/sessions/{self.sid}/questions/{question["id"]}'
-        self.error(endpoint, {'answers': [{'id': 'name', 'selected': ['乙']}]}, 'PUT', 'InvalidQuestion')
+        self.error(endpoint, {'answers': [{'selected': ['乙']}]}, 'PUT', 'InvalidQuestion')
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel='msedge', headless=True)
             page = browser.new_page(viewport={'width': 640, 'height': 720})
             page.goto(self.c.url)
             card = page.locator('.question-card')
             expect(card.locator('.question-progress')).to_have_text('1 / 3')
-            expect(card.get_by_role('radio', name='甲')).to_be_checked()
-            expect(card.get_by_text('示例项目', exact=True)).to_be_visible()
-            expect(card.locator('.question-waitStatus')).to_contain_text('秒后继续工作')
-            card.get_by_role('textbox').focus()
-            expect(card.locator('.question-waitStatus')).to_contain_text('已暂停')
-            page.locator('#title').click()
-            expect(card.locator('.question-waitStatus')).to_contain_text('秒后继续工作')
-            card.get_by_role('button', name='慢慢回答').click()
-            expect(card.locator('.question-waitStatus')).to_have_text('会一直等你回答')
+            expect(card.get_by_role('button', name='查看下一题', exact=True)).to_be_enabled()
+            expect(card.get_by_role('button', name='下一题', exact=True)).to_be_disabled()
+            expect(card.get_by_role('radio', name='甲')).not_to_be_checked()
+            expect(card.locator('.question-status')).to_have_text('等待回答')
             card.get_by_role('radio', name='乙').click()
             expect(card.locator('.question-progress')).to_have_text('2 / 3')
-            expect(card.get_by_role('checkbox', name='日志')).to_be_checked()
-            expect(card.get_by_role('checkbox', name='预览')).to_be_checked()
-            card.get_by_role('checkbox', name='预览').click()
+            expect(card.get_by_role('checkbox', name='日志')).not_to_be_checked()
+            expect(card.get_by_role('checkbox', name='预览')).not_to_be_checked()
+            card.get_by_role('checkbox', name='日志').click()
             card.get_by_role('textbox').fill('保留日志，另加无障碍支持')
             page.reload()
             expect(card.locator('.question-progress')).to_have_text('2 / 3')
@@ -163,88 +223,39 @@ class QuestionsAndQueue(ExperienceCase):
             card.get_by_role('button', name='跳过').click()
             expect(card).to_have_count(0)
             expect(page.locator('.question-reply')).to_contain_text('已跳过')
-            expected = [{'id': 'name', 'selected': ['乙']},
-                        {'id': 'features', 'selected': ['日志 (Recommended)'], 'custom': '保留日志，另加无障碍支持'},
-                        {'id': 'notes', 'selected': []}]
+            expected = [{'selected': ['乙']},
+                        {'selected': ['日志'], 'custom': '保留日志，另加无障碍支持'},
+                        {'selected': []}]
             self.assertEqual(self.c.wait_finished(self.sid)['experience']['questions'][0]['state']['answers'], expected)
             page.locator('.question-tool').click()
             expect(card.get_by_role('radio', name='乙')).to_be_disabled()
-            card.get_by_role('button', name='下一题').click()
+            card.get_by_role('button', name='查看下一题', exact=True).click()
             expect(card.get_by_role('textbox')).to_have_value('保留日志，另加无障碍支持')
             browser.close()
 
-    def test_question_windows_have_independent_countdowns(self):
+    def test_pending_question_waits_and_can_stop_from_the_card(self):
         from playwright.sync_api import expect, sync_playwright
 
-        self.f.mode = 'question-windows'
+        self.f.mode = 'question'
+        self.start()
+        question = wait_for(lambda: next(iter(self.c.snapshot(self.sid)['experience']['questions']), None))
+        requests = len(self.f.requests)
+        time.sleep(2.1)
+        self.assertEqual(len(self.f.requests), requests)
+        self.assertEqual(self.c.snapshot(self.sid)['experience']['questions'][0]['state']['kind'], 'pending')
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel='msedge', headless=True)
-            first, second = browser.new_page(), browser.new_page()
-            first.goto(self.c.url)
-            second.goto(self.c.url)
-            expect(first.locator('#draft')).to_be_visible()
-            expect(second.locator('#draft')).to_be_visible()
-            self.start('multiwindow countdown')
-            hold = first.get_by_role('button', name='慢慢回答')
-            hold.click()
-            expect(first.locator('.question-waitStatus')).to_have_text('会一直等你回答')
-            expect(second.locator('.question-waitStatus')).to_contain_text('秒后继续工作')
-            # Reload restores the first browser's answer choice without changing the other browser's clock.
-            first.reload()
-            expect(first.locator('.question-waitStatus')).to_have_text('会一直等你回答')
-            expect(second.locator('.question-waitStatus')).to_have_text('已继续工作，仍可回答', timeout=12000)
-            expect(first.locator('.question-waitStatus')).to_have_text('已继续工作，仍可回答')
-            self.assertEqual(self.c.wait_finished(self.sid)['experience']['questions'][0]['state']['kind'], 'continued')
+            page = browser.new_page()
+            page.goto(self.c.url)
+            card = page.locator('.question-card')
+            card.get_by_role('button', name='停止当前运行').click()
+            expect(card).to_have_count(0)
             browser.close()
-
-    def test_timed_question_can_be_answered_after_completion_and_restart(self):
-        self.f.mode = 'question-timed'
-        self.start()
         done = self.c.wait_finished(self.sid)
-        item = done['experience']['questions'][0]
-        self.assertEqual(item['state']['kind'], 'continued')
-        self.assertTrue(any(block.get('result', {}).get('pending') for message in done['messages']
-                            for block in message['blocks'] if block.get('result')))
-        self.f.stop()
-        self.f.launch()
-        self.c = self.f.client
-        endpoint = f'/api/sessions/{self.sid}/questions/{item["id"]}'
-        answers = [{'id': row['id'], 'selected': [], 'custom': '补答'} for row in item['questions']]
-        self.c.call(endpoint, {'answers': answers}, 'PUT')
-        done = self.c.wait_finished(self.sid)
-        self.assertEqual(len(done['runs']), 2)
-        state = done['experience']['questions'][0]['state']
-        self.assertEqual(state['answers'], answers)
-        late = next(message for message in done['messages'] if message['id'] == state['message_id'])
-        self.assertEqual(json.loads(late['blocks'][0]['text'])['kind'], 'answer_to_pending_question')
-        self.assertTrue(any('answer_to_pending_question' in str(message.get('content'))
-                            for message in self.f.requests[-1]['messages']))
-        self.c.call(endpoint, {'answers': answers}, 'PUT')
-        self.assertEqual(len(self.c.snapshot(self.sid)['runs']), 2)
-
-    def test_timed_question_reply_waits_for_the_next_model_request(self):
-        self.f.timed_continued = threading.Event()
-        self.f.mode = 'question-live'
-        self.start()
-        self.assertTrue(self.f.timed_continued.wait(12))
-        question = self.c.snapshot(self.sid)['experience']['questions'][0]
-        self.assertEqual(question['state']['kind'], 'continued')
-        endpoint = f'/api/sessions/{self.sid}/questions/{question["id"]}'
-        answers = [{'id': row['id'], 'selected': [], 'custom': '补答'} for row in question['questions']]
-        self.c.call(endpoint, {'answers': answers}, 'PUT')
-        current = self.c.snapshot(self.sid)
-        queued = current['experience']['questions'][0]['state']
-        self.assertEqual(queued['kind'], 'reply_queued')
-        self.assertEqual(next(message for message in current['messages'] if message['id'] == queued['message_id'])
-                         ['delivery']['kind'], 'pending')
-        self.f.release.set()
-        done = self.c.wait_finished(self.sid)
-        state = done['experience']['questions'][0]['state']
-        self.assertEqual(state['kind'], 'batch_answered')
-        self.assertEqual(state['message_id'], queued['message_id'])
-        self.assertEqual(len(done['runs']), 1)
-        self.assertTrue(any('answer_to_pending_question' in str(message.get('content'))
-                            for message in self.f.requests[-1]['messages']))
+        self.assertEqual(done['runs'][-1]['state']['outcome'], 'cancelled')
+        self.assertEqual(done['experience']['questions'][0]['state']['kind'], 'cancelled')
+        self.error(f'/api/sessions/{self.sid}/questions/{question["id"]}',
+                   {'answers': [{'selected': []}]}, 'PUT', 'QuestionClosed')
 
     def test_restart_closes_pending_questions_without_replaying(self):
         self.f.mode='question';self.start()
@@ -252,28 +263,17 @@ class QuestionsAndQueue(ExperienceCase):
         count=len(self.f.requests);self.f.stop();self.f.launch();self.c=self.f.client
         snapshot=self.c.snapshot(self.sid)
         self.assertEqual(snapshot['experience']['questions'][0]['state']['kind'],'cancelled')
-        self.error(f'/api/sessions/{self.sid}/questions/{question["id"]}',{'answer':'late'},'PUT','QuestionClosed')
+        self.error(f'/api/sessions/{self.sid}/questions/{question["id"]}',{'answers': [{'selected': [], 'custom': 'late'}]},'PUT','QuestionClosed')
         self.assertEqual(len(self.f.requests),count)
 
-    def test_readonly_child_does_not_take_project_writer_gate(self):
-        self.f.mode='hold'
-        child=self.c.call(f'/api/sessions/{self.sid}/tasks',{'prompt':'readonly while parent starts','title':'child'})
-        wait_for(lambda:self.c.snapshot(child['id'])['runs'])
-        run=self.start('parent may work while child reads')
-        self.c.call(f'/api/runs/{run}/stop',{})
-        self.c.wait_finished(self.sid);self.c.wait_finished(child['id'])
-
-    def test_parent_stop_cancels_child_and_reference_retry_is_immutable(self):
+    def test_reference_retry_is_immutable(self):
         self.f.mode='hold';mid=identity();text='read @file("folder/data.txt")'
         run=self.c.call(f'/api/sessions/{self.sid}/runs',{'client_message_id':mid,'text':text})['run_id']
         self.assertTrue(self.f.at_final.wait(5))
         (self.f.project/'folder'/'data.txt').unlink()
         self.assertEqual(self.c.call(f'/api/sessions/{self.sid}/runs',{'client_message_id':mid,'text':text})['run_id'],run)
-        child=self.c.call(f'/api/sessions/{self.sid}/tasks',{'prompt':'hold child','title':'child'})
-        wait_for(lambda:self.c.snapshot(child['id'])['runs'])
         self.c.call(f'/api/runs/{run}/stop',{})
         self.assertEqual(self.c.wait_finished(self.sid)['runs'][-1]['state']['outcome'],'cancelled')
-        self.assertEqual(self.c.wait_finished(child['id'])['runs'][-1]['state']['outcome'],'cancelled')
         self.assertFalse(self.c.snapshot(self.sid)['read_references'])
 
     def test_slash_completion_and_inline_queue(self):

@@ -157,7 +157,7 @@ pub enum ToolRequest {
     ReadOutput(OutputRequest),
     Mutation(MutationRequest),
     Run(crate::shell::RunRequest),
-    Interaction(crate::interaction::Tool),
+    Question(Vec<crate::questions::Item>),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -175,8 +175,11 @@ pub fn decode_tool_args(
     name: &str,
     arguments: &str,
 ) -> anyhow::Result<(ToolRequest, Vec<ArgumentRepair>)> {
-    if let Some(result) = crate::interaction::decode(name, arguments) {
-        return result.map(|tool| (ToolRequest::Interaction(tool), Vec::new()));
+    if name == crate::questions::TOOL_NAME {
+        return Ok((
+            ToolRequest::Question(crate::questions::decode(arguments)?),
+            Vec::new(),
+        ));
     }
     let mut value: Value = serde_json::from_str(arguments)?;
     let map = value
@@ -275,7 +278,7 @@ pub fn execute(root: &Path, run_id: &RunId, request: ToolRequest) -> anyhow::Res
         ToolRequest::ReadOutput(_) => anyhow::bail!("ReadOutput: 由会话所有者读取已有结果"),
         ToolRequest::Mutation(_) => anyhow::bail!("FileMutation: 必须经过持久备份后再写入"),
         ToolRequest::Run(_) => anyhow::bail!("CommandApproval: 命令必须经过审批拥有者"),
-        ToolRequest::Interaction(_) => {
+        ToolRequest::Question(_) => {
             anyhow::bail!("InteractionOwner: 交互工具必须经过会话所有者")
         }
     };

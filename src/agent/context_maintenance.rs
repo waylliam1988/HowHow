@@ -28,6 +28,7 @@ pub(super) struct ContextMaintenance<'a> {
     pub(super) run_id: &'a session::RunId,
     pub(super) session_id: &'a session::SessionId,
     pub(super) instructions: &'a str,
+    pub(super) shell_guidance: &'a str,
     pub(super) cancel: &'a CancellationToken,
 }
 
@@ -35,8 +36,14 @@ impl ContextMaintenance<'_> {
     async fn budget(&self, session: &session::Session) -> anyhow::Result<context::RequestBudget> {
         let request = provider::request(
             self.connection,
-            context::build_messages(session, self.run_id, self.instructions, true),
-            true,
+            context::build_messages(
+                session,
+                self.run_id,
+                self.instructions,
+                self.shell_guidance,
+                true,
+            ),
+            provider::ToolSet::for_session(session),
         );
         measured_budget(self.app, self.connection, &request, self.cancel).await
     }
@@ -76,7 +83,11 @@ impl ContextMaintenance<'_> {
                         .cloned(),
                 )
                 .collect();
-            let request = provider::request(self.connection, messages, true);
+            let request = provider::request(
+                self.connection,
+                messages,
+                provider::ToolSet::for_session(session),
+            );
             let count = measured_budget(self.app, self.connection, &request, self.cancel).await?;
             if count.input_tokens <= input_target {
                 high = middle;
@@ -328,8 +339,13 @@ pub(super) async fn prepare_request_context(
         }
         return Ok(());
     }
-    let mut fixed =
-        context::build_messages(&source, maintenance.run_id, maintenance.instructions, true);
+    let mut fixed = context::build_messages(
+        &source,
+        maintenance.run_id,
+        maintenance.instructions,
+        maintenance.shell_guidance,
+        true,
+    );
     let latest_user = fixed.iter().rposition(|message| message["role"] == "user");
     fixed = fixed
         .into_iter()
@@ -338,7 +354,11 @@ pub(super) async fn prepare_request_context(
             (message["role"] == "system" || Some(index) == latest_user).then_some(message)
         })
         .collect();
-    let minimum = provider::request(maintenance.connection, fixed.clone(), true);
+    let minimum = provider::request(
+        maintenance.connection,
+        fixed.clone(),
+        provider::ToolSet::for_session(&source),
+    );
     let minimum = measured_budget(
         maintenance.app,
         maintenance.connection,

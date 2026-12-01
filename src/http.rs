@@ -29,7 +29,6 @@ pub async fn serve(app: Arc<Application>) -> anyhow::Result<()> {
         .merge(crate::terminal::routes())
         .merge(crate::trajectory::routes())
         .merge(crate::git_changes::routes())
-        .merge(crate::interaction::routes())
         .merge(commands::routes())
         .merge(connection::routes())
         .merge(events::routes())

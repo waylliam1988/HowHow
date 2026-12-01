@@ -406,7 +406,6 @@ impl Session {
                 message.step = step;
             }
         }
-        crate::questions::reconcile_replies(self);
     }
 
     pub fn finish(&mut self, run_id: &RunId, outcome: RunOutcome, error: Option<String>) {
@@ -452,15 +451,9 @@ impl Session {
             if question.run_id == *run_id
                 && matches!(question.state, crate::experience::QuestionState::Pending)
             {
-                question.state = if interrupted && question.wait.is_some() {
-                    crate::experience::QuestionState::Continued
-                } else {
-                    crate::experience::QuestionState::Cancelled
-                };
-                question.wait = None;
+                question.state = crate::experience::QuestionState::Cancelled;
             }
         }
-        crate::questions::reconcile_replies(self);
         for command in &mut self.commands {
             if command.run_id == *run_id
                 && !matches!(
@@ -506,7 +499,6 @@ pub struct SessionHandle {
     pub cancellation: Mutex<Option<(RunId, CancellationToken)>>,
     pub command_decisions: Notify,
     pub interaction: Notify,
-    pub question_claims: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, (String, u64)>>,
 }
 
 impl SessionHandle {
@@ -518,7 +510,6 @@ impl SessionHandle {
             cancellation: Mutex::new(None),
             command_decisions: Notify::new(),
             interaction: Notify::new(),
-            question_claims: Default::default(),
         }
     }
 }

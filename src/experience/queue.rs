@@ -176,14 +176,13 @@ pub async fn queue_worker(app: Arc<Application>) {
             {
                 continue;
             }
-            if owner.experience.parent_task.is_none() {
-                let Ok(projects) = app.projects.try_lock() else {
-                    continue;
-                };
-                if projects.contains_key(&owner.project) {
-                    continue;
-                }
+            let Ok(projects) = app.projects.try_lock() else {
+                continue;
+            };
+            if projects.contains_key(&owner.project) {
+                continue;
             }
+            drop(projects);
             let Some(index) = owner
                 .experience
                 .queue

@@ -123,7 +123,11 @@ class CountModel(MetadataModel):
         body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         f=self.server.fixture
         if self.path=='/api/extra/tokencount':
-            f.count_calls+=1;f.count_entered.set();f.count_release.wait(10)
+            f.count_calls += 1
+            f.count_requests.append(body)
+            if f.count_calls >= f.count_block_at:
+                f.count_entered.set()
+                f.count_release.wait(10)
             self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
             try:self.wfile.write(b'{"value":1234}')
             except OSError:pass
@@ -136,7 +140,11 @@ class CountModel(MetadataModel):
 
 def tokenizer_races():
     f=MutationFixture(mode='kobold',model_handler=CountModel,port=47844)
-    f.count_calls=0;f.count_entered=threading.Event();f.count_release=threading.Event()
+    f.count_calls = 0
+    f.count_requests = []
+    f.count_block_at = 1
+    f.count_entered = threading.Event()
+    f.count_release = threading.Event()
     try:
         run=f.start();assert f.count_entered.wait(5)
         identity=str(uuid.uuid4());f.client.call(f'/api/runs/{run}/steering',{'client_message_id':identity,'text':'计数期间撤回的补充'})
@@ -153,13 +161,38 @@ def tokenizer_races():
         assert snapshot['runs'][-1]['state']['outcome']=='cancelled'
         message=next(m for m in snapshot['messages'] if m['id']==identity);assert message['delivery']['kind']=='not_sent'
         assert len(f.requests)==1
-        return {'withdrawal_before_admission':True,'stop_during_count_preserves_input':True,'generation_requests':len(f.requests)}
+        f.count_entered.clear()
+        f.count_release.clear()
+        f.count_block_at = f.count_calls + 2
+        f.start()
+        assert f.count_entered.wait(5)
+        stale_request = f.count_requests[-1]
+        assert len(stale_request['tools']) == 9
+        assert 'PowerShell' in stale_request['messages'][0]['content']
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'read_only', 'PUT')
+        f.count_release.set()
+        snapshot = f.client.wait_finished(f.sid)
+        assert snapshot['runs'][-1]['state']['outcome'] == 'completed'
+        assert len(f.requests) == 2
+        fresh_request = f.requests[-1]
+        assert fresh_request == f.count_requests[-1]
+        assert {row['function']['name'] for row in fresh_request['tools']} == {
+            'glob', 'grep', 'read_file', 'read_output', 'ask_user_question',
+        }
+        assert 'PowerShell' not in fresh_request['messages'][0]['content']
+        assert 'write_file' not in fresh_request['messages'][0]['content']
+        return {'withdrawal_before_admission': True, 'stop_during_count_preserves_input': True,
+                'permission_change_rebuilds_request': True, 'generation_requests': len(f.requests)}
     finally:f.count_release.set();f.close()
 
 
 def plain_tokenizer():
     f=MutationFixture(mode='kobold_plain',model_handler=CountModel,port=47844)
-    f.count_calls=0;f.count_entered=threading.Event();f.count_release=threading.Event()
+    f.count_calls = 0
+    f.count_requests = []
+    f.count_block_at = 1
+    f.count_entered = threading.Event()
+    f.count_release = threading.Event()
     try:
         assert f.client.call('/api/bootstrap')['connection']['reasoning_capability']['kind']=='unknown'
         f.count_release.set();f.start();snapshot=f.client.wait_finished(f.sid)

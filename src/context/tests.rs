@@ -69,7 +69,11 @@ fn summary_records_actual_read_progress_even_if_model_repeats_its_previous_plan(
             result["unit"] = json!("lines");
         }
     }
-    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let request = provider::request(
+        &connection,
+        build_messages(&data, &run, "", "", true),
+        provider::ToolSet::Full,
+    );
     let budget = measure_request(&connection, &request);
     let selection = select_old_groups(&data, &budget).expect("selection");
     assert!(selection.read_progress.contains("sample.rs"));
@@ -101,16 +105,16 @@ fn validate_and_commit(
         connection,
         &provider::request(
             connection,
-            build_messages(session, run_id, instructions, true),
-            true,
+            build_messages(session, run_id, instructions, "", true),
+            provider::ToolSet::Full,
         ),
     );
     let after = measure_request(
         connection,
         &provider::request(
             connection,
-            build_messages(&candidate, run_id, instructions, true),
-            true,
+            build_messages(&candidate, run_id, instructions, "", true),
+            provider::ToolSet::Full,
         ),
     );
     apply_measured_compaction(&mut candidate, &before, &after)?;
@@ -202,7 +206,11 @@ fn summary(text: &str, finish: &str) -> provider::Generation {
 #[test]
 fn forced_compaction_keeps_current_input_and_accepts_a_smaller_context() -> anyhow::Result<()> {
     let (mut data, run, connection) = fixture();
-    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let request = provider::request(
+        &connection,
+        build_messages(&data, &run, "", "", true),
+        provider::ToolSet::Full,
+    );
     let mut budget = measure_request(&connection, &request);
     budget.trigger = 512;
     let selection = select_old_groups(&data, &budget).expect("old groups");
@@ -214,7 +222,11 @@ fn forced_compaction_keeps_current_input_and_accepts_a_smaller_context() -> anyh
         &connection,
         "",
     )?;
-    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let request = provider::request(
+        &connection,
+        build_messages(&data, &run, "", "", true),
+        provider::ToolSet::Full,
+    );
     let next = measure_request(&connection, &request);
     assert!(next.input_tokens > 512);
     assert!(next.input_tokens <= next.hard_input_limit);
@@ -255,7 +267,7 @@ fn automatic_budget_keeps_recent_results_and_reopens_old_bodies() -> anyhow::Res
             .reduced_output_ids
             .contains(&"output-6".into())
     );
-    let messages = build_messages(&session, &run, "", true);
+    let messages = build_messages(&session, &run, "", "", true);
     let receipt: Value = serde_json::from_str(
         messages
             .iter()
@@ -345,7 +357,11 @@ fn budget_range_merging_and_encoding_cases() {
 #[test]
 fn server_counts_decide_summary_fit_even_when_estimates_disagree() -> anyhow::Result<()> {
     let (mut data, run, connection) = fixture();
-    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let request = provider::request(
+        &connection,
+        build_messages(&data, &run, "", "", true),
+        provider::ToolSet::Full,
+    );
     let mut before = measure_request(&connection, &request);
     let selection = select_old_groups(&data, &before).expect("old groups");
     stage_summary(
@@ -354,7 +370,11 @@ fn server_counts_decide_summary_fit_even_when_estimates_disagree() -> anyhow::Re
         &selection,
         &summary(&"a".repeat(20000), "stop"),
     )?;
-    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let request = provider::request(
+        &connection,
+        build_messages(&data, &run, "", "", true),
+        provider::ToolSet::Full,
+    );
     let mut after = measure_request(&connection, &request);
     assert!(after.input_tokens > before.input_tokens);
     before.input_tokens = 10000;
@@ -378,7 +398,11 @@ fn projection_preserves_raw_history_task_and_tool_pairing_without_consuming_stee
 -> anyhow::Result<()> {
     let (mut data, run, connection) = fixture();
     let original = serde_json::to_value(&data.messages)?;
-    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let request = provider::request(
+        &connection,
+        build_messages(&data, &run, "", "", true),
+        provider::ToolSet::Full,
+    );
     let budget = measure_request(&connection, &request);
     let selection =
         select_old_groups(&data, &budget).ok_or_else(|| anyhow::anyhow!("no selection"))?;
@@ -399,7 +423,7 @@ fn projection_preserves_raw_history_task_and_tool_pairing_without_consuming_stee
         original
     );
     assert_eq!(data.pending(&run).len(), 1);
-    let messages = build_messages(&data, &run, "", true);
+    let messages = build_messages(&data, &run, "", "", true);
     assert_eq!(
         messages
             .iter()
@@ -420,7 +444,7 @@ fn projection_preserves_raw_history_task_and_tool_pairing_without_consuming_stee
             assert_eq!(expected, results);
         }
     }
-    let after = provider::request(&connection, messages, true);
+    let after = provider::request(&connection, messages, provider::ToolSet::Full);
     assert!(measure_request(&connection, &after).input_tokens < budget.input_tokens);
     Ok(())
 }
@@ -436,7 +460,11 @@ fn rejects_empty_truncated_oversized_and_changed_source_summaries() -> anyhow::R
         let mut data = original.clone();
         let budget = measure_request(
             &connection,
-            &provider::request(&connection, build_messages(&data, &run, "", true), true),
+            &provider::request(
+                &connection,
+                build_messages(&data, &run, "", "", true),
+                provider::ToolSet::Full,
+            ),
         );
         let selection =
             select_old_groups(&data, &budget).ok_or_else(|| anyhow::anyhow!("no selection"))?;
@@ -452,7 +480,11 @@ fn rejects_empty_truncated_oversized_and_changed_source_summaries() -> anyhow::R
     let mut data = original;
     let budget = measure_request(
         &connection,
-        &provider::request(&connection, build_messages(&data, &run, "", true), true),
+        &provider::request(
+            &connection,
+            build_messages(&data, &run, "", "", true),
+            provider::ToolSet::Full,
+        ),
     );
     let selection =
         select_old_groups(&data, &budget).ok_or_else(|| anyhow::anyhow!("no selection"))?;
@@ -493,7 +525,11 @@ fn recent_history_does_not_round_up_to_an_extra_large_tool_group() -> anyhow::Re
     }
     let mut budget = measure_request(
         &connection,
-        &provider::request(&connection, build_messages(&data, &run, "", true), true),
+        &provider::request(
+            &connection,
+            build_messages(&data, &run, "", "", true),
+            provider::ToolSet::Full,
+        ),
     );
     budget.trigger = 2_500;
     let selection = select_old_groups(&data, &budget).expect("old complete groups");
@@ -515,7 +551,11 @@ fn compacted_small_window_fits_another_complete_tool_group() -> anyhow::Result<(
     let (mut data, run, connection) = fixture();
     let budget = measure_request(
         &connection,
-        &provider::request(&connection, build_messages(&data, &run, "", true), true),
+        &provider::request(
+            &connection,
+            build_messages(&data, &run, "", "", true),
+            provider::ToolSet::Full,
+        ),
     );
     let selection = select_old_groups(&data, &budget).expect("old complete groups");
     let mut next_group = data
@@ -546,7 +586,11 @@ fn compacted_small_window_fits_another_complete_tool_group() -> anyhow::Result<(
     data.messages.push(next_group);
     let next_budget = measure_request(
         &connection,
-        &provider::request(&connection, build_messages(&data, &run, "", true), true),
+        &provider::request(
+            &connection,
+            build_messages(&data, &run, "", "", true),
+            provider::ToolSet::Full,
+        ),
     );
     assert!(
         next_budget.input_tokens <= next_budget.trigger,

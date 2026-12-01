@@ -49,7 +49,6 @@ pub struct Application {
     pub picker: Mutex<crate::directories::Picker>,
     pub html_previews: Mutex<crate::attachments::HtmlPreviews>,
     pub terminals: crate::terminal::Registry,
-    pub task_creation: Mutex<()>,
     run_owners: RwLock<HashMap<String, session::SessionId>>,
     command_owners: RwLock<HashMap<String, session::SessionId>>,
 }
@@ -227,7 +226,6 @@ impl Application {
             picker: Mutex::new(crate::directories::Picker::default()),
             html_previews: Mutex::new(crate::attachments::HtmlPreviews::default()),
             terminals: crate::terminal::Registry::default(),
-            task_creation: Mutex::new(()),
             run_owners: RwLock::new(run_owners),
             command_owners: RwLock::new(command_owners),
         }))

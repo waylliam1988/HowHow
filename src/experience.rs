@@ -4,7 +4,7 @@ use crate::{application::Application, context, files, http::ApiResult, provider,
 use axum::{
     Json, Router,
     extract::{Path, State},
-    routing::{get, post, put},
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,10 +74,7 @@ pub struct Conversation {
     #[serde(default)]
     pub message_attachments: HashMap<String, Vec<String>>,
     #[serde(default)]
-    pub plan: Vec<PlanItem>,
-    #[serde(default)]
     pub questions: Vec<Question>,
-    pub parent_task: Option<Origin>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,20 +95,6 @@ pub struct QueuedInput {
     pub state: QueueState,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanState {
-    Pending,
-    Running,
-    Done,
-    Cancelled,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PlanItem {
-    pub text: String,
-    pub state: PlanState,
-}
 pub fn routes() -> Router<Arc<Application>> {
     Router::new()
         .merge(settings::routes())
@@ -119,7 +102,6 @@ pub fn routes() -> Router<Arc<Application>> {
         .merge(fork::routes())
         .route("/api/sessions/{id}/files", post(list_files))
         .route("/api/sessions/{id}/context", get(context_info))
-        .route("/api/sessions/{id}/plan", put(update_plan))
         .merge(crate::questions::routes())
 }
 async fn list_files(
@@ -205,10 +187,13 @@ async fn context_info(State(app): State<Arc<Application>>, Path(id): Path<String
             .map(|run| run.id.clone())
             .unwrap_or_else(session::RunId::new),
         &instructions,
+        &crate::shell::guidance(&app.shell),
         false,
     );
     let system = context::estimate_value(&messages.first().cloned().unwrap_or(Value::Null));
-    let tools = context::estimate_value(&provider::tool_schemas());
+    let tools = context::estimate_value(&provider::tool_schemas(provider::ToolSet::for_session(
+        &owner,
+    )));
     let conversation = context::estimate_value(&json!(&messages[1..]));
     Ok(Json(
         json!({"system":system,"tools":tools,"messages":conversation,"counting":"estimated","notice":"组成按同一 UTF-8 估算器计算，不冒充服务端逐项 tokenizer 结果"}),
@@ -220,25 +205,4 @@ pub(crate) fn validate_text(text: &str) -> anyhow::Result<()> {
         "InvalidMessage: 消息为空或超过 256 KiB",
     )?;
     Ok(())
-}
-
-async fn update_plan(
-    State(app): State<Arc<Application>>,
-    Path(id): Path<String>,
-    Json(plan): Json<Vec<PlanItem>>,
-) -> ApiResult {
-    crate::errors::require(
-        plan.len() <= 100
-            && plan
-                .iter()
-                .all(|item| !item.text.trim().is_empty() && item.text.len() < 4096),
-        "InvalidPlan: 计划最多 100 项，每项需有简短说明",
-    )?;
-    let handle = app.session(&id).await?;
-    let mut owner = handle.owner.lock().await;
-    let mut next = owner.clone();
-    next.experience.plan = plan;
-    app.publish(&handle, &next).await?;
-    *owner = next;
-    Ok(Json(crate::http::session_view(&owner)))
 }

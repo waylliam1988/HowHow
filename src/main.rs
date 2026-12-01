@@ -12,7 +12,6 @@ mod experience;
 mod files;
 mod git_changes;
 mod http;
-mod interaction;
 mod managed_process;
 mod models;
 mod navigation;

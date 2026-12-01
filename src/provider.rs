@@ -749,25 +749,53 @@ async fn stream_inner(
     Ok(accumulator.generation)
 }
 
-pub fn request(connection: &Connection, messages: Vec<Value>, tools: bool) -> Value {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolSet {
+    None,
+    Full,
+    ReadOnly,
+}
+
+impl ToolSet {
+    pub fn for_session(session: &crate::session::Session) -> Self {
+        if session.experience.permission == Some(crate::experience::PermissionPreset::ReadOnly) {
+            Self::ReadOnly
+        } else {
+            Self::Full
+        }
+    }
+}
+
+pub fn request(connection: &Connection, messages: Vec<Value>, tools: ToolSet) -> Value {
     let mut body = json!({"model": connection.model, "messages": messages,
         "max_tokens": connection.max_output_tokens, "stream": true,
         "stream_options":{"include_usage":true}, "temperature": 0.2});
     crate::models::apply(&mut body, connection);
-    if tools {
-        body["tools"] = tool_schemas();
+    if tools != ToolSet::None {
+        body["tools"] = tool_schemas(tools);
         body["tool_choice"] = json!("auto");
         body["parallel_tool_calls"] = json!(false);
     }
     body
 }
 
-pub fn tool_schemas() -> Value {
+pub fn tool_schemas(set: ToolSet) -> Value {
+    if set == ToolSet::None {
+        return json!([]);
+    }
     let mut tools = crate::files::tool_schemas()
         .as_array()
         .cloned()
         .unwrap_or_default();
-    tools.extend(crate::interaction::schemas());
+    if set == ToolSet::ReadOnly {
+        tools.retain(|tool| {
+            matches!(
+                tool["function"]["name"].as_str(),
+                Some("glob" | "grep" | "read_file" | "read_output")
+            )
+        });
+    }
+    tools.push(crate::questions::schema());
     json!(tools)
 }
 

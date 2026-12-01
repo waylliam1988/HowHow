@@ -57,8 +57,6 @@ async fn fork(
     child.experience = source.experience.clone();
     child.experience.queue.clear();
     child.experience.questions.clear();
-    child.experience.plan.clear();
-    child.experience.parent_task = None;
     child.experience.origin = Some(Origin {
         session_id: source.id.clone(),
         message_id: boundary.id.clone(),

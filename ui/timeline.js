@@ -15,7 +15,7 @@
  * updateBlock?: (block: Block | DisplayTool, running: boolean) => void, updateQuestion?: (question: Question) => void,
  * updateRun?: (run: Run, presentation: {answer: Message | undefined, hasContent: boolean, open: boolean, key: string, messages: Message[]}) => void}} TimelineEntry */
 import * as wire from './contracts.js';
-import { errorMessage, isRecord, storedValue } from './validation.js';
+import { errorMessage, storedValue } from './validation.js';
 import { uiStorage } from './ui-state.js';
 import { humanError } from './errors.js';
 import { element, icon, setText, copyButton } from './dom.js';
@@ -185,7 +185,7 @@ function createToolRow(onLayout, openTool, memoryKey) {
     const resultChanged = !block?.result && next.result;
     block = next;
     /** @type {Record<string, string>} */
-    const names = { glob: '查找路径', read_file: '读取文件', grep: '搜索', read_output: '读取输出', update_plan:'更新计划', ask_user:'询问用户', spawn_task:'创建只读子任务', task_status:'检查子任务', write_file: '创建文件', edit: '编辑文件', delete_file: '删除文件', run: '执行命令' };
+    const names = { glob: '查找路径', read_file: '读取文件', grep: '搜索', read_output: '读取输出', ask_user_question: '询问用户', write_file: '创建文件', edit: '编辑文件', delete_file: '删除文件', run: '执行命令' };
     setText(row.titleText, names[block.name] ?? block.name ?? '工具');
     /** @type {Record<string, string>} */
     const glyphs = { glob: 'folder-open-outline', grep: 'search-outline', read_file: 'browse-outline', read_output: 'api-outline', write_file: 'edit-outline', edit: 'edit-outline', delete_file: 'trash-outline', run: 'code-outline' };
@@ -285,7 +285,7 @@ function questionTool(question, openQuestion) {
   const button = element('button', 'question-tool');
   button.type = 'button';
   const status = element('span', 'question-toolStatus');
-  const prompt = element('span', 'question-toolPrompt', question.questions?.map(item => item.question).join(' · ') ?? question.question);
+  const prompt = element('span', 'question-toolPrompt', question.questions.map(item => item.question).join(' · '));
   button.append(icon('question-outline', 16), status, prompt);
   root.append(button);
   button.addEventListener('click', () => openQuestion(question));
@@ -295,23 +295,6 @@ function questionTool(question, openQuestion) {
     question = next;
     setText(status, questionStatus[next.state.kind]);
   } };
-}
-
-/** @param {ToolBlock} block @param {string} runId @param {Question | undefined} pending @returns {Question | undefined} */
-function legacyQuestion(block, runId, pending) {
-  if (block.state === 'running') return pending;
-  const result = wire.toolDetails(block.result) ? block.result : undefined;
-  /** @type {Question['state'] | null} */
-  const state = result?.answer !== undefined ? { kind: 'answered', answer: result.answer }
-    : result?.skipped ? { kind: 'skipped' }
-    : result?.answers ? { kind: 'batch_answered', answers: result.answers }
-    : block.state === 'stopped' ? { kind: 'cancelled' } : null;
-  if (!state) return;
-  const args = storedValue(block.arguments, wire.toolArguments);
-  if (!args || (args.question === undefined && !args.questions?.length)) return;
-  return { id: block.id, run_id: runId, state, options: args.options ?? [],
-    ...(args.question === undefined ? {} : { question: args.question }),
-    ...(args.questions === undefined ? {} : { questions: args.questions }) };
 }
 
 /** @param {HTMLElement} host @param {TimelineOptions} options */
@@ -421,8 +404,6 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
     const runs = new Map(snapshot.runs.map(run => [run.id, run]));
     const questions = snapshot.experience?.questions ?? [];
     const questionsByBlock = new Map(questions.map(question => [question.block_id, question]));
-    const repliesByMessage = new Map(questions.flatMap(question => 'message_id' in question.state && question.state.message_id
-      ? [[question.state.message_id, question]] : []));
     const presentations = new Map(snapshot.runs.filter(run => run.state.kind === 'finished')
       .map(run => [run.id, turnPresentation(snapshot, run)]));
     /** @param {string} key @param {() => TimelineEntry} factory */
@@ -433,24 +414,12 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
     };
     for (const message of snapshot.messages) {
       if (message.role === 'user') {
-        const question = repliesByMessage.get(message.id);
         const delivery = message.delivery?.kind;
-        if (delivery === 'pending' && question) continue;
-        // A discarded late reply remains in the transcript store for idempotency.
-        if ((delivery === 'withdrawn' || delivery === 'not_sent') && !question) {
-          const first = message.blocks[0];
-          if (first?.kind === 'text' && storedValue(first.text, isRecord)?.kind === 'answer_to_pending_question') continue;
-        }
         if ((delivery === 'pending' || delivery === 'withdrawn') && hasRestored(snapshot.id, message.id)) {
           entries.delete(message.id);
           continue;
         }
-        const row = get(message.id, () => {
-          if (!question) return renderUser(message);
-          const root = questionReply(question, message.created_ms);
-          if (!message.delivery) root.dataset.runAnchor = message.run_id;
-          return { root };
-        });
+        const row = get(message.id, () => renderUser(message));
         if (row.lastMessage !== message) { row.updateMessage?.(message); row.lastMessage = message; }
         (message.delivery?.kind === 'pending' ? pending : desired).push(row.root);
         const run = runs.get(message.run_id);
@@ -463,18 +432,20 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
       } else {
         message.blocks.forEach((block, index) => {
           const presentation = presentations.get(message.run_id);
-          const question = block.kind === 'tool' && ['ask_user', 'ask_user_question'].includes(block.name) && (questionsByBlock.get(block.id) ??
-            legacyQuestion(block, message.run_id, questions.find(item => !item.block_id && item.run_id === message.run_id && item.state.kind === 'pending')));
-          if (question) {
-            const row = get('question-tool-' + block.id, () => questionTool(question, openQuestion));
-            row.updateQuestion?.(question);
-            row.root.hidden = !!presentation && !presentation.open && !['continued', 'reply_queued'].includes(question.state.kind);
-            desired.push(row.root);
-            if (['answered', 'skipped', 'batch_answered'].includes(question.state.kind) && !('message_id' in question.state && question.state.message_id)) {
-              const reply = get('question-reply-' + block.id, () => ({ root: questionReply(question, question.answered_ms) }));
+          if (block.kind === 'tool' && block.name === 'ask_user_question') {
+            const question = questionsByBlock.get(block.id);
+            const answers = wire.toolDetails(block.result) ? block.result.answers : undefined;
+            if (question) {
+              const row = get('question-tool-' + block.id, () => questionTool(question, openQuestion));
+              row.updateQuestion?.(question);
+              row.root.hidden = !!presentation && !presentation.open;
+              desired.push(row.root);
+            }
+            if (answers?.length) {
+              const reply = get('question-reply-' + block.id, () => ({ root: questionReply(answers, question?.answered_ms) }));
               desired.push(reply.root);
             }
-            return;
+            if (question || answers?.length) return;
           }
           const running = active?.id === message.run_id && message.finish_reason === null && index === message.blocks.length - 1;
           const row = get(block.id, () => {

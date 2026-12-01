@@ -176,10 +176,6 @@ async fn set_permission(
 ) -> ApiResult {
     let handle = app.session(&id).await?;
     let mut owner = handle.owner.lock().await;
-    crate::errors::require(
-        owner.experience.parent_task.is_none() || policy == PermissionPreset::ReadOnly,
-        "ReadOnlyTask: 子任务必须保持只读",
-    )?;
     let mut next = owner.clone();
     if policy == PermissionPreset::ReadOnly {
         for command in &mut next.commands {

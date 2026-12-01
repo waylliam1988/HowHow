@@ -72,9 +72,6 @@ class ExperienceModel(MockModel):
             return
         last_user=max((i for i,m in enumerate(request['messages']) if m['role']=='user'),default=0)
         tools = [m for m in request['messages'][last_user:] if m['role'] == 'tool']
-        if mode == 'question-live' and tools:
-            fixture.timed_continued.set()
-            fixture.release.wait(20)
         if mode == 'hold':
             fixture.release.wait(20)
         self.send_response(200)
@@ -92,23 +89,25 @@ class ExperienceModel(MockModel):
             elif mode == 'interactive' and not tools:
                 calls=[('terminal','run',{'command':"$answer = Read-Host 'take over'; Write-Output ('ANSWER-' + $answer); exit 0",
                                           'mode':'interactive','cwd':'.','timeout_seconds':30})]
-            elif mode == 'question' and not tools:
-                calls=[('q', 'ask_user', {'question':'使用哪个名称？','options':['甲','乙']})]
-            elif mode in ('question-batch', 'question-timed', 'question-live', 'question-windows') and not tools and not any(
-                    'answer_to_pending_question' in str(message.get('content')) for message in request['messages']):
-                questions = [
-                    {'id': 'name', 'header': '项目名称', 'question': '使用哪个名称？',
-                     'detail': '选择用于 **示例项目** 的名称。',
-                     'options': [{'label': '甲 (Recommended)', 'description': '保留现有名称。'}, {'label': '乙'}]},
-                    {'id': 'features', 'header': '项目选项', 'question': '启用哪些选项？', 'multi_select': True,
-                     'options': [{'label': '日志 (Recommended)'}, {'label': '预览（推荐）'}, {'label': '其他'}]},
-                    {'id': 'notes', 'question': '还有其他要求吗？'},
-                ]
-                calls = [('q', 'ask_user_question', {'questions': questions, 'timeout':
-                          {'question-batch': 30, 'question-timed': 2, 'question-live': 2, 'question-windows': 8}[mode]})]
-            elif mode == 'taskguard' and not tools:
-                calls=[('w','write_file',{'path':'must-not-exist.txt','content':'bad'}),
-                       ('r','run',{'command':'Write-Output bad','cwd':'.'})]
+            elif mode in ('question', 'question-batch', 'question-max', 'question-too-many') and not tools:
+                questions = [{'question': '使用哪个名称？', 'options': ['甲', '乙']}]
+                if mode == 'question-batch':
+                    questions.extend([
+                        {'question': '启用哪些选项？', 'options': ['日志', '预览'], 'multi_select': True},
+                        {'question': '还有其他要求吗？'},
+                    ])
+                elif mode in ('question-max', 'question-too-many'):
+                    questions = [{'question': f'第 {i + 1} 题'} for i in range(16 if mode == 'question-max' else 17)]
+                calls = [('q', 'ask_user_question', {'questions': questions})]
+            elif mode in ('question-mixed', 'question-duplicate'):
+                question = {'questions': [{'question': '继续吗？'}]}
+                first = ('q0', 'ask_user_question', question) if mode == 'question-duplicate' else (
+                    'w', 'write_file', {'path': 'must-not-exist.txt', 'content': 'bad'})
+                calls = [first, ('q1', 'ask_user_question', question)]
+            elif mode == 'readonly-guard' and not tools:
+                calls = [('w', 'write_file', {'path':'must-not-exist.txt', 'content':'bad'}),
+                         ('r', 'run', {'command':'Write-Output bad', 'cwd':'.'}),
+                         ('p', 'update_plan', {'steps': []})]
             elif mode == 'mutation' and not tools:
                 calls=[('read','read_file',{'path':'sample.py'})]
             elif mode == 'mutation' and len(tools)==1:
