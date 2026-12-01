@@ -1,7 +1,6 @@
 import base64
 import json
 import re
-import time
 from .support import ExperienceCase, wait_for
 
 
@@ -135,22 +134,35 @@ class TerminalAndApproval(ExperienceCase):
         self.c.call(f'/api/terminals/{terminal}/size',{'cols':88,'rows':24},'PUT')
         self.error(f'/api/terminals/{terminal}/size',{'cols':0,'rows':24},'PUT','TerminalSize')
         output=bytearray();offset=0
-        def contains(text):
+        def read_terminal():
             nonlocal offset
             data=self.c.call(f'/api/terminals/{terminal}?offset={offset}')
             chunk=base64.b64decode(data['data']);output.extend(chunk);offset=data['next']
             if b'\x1b[6n' in chunk:self.c.call(f'/api/terminals/{terminal}/input',{'data':'\x1b[1;1R'})
-            return text.encode() in output
-        self.c.call(f'/api/terminals/{terminal}/input',{'data':"Write-Output ('验'+'证终端成功')\r"})
-        wait_for(lambda:contains('验证终端成功'),20)
+        def contains(text, start=0):
+            read_terminal()
+            return output.find(text.encode(), start) >= 0
+
+        self.c.call(f'/api/terminals/{terminal}/input', {
+            'data': "function prompt { 'HOWHOW_TEST_'+'PROMPT> ' }; Write-Output ('验'+'证终端成功')\r",
+        })
+        wait_for(lambda: contains('验证终端成功'), 20)
         # The child must die with its terminal job; no console windows are opened.
         self.c.call(f'/api/terminals/{terminal}/input',{'data':"$howhowChild=Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep 120' -WindowStyle Hidden -PassThru; Write-Output ('CHILD_PID='+$howhowChild.Id)\r"})
         def child_pid():
-            contains('unused');matches=re.findall(rb'CHILD_PID=(\d+)',output)
+            read_terminal()
+            matches = re.findall(rb'CHILD_PID=(\d+)', output)
             return int(matches[-1]) if matches else None
         pid=wait_for(child_pid,20)
-        self.c.call(f'/api/terminals/{terminal}/input',{'data':'Start-Sleep 30\r'})
-        time.sleep(.3);self.c.call(f'/api/terminals/{terminal}/input',{'data':'\x03'})
+        self.c.call(f'/api/terminals/{terminal}/input', {
+            'data': "Write-Output ('SLEEP_'+'READY'); Start-Sleep 30; Write-Output ('SLEEP_'+'FINISHED')\r",
+        })
+        wait_for(lambda: contains('SLEEP_READY'), 20)
+        sleep_output = output.index(b'SLEEP_READY')
+        self.c.call(f'/api/terminals/{terminal}/input', {'data': '\x03'})
+        # The input endpoint acknowledges the write. Wait for PowerShell to finish cancelling.
+        wait_for(lambda: contains('HOWHOW_TEST_PROMPT> ', sleep_output), 20)
+        self.assertNotIn(b'SLEEP_FINISHED', output[sleep_output:])
         self.c.call(f'/api/terminals/{terminal}/input',{'data':"Write-Output ('AFTER_'+'INTERRUPT')\r"})
         wait_for(lambda:contains('AFTER_INTERRUPT'),20)
         self.c.call(f'/api/terminals/{terminal}/close',{})
