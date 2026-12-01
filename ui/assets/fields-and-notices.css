@@ -1,0 +1,310 @@
+.button-button {
+  --button-radius: var(--howhow-radius-md);
+  --button-inset: 14px;
+  display: inline-grid;
+  grid-auto-flow: column;
+  place-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 var(--button-inset);
+  border: 0;
+  border-radius: var(--button-radius);
+  background-color: var(--button-fill, transparent);
+  color: var(--button-ink, var(--howhow-label-primary));
+  box-sizing: border-box;
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.button-button:disabled { opacity: .4; cursor: not-allowed; }
+.button-md { block-size: 36px; }
+
+.button-sm {
+  --button-radius: var(--howhow-radius-sm);
+  --button-inset: 10px;
+  block-size: 28px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.button-primary {
+  --button-fill: var(--howhow-button-primary-fill);
+  --button-ink: var(--howhow-label-primary-foreground);
+  --button-hover: var(--howhow-button-primary-hover);
+}
+
+.button-outline {
+  border: .5px solid transparent;
+  box-shadow: inset 0 0 0 var(--howhow-hairline-width, .5px) var(--howhow-button-outline-color, var(--howhow-border-l3));
+}
+
+.button-ghost:active:not(:disabled) {
+  background-color: var(--howhow-interactive-bg-active);
+}
+
+.model-root { position: relative; min-inline-size: 0; }
+
+.model-trigger {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-inline-size: 0;
+  max-inline-size: 360px;
+  block-size: 28px;
+  padding-inline: 8px 4px;
+  border: 0;
+  outline: 0;
+  border-radius: var(--howhow-radius-sm);
+  background: none;
+  color: var(--howhow-label-secondary);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.model-trigger:focus-visible:not([data-selection-focus]) {
+  box-shadow: 0 0 0 2px var(--howhow-focus-ring-color, var(--howhow-state-business-primary));
+}
+
+:is(.model-triggerLabel, .model-triggerEffort) {
+  display: var(--howhow-composer-model-text-display, block);
+  min-inline-size: 0;
+}
+
+:is(.model-triggerLabel, .model-triggerEffort, .model-modelName, .model-cellValue) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-triggerEffort {
+  flex-shrink: 1000;
+  color: var(--howhow-label-caption);
+}
+
+.model-chevron {
+  flex: none;
+  color: var(--howhow-label-caption);
+  transition: rotate 120ms ease;
+}
+
+.model-chevronOpen { rotate: 180deg; }
+
+.model-menu {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  inline-size: fit-content;
+  min-inline-size: min(240px, 100vw - 24px);
+  max-inline-size: min(420px, 100vw - 24px);
+  block-size: fit-content;
+  padding: 4px;
+  border: 0;
+  overflow: hidden;
+  color: var(--howhow-label-primary);
+  --howhow-elevation-stroke-color: var(--howhow-border-l1);
+  box-shadow: var(--howhow-elevation-prominent);
+  --howhow-scrollbar-thumb: var(--howhow-scrollbar-bg-l2);
+  --howhow-scrollbar-thumb-hover: var(--howhow-scrollbar-hover-l2);
+}
+
+.model-settingsMenu { inline-size: min(240px, 100vw - 24px); }
+
+:is(.model-status, .model-empty) {
+  padding: 8px;
+  color: var(--howhow-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.model-error {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 6px;
+  margin-block-end: 3px;
+  padding: 6px 7px;
+  border-radius: var(--howhow-radius-md);
+  background-color: var(--howhow-interactive-bg-hover-danger);
+  color: var(--howhow-state-error-primary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.model-searchRow {
+  position: relative;
+  flex-shrink: 0;
+  margin-block: 2px 3px;
+}
+
+.model-searchRow > .model-search {
+  display: block;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: var(--howhow-radius-md);
+  background: none;
+}
+
+.model-groups {
+  min-block-size: 0;
+  overflow: hidden auto;
+}
+
+.model-option,
+.model-cell {
+  box-sizing: border-box;
+  display: grid;
+  align-items: center;
+  column-gap: 6px;
+  min-inline-size: 100%;
+  border: 0;
+  border-radius: var(--howhow-radius-md);
+  outline: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.model-option {
+  grid-template-columns: minmax(0, 1fr) 14px;
+  min-block-size: 34px;
+  padding: 5px 7px;
+}
+
+.model-modelOption { max-inline-size: 100%; }
+.model-optionCopy { display: grid; min-inline-size: 0; }
+.model-modelName { font-size: 13px; line-height: 18px; font-weight: 400; }
+.model-check { display: grid; place-items: center; color: var(--howhow-label-primary); }
+.model-check svg { inline-size: 14px; block-size: 14px; }
+
+.model-cell {
+  grid-template-columns: max-content minmax(0, 1fr) 12px;
+  block-size: 34px;
+  padding-inline: 8px;
+  color: var(--howhow-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.model-cellValue { text-align: end; }
+:is(.model-cellValue, .model-cellChevron) { color: var(--howhow-label-tertiary); }
+.model-cellChevron { inline-size: 12px; block-size: 12px; }
+
+:is(.model-trigger, .model-option):disabled { color: var(--howhow-label-dimmed); cursor: default; }
+:is(.model-cell, .model-option):focus-visible,
+.model-optionActive:not(:disabled) { background-color: var(--howhow-interactive-bg-hover); }
+
+@media (hover: hover) {
+  :is(.model-trigger:not(:disabled), .model-option:not(.model-modelOption, :disabled), .model-cell):hover {
+    background-color: var(--howhow-interactive-bg-hover);
+  }
+}
+
+@media (hover: hover) {
+  :is(.button-primary, .button-ghost, .button-outline):hover:not(:disabled) {
+    background-color: var(--button-hover, var(--howhow-interactive-bg-hover));
+  }
+}
+
+/* Keep field sizing stable as the focused border and placeholder change. */
+.field-wrap {
+  --field-edge: var(--howhow-border-l4);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  block-size: 32px;
+  padding-inline: 8px;
+  border: solid .5px var(--field-edge);
+  border-radius: var(--howhow-radius-md);
+  background-color: var(--howhow-bg-layer-1);
+}
+
+.field-wrap:focus-within {
+  --field-edge: var(--howhow-state-business-primary);
+}
+
+.field-input {
+  --field-font-size: 14px;
+  flex: 1;
+  min-inline-size: 0;
+  border: 0;
+  outline: 0;
+  background-color: transparent;
+  color: var(--howhow-label-primary);
+  font-size: var(--field-font-size);
+  line-height: 22px;
+}
+
+.field-input::placeholder { color: var(--howhow-label-tertiary); }
+
+@media (pointer: coarse) {
+  .field-input { --field-font-size: 16px; }
+}
+
+/* Anchored messages must fit the viewport even when centered on the composer. */
+.toast-toast {
+  position: fixed;
+  inset: 40px auto auto 50%;
+  z-index: 1100;
+  transform: translateX(-50%);
+  inline-size: max-content;
+  max-inline-size: min(640px, 100vw - 48px);
+  display: flex;
+  align-items: center;
+  column-gap: 10px;
+  padding: 12px 16px;
+  border-radius: var(--howhow-radius-lg);
+  color: var(--howhow-toast-label);
+  background-color: var(--howhow-toast-bg);
+  box-shadow: var(--howhow-shadow-lv3);
+  font-size: 14px;
+  line-height: 22px;
+  pointer-events: none;
+  animation: howhow-notice-enter 160ms ease-out,
+    howhow-notice-dismiss 1s ease var(--howhow-notice-hold, 3s) forwards;
+}
+
+.toast-text { min-inline-size: 0; }
+
+.toast-icon {
+  --indicator: var(--howhow-state-warn-label);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--indicator);
+}
+
+.toast-success { --indicator: var(--howhow-state-success-primary); }
+
+.toast-action {
+  display: inline;
+  margin-inline: 3px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--howhow-toast-action);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .toast-action:hover { opacity: .8; }
+}
+
+@keyframes howhow-notice-enter {
+  from { opacity: 0; transform: translate(-50%, -6px); }
+}
+
+@keyframes howhow-notice-dismiss {
+  to { opacity: 0; visibility: hidden; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-toast { animation: howhow-notice-dismiss 1s ease var(--howhow-notice-hold, 3s) forwards; }
+}

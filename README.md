@@ -1,0 +1,58 @@
+English | [简体中文](README.zh-CN.md)
+
+# HowHow
+
+HowHow is a personal, local-first coding assistant for Windows. It runs as a single Rust server and opens in your browser — no Node.js or frontend build step needed at runtime.
+
+It is built for working calmly with local models (including smaller ones like 12B): files are checked before editing, commands wait for your approval, and every turn's file edits can be undone cleanly.
+
+## Why I built this
+
+- I wanted to use local models (`KoboldCpp`, `LM Studio`, `Ollama`, `llama-server`, etc.) on real code without sending projects to the cloud.
+- Smaller local models sometimes lose track of context, pass slightly messy arguments, or try risky edits. Putting clear guardrails in the tool itself — read before edit, explicit command approval, automatic backups, and non-destructive context compaction — makes them much easier to work with day to day.
+- I prefer simple setups: one Rust binary serving plain HTML, CSS, and browser ES modules directly from `ui/`. Edit a frontend file, refresh the page, and it's live.
+
+## What it does
+
+- **Works with local models**: Auto-detects common local model ports, reads reported context sizes, and exposes reasoning controls when the server advertises them. Supports OpenAI Chat Completions and Anthropic Messages endpoints, plus per-session model selection and multi-profile settings.
+- **Safe file editing and per-run Undo**: The model must read a file before editing or deleting it, and every write is checked against the file's current version. Before touching a file, HowHow saves a backup so you can undo an entire turn's file edits in one click — no Git required. If you modified a file externally, HowHow refuses to overwrite your changes.
+- **Explicit command approval**: Running PowerShell commands requires your decision in place (deny, allow once, or remember this exact command for the current session). Stopping a run cleans up the entire Windows process tree before releasing the project.
+- **Flexible conversation flow**: Steer a running task mid-flight, queue follow-up messages, withdraw or restore drafts, attach files/images, reference project files with `@`, or fork a conversation from any finished reply. Long sessions compact context automatically while keeping the full original history intact.
+- **Built-in browser workbench**: Use the docked or floating right pane to browse project files, inspect diffs, review local Git changes, open interactive Windows ConPTY terminals, preview images/PDFs/spreadsheets/HTML, and inspect request timing and token stats.
+- **Local data, easy export**: Everything lives in a local `data/` folder (`howhow.sqlite3`, backups, command logs, and attachments). You can export any session (including sub-tasks and attachments) as a ZIP archive at any time.
+
+## Quick start
+
+**Requirements**: Windows and an installed Rust toolchain. (Node.js and Python are only needed for development checks and tests, not for running the app.)
+
+```powershell
+cargo run
+```
+
+Open <http://127.0.0.1:47831> in your browser, pick a project folder, and connect a local model service.
+
+### Portable folder
+
+Copy `howhow.exe` and the `ui/` folder into any standalone directory (for example `D:\HowHow\`). Running `howhow.exe` from there automatically stores data in `D:\HowHow\data\`. When running via `cargo run`, data is stored in the repository's `data/` folder so `cargo clean` won't wipe it.
+
+### Common options
+
+| Option | Default | Description |
+|---|---|---|
+| `--port` | `47831` | Local HTTP port (`127.0.0.1`) |
+| `--data-dir` | `data/` | Custom directory for SQLite history, backups, attachments, and logs |
+| `--ui-dir` | `ui/` beside executable | Custom frontend asset directory |
+| `--powershell` | PowerShell 7, fallback 5.1 | Pin a specific PowerShell executable path |
+
+## Good to know
+
+- **Windows only** for now (built around PowerShell, ConPTY, and Windows Job Objects).
+- **Local network endpoints only by default**: Model connections are restricted to `localhost` or private LAN IPs. If you want to use a remote/cloud model, point it at a local or LAN proxy.
+- **Undo covers file tools only**: Per-run Undo restores changes made by file tools (`write_file`, `edit`, `delete_file`). It does not undo arbitrary side effects from approved shell commands or interactive terminals.
+- **Personal project**: Built mainly for my own daily workflow and maintained at a relaxed pace.
+
+## Development
+
+For the repository layout, core architectural invariants, and the full test & type-check suite, see [DEVELOPMENT.md](DEVELOPMENT.md) (in Chinese).
+
+License: [MIT](Cargo.toml). Bundled third-party static libraries and fonts keep their respective licenses under `ui/assets/`.

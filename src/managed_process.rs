@@ -1,0 +1,562 @@
+//! Noninteractive processes: suspended job assignment, drained pipes and confirmed tree shutdown.
+
+use crate::approval::OutputProgress;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TAIL_BYTES: usize = 8192;
+
+pub enum ProcessEvent {
+    Spawned { pid: u32 },
+    Output(OutputProgress),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProcessOutcome {
+    Exited { code: Option<i32> },
+    Cancelled,
+    TimedOut,
+}
+
+pub struct ProcessResult {
+    pub outcome: ProcessOutcome,
+    pub output: OutputProgress,
+}
+
+#[derive(Clone, Copy)]
+enum Pipe {
+    Stdout,
+    Stderr,
+}
+
+struct Chunk {
+    pipe: Pipe,
+    text: String,
+    source_bytes: usize,
+    encoding_loss: bool,
+}
+
+fn tail_push(tail: &mut String, text: &str) {
+    tail.push_str(text);
+    if tail.len() > MAX_TAIL_BYTES {
+        let mut start = tail.len() - MAX_TAIL_BYTES;
+        while !tail.is_char_boundary(start) {
+            start += 1;
+        }
+        tail.drain(..start);
+    }
+}
+
+async fn drain(
+    mut reader: impl AsyncRead + Unpin,
+    pipe: Pipe,
+    sender: mpsc::Sender<Chunk>,
+) -> anyhow::Result<()> {
+    // Each pipe owns a decoder: a multibyte UTF-8 character may cross OS reads, never streams.
+    let mut decoder = encoding_rs::UTF_8.new_decoder_without_bom_handling();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let count = reader.read(&mut buffer).await?;
+        let mut text = String::with_capacity(count * 3 + 16);
+        let (_, consumed, encoding_loss) =
+            decoder.decode_to_string(&buffer[..count], &mut text, count == 0);
+        anyhow::ensure!(consumed == count, "OutputDecodeFailed");
+        if sender
+            .send(Chunk {
+                pipe,
+                text,
+                source_bytes: count,
+                encoding_loss,
+            })
+            .await
+            .is_err()
+        {
+            break;
+        }
+        if count == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn append_log(
+    log: &mut tokio::fs::File,
+    progress: &mut OutputProgress,
+    chunk: Chunk,
+) -> anyhow::Result<()> {
+    progress.received_bytes += chunk.source_bytes as u64;
+    progress.encoding_loss |= chunk.encoding_loss;
+    tail_push(&mut progress.tail, &chunk.text);
+    if matches!(chunk.pipe, Pipe::Stderr) {
+        tail_push(&mut progress.stderr_tail, &chunk.text);
+    }
+    if progress.truncated {
+        return Ok(());
+    }
+    let remaining = MAX_LOG_BYTES.saturating_sub(progress.saved_bytes as usize);
+    let mut end = remaining.min(chunk.text.len());
+    while !chunk.text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end < chunk.text.len() {
+        progress.truncated = true;
+    }
+    // Once capped, keep the saved prefix contiguous rather than adding later fragments to a gap.
+    if end > 0 && progress.saved_bytes < MAX_LOG_BYTES as u64 {
+        log.write_all(&chunk.text.as_bytes()[..end]).await?;
+        progress.saved_bytes += end as u64;
+    }
+    Ok(())
+}
+
+pub async fn run(
+    mut command: Command,
+    log_path: &Path,
+    timeout: Duration,
+    cancel: &CancellationToken,
+    updates: mpsc::Sender<ProcessEvent>,
+) -> anyhow::Result<ProcessResult> {
+    let parent = log_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("OutputPathMissing"))?;
+    tokio::fs::create_dir_all(parent).await?;
+    let mut log = tokio::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(log_path)
+        .await?;
+    if cancel.is_cancelled() {
+        return Ok(ProcessResult {
+            outcome: ProcessOutcome::Cancelled,
+            output: OutputProgress::default(),
+        });
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000 | 0x0000_0004); // CREATE_NO_WINDOW | CREATE_SUSPENDED
+    let mut child = command
+        .spawn()
+        .map_err(|error| anyhow::anyhow!("ProcessLaunchFailed: {error}"))?;
+    let tree = match ProcessTree::attach(&child) {
+        Ok(tree) => tree,
+        Err(error) => {
+            let _ = child.kill().await;
+            return Err(error);
+        }
+    };
+    let pid = child
+        .id()
+        .ok_or_else(|| anyhow::anyhow!("ProcessIdMissing"))?;
+    let _ = updates.send(ProcessEvent::Spawned { pid }).await;
+    let (sender, mut chunks) = mpsc::channel(32);
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("StdoutMissing"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("StderrMissing"))?;
+    let stdout_task = tokio::spawn(drain(stdout, Pipe::Stdout, sender.clone()));
+    let stderr_task = tokio::spawn(drain(stderr, Pipe::Stderr, sender));
+    let deadline = Instant::now() + timeout;
+    let mut progress = OutputProgress::default();
+    let mut next_publish = Instant::now();
+    let settled = async {
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break ProcessOutcome::Cancelled,
+                _ = tokio::time::sleep_until(deadline) => break ProcessOutcome::TimedOut,
+                status = child.wait() => break ProcessOutcome::Exited { code: status?.code() },
+                Some(chunk) = chunks.recv() => {
+                    append_log(&mut log, &mut progress, chunk).await?;
+                    if Instant::now() >= next_publish {
+                        let _ = updates.send(ProcessEvent::Output(progress.clone())).await;
+                        next_publish = Instant::now() + Duration::from_millis(100);
+                    }
+                }
+            }
+        };
+        Ok::<_, anyhow::Error>(outcome)
+    }
+    .await;
+    // Even a normally exiting parent may leave a background descendant. Stop the whole owned job.
+    tree.stop_and_wait().await?;
+    let _ = child.wait().await?;
+    while let Some(chunk) = chunks.recv().await {
+        if let Err(error) = append_log(&mut log, &mut progress, chunk).await {
+            stdout_task.abort();
+            stderr_task.abort();
+            return Err(error);
+        }
+    }
+    stdout_task.await??;
+    stderr_task.await??;
+    log.flush().await?;
+    // The field is the actual readable log length, including at a multibyte cap boundary.
+    progress.saved_bytes = log.metadata().await?.len();
+    Ok(ProcessResult {
+        outcome: settled?,
+        output: progress,
+    })
+}
+
+#[cfg(windows)]
+pub(crate) use windows::ProcessTree;
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::io;
+    use std::mem;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp;
+    use windows_sys::Win32::System::JobObjects;
+    use windows_sys::Win32::System::Threading;
+
+    pub struct ProcessTree {
+        job: OwnedHandle,
+    }
+
+    fn check(result: i32) -> io::Result<()> {
+        if result == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn own(handle: HANDLE) -> io::Result<OwnedHandle> {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: this helper is called only with newly acquired, uniquely owned kernel handles.
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    impl ProcessTree {
+        pub fn attach_running(pid: u32) -> anyhow::Result<Self> {
+            // SAFETY: newly acquired process/job handles are uniquely owned here.
+            // Interactive shells accept no user input until this assignment returns.
+            unsafe {
+                let process = own(Threading::OpenProcess(
+                    Threading::PROCESS_SET_QUOTA | Threading::PROCESS_TERMINATE,
+                    0,
+                    pid,
+                ))?;
+                let job = own(JobObjects::CreateJobObjectW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                ))?;
+                let mut limits = JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags =
+                    JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                check(JobObjects::SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjects::JobObjectExtendedLimitInformation,
+                    (&limits as *const JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    mem::size_of_val(&limits) as u32,
+                ))?;
+                check(JobObjects::AssignProcessToJobObject(
+                    job.as_raw_handle(),
+                    process.as_raw_handle(),
+                ))?;
+                Ok(Self { job })
+            }
+        }
+
+        pub fn terminate_now(&self) -> anyhow::Result<()> {
+            // SAFETY: the job handle remains owned throughout the call.
+            unsafe {
+                check(JobObjects::TerminateJobObject(self.job.as_raw_handle(), 1))?;
+            }
+            Ok(())
+        }
+
+        pub fn attach(child: &Child) -> anyhow::Result<Self> {
+            let pid = child
+                .id()
+                .ok_or_else(|| anyhow::anyhow!("ProcessIdMissing"))?;
+            let process = child
+                .raw_handle()
+                .ok_or_else(|| anyhow::anyhow!("ProcessHandleMissing"))?;
+            // SAFETY: the child is suspended until job assignment. The handles are owned and live;
+            // every pointer below refers to an initialized struct of exactly the supplied size.
+            unsafe {
+                let job = own(JobObjects::CreateJobObjectW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                ))?;
+                let mut limits = JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags =
+                    JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                check(JobObjects::SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjects::JobObjectExtendedLimitInformation,
+                    (&limits as *const JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    mem::size_of_val(&limits) as u32,
+                ))?;
+                check(JobObjects::AssignProcessToJobObject(
+                    job.as_raw_handle(),
+                    process,
+                ))?;
+                let tree = Self { job };
+                let snapshot = own(ToolHelp::CreateToolhelp32Snapshot(
+                    ToolHelp::TH32CS_SNAPTHREAD,
+                    0,
+                ))?;
+                let mut entry = ToolHelp::THREADENTRY32 {
+                    dwSize: mem::size_of::<ToolHelp::THREADENTRY32>() as u32,
+                    ..Default::default()
+                };
+                let mut found = ToolHelp::Thread32First(snapshot.as_raw_handle(), &mut entry);
+                while found != 0 {
+                    if entry.th32OwnerProcessID == pid {
+                        let thread = own(Threading::OpenThread(
+                            Threading::THREAD_SUSPEND_RESUME,
+                            0,
+                            entry.th32ThreadID,
+                        ))?;
+                        anyhow::ensure!(
+                            Threading::ResumeThread(thread.as_raw_handle()) != u32::MAX,
+                            "ResumeFailed: {}",
+                            io::Error::last_os_error()
+                        );
+                        return Ok(tree);
+                    }
+                    found = ToolHelp::Thread32Next(snapshot.as_raw_handle(), &mut entry);
+                }
+                anyhow::bail!("SuspendedThreadNotFound");
+            }
+        }
+
+        pub async fn stop_and_wait(&self) -> anyhow::Result<()> {
+            // SAFETY: the job handle is owned for this entire wait. Breakaway is not enabled.
+            unsafe {
+                check(JobObjects::TerminateJobObject(self.job.as_raw_handle(), 1))?;
+            }
+            loop {
+                let mut accounting = JobObjects::JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+                // SAFETY: Query writes into a valid accounting struct with its exact byte size.
+                unsafe {
+                    check(JobObjects::QueryInformationJobObject(
+                        self.job.as_raw_handle(),
+                        JobObjects::JobObjectBasicAccountingInformation,
+                        (&mut accounting
+                            as *mut JobObjects::JOBOBJECT_BASIC_ACCOUNTING_INFORMATION)
+                            .cast(),
+                        mem::size_of_val(&accounting) as u32,
+                        std::ptr::null_mut(),
+                    ))?;
+                }
+                if accounting.ActiveProcesses == 0 {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct ProcessTree;
+
+#[cfg(not(windows))]
+impl ProcessTree {
+    fn attach(_: &Child) -> anyhow::Result<Self> {
+        anyhow::bail!("UnsupportedPlatform: v1 命令管理仅支持 Windows")
+    }
+    async fn stop_and_wait(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::shell;
+    use std::path::PathBuf;
+
+    async fn execute(
+        spec: &shell::ShellSpec,
+        script: &str,
+        root: &Path,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<ProcessResult> {
+        let (sender, mut receiver) = mpsc::channel(8);
+        let drain = tokio::spawn(async move { while receiver.recv().await.is_some() {} });
+        let result = run(
+            shell::build_invocation(spec, script, root),
+            &root.join(format!("{}.log", uuid::Uuid::new_v4())),
+            timeout,
+            cancel,
+            sender,
+        )
+        .await;
+        drain.await?;
+        result
+    }
+
+    #[tokio::test]
+    async fn actual_ps7_and_ps51_handle_unicode_multiline_stderr_and_real_exit()
+    -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path().join("中文 空格");
+        std::fs::create_dir(&root)?;
+        let preferred = shell::resolve_powershell(None).await?;
+        let legacy = shell::resolve_powershell(Some(
+            &PathBuf::from(std::env::var_os("SystemRoot").expect("Windows"))
+                .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+        ))
+        .await?;
+        for spec in [preferred, legacy] {
+            let result = execute(&spec,"Write-Output '中文 第一行'\n[Console]::Error.WriteLine('stderr 不是失败')\nWrite-Output (Get-Location).Path\nexit 7",&root,Duration::from_secs(10),&CancellationToken::new()).await?;
+            assert!(matches!(
+                result.outcome,
+                ProcessOutcome::Exited { code: Some(7) }
+            ));
+            assert!(
+                result.output.tail.contains("中文 第一行"),
+                "{}",
+                result.output.tail
+            );
+            assert!(result.output.tail.contains("中文 空格"));
+            assert!(result.output.stderr_tail.contains("stderr 不是失败"));
+            assert!(!result.output.encoding_loss);
+            let result = execute(
+                &spec,
+                "[Console]::Error.WriteLine('warning only')\nexit 0",
+                &root,
+                Duration::from_secs(10),
+                &CancellationToken::new(),
+            )
+            .await?;
+            assert!(matches!(
+                result.outcome,
+                ProcessOutcome::Exited { code: Some(0) }
+            ));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn timeout_and_cancel_stop_descendants_even_after_the_parent_exits() -> anyhow::Result<()>
+    {
+        use base64::Engine;
+        let spec = shell::resolve_powershell(None).await?;
+        for mode in ["cancel", "timeout", "parent-exit"] {
+            let project = tempfile::tempdir()?;
+            let root = project.path();
+            let script = "while ($true) { [IO.File]::AppendAllText('heartbeat.txt', 'tick'); Start-Sleep -Milliseconds 30 }";
+            let encoded = base64::engine::general_purpose::STANDARD.encode(
+                script
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>(),
+            );
+            let parent = format!(
+                "Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' -WindowStyle Hidden\n{}",
+                if mode == "parent-exit" {
+                    "Start-Sleep -Seconds 2\nexit 0"
+                } else {
+                    "Start-Sleep -Seconds 30"
+                }
+            );
+            let cancel = CancellationToken::new();
+            let canceller = if mode == "cancel" {
+                let token = cancel.clone();
+                let heartbeat = root.join("heartbeat.txt");
+                Some(tokio::spawn(async move {
+                    let started = Instant::now();
+                    while std::fs::metadata(&heartbeat).map_or(true, |metadata| metadata.len() < 8)
+                        && started.elapsed() < Duration::from_secs(10)
+                    {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                    }
+                    token.cancel();
+                }))
+            } else {
+                None
+            };
+            let result = execute(
+                &spec,
+                &parent,
+                root,
+                Duration::from_secs(if mode == "timeout" { 3 } else { 20 }),
+                &cancel,
+            )
+            .await?;
+            if let Some(canceller) = canceller {
+                canceller.await?;
+            }
+            assert!(
+                root.join("heartbeat.txt").is_file(),
+                "descendant never started: {mode}"
+            );
+            let before = std::fs::read(root.join("heartbeat.txt"))?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                std::fs::read(root.join("heartbeat.txt"))?,
+                before,
+                "descendant outlived {mode}"
+            );
+            match mode {
+                "cancel" => assert!(matches!(result.outcome, ProcessOutcome::Cancelled)),
+                "timeout" => assert!(matches!(result.outcome, ProcessOutcome::TimedOut)),
+                _ => assert!(matches!(
+                    result.outcome,
+                    ProcessOutcome::Exited { code: Some(0) }
+                )),
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn log_cap_keeps_draining_and_preserves_the_final_tail() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        let spec = shell::resolve_powershell(None).await?;
+        let result = execute(
+            &spec,
+            "[Console]::Out.Write(('x' * (9*1024*1024))); [Console]::Out.Write('最终尾部')",
+            project.path(),
+            Duration::from_secs(20),
+            &CancellationToken::new(),
+        )
+        .await?;
+        assert!(result.output.truncated);
+        assert!(result.output.received_bytes > MAX_LOG_BYTES as u64);
+        assert!(result.output.saved_bytes <= MAX_LOG_BYTES as u64);
+        assert!(result.output.tail.ends_with("最终尾部"));
+        assert!(matches!(
+            result.outcome,
+            ProcessOutcome::Exited { code: Some(0) }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn unicode_tail_is_bounded_on_character_boundaries() {
+        let mut tail = String::new();
+        tail_push(&mut tail, &"中文".repeat(3000));
+        assert!(tail.len() <= MAX_TAIL_BYTES);
+        assert!(tail.ends_with("中文"));
+    }
+}

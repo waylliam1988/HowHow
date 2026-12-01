@@ -1,0 +1,238 @@
+/* Main dialog surface and its backdrop are inside the browser's top layer. */
+dialog.howhow-modal > .modal-root {
+  --dialog-gutter: 24px;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  grid: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding-block: max(var(--dialog-gutter), var(--howhow-frame-overlay-top, 24px));
+  padding-inline: var(--dialog-gutter);
+  pointer-events: auto;
+}
+
+.modal-mask {
+  position: absolute;
+  inset: 0;
+  inset-block-start: var(--howhow-frame-chrome-top, 0px);
+  backdrop-filter: var(--howhow-mask-blur);
+}
+
+.modal-mask::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-color: var(--howhow-bg-mask-1);
+}
+
+.modal-dialog {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  inline-size: min(100%, 380px);
+  display: flex;
+  flex-flow: column;
+  row-gap: 20px;
+  padding: 0 0 var(--dialog-gutter);
+  border: 0;
+  border-radius: var(--howhow-radius-panel);
+  overflow: hidden;
+  background-color: var(--howhow-bg-layer-2);
+  box-shadow: var(--howhow-elevation-prominent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .modal-dialog,
+  .modal-mask::after {
+    animation: howhow-dialog-entry var(--howhow-transition-duration) var(--howhow-ease-in-out);
+  }
+}
+
+@keyframes howhow-dialog-entry {
+  from { opacity: 0; }
+}
+
+.modal-dialog:focus { outline: 0; }
+
+.modal-content,
+.modal-body {
+  display: flex;
+  flex-flow: column;
+}
+
+.modal-content { inline-size: 100%; }
+.modal-body { min-inline-size: 0; }
+
+.modal-header,
+.modal-body,
+.modal-footer {
+  padding-inline: var(--dialog-gutter);
+}
+
+.modal-header,
+.modal-footer {
+  display: flex;
+  align-items: center;
+  column-gap: 8px;
+}
+
+.modal-header {
+  justify-content: space-between;
+  padding-block: 22px 12px;
+}
+
+.modal-header + .modal-body { margin-block-start: 8px; }
+.modal-footer { justify-content: flex-end; }
+
+.modal-title {
+  margin: 0;
+  color: var(--howhow-label-primary);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+}
+
+.modal-close {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--howhow-radius-sm);
+  background-color: transparent;
+  color: var(--howhow-label-secondary);
+  cursor: pointer;
+}
+
+/* Theme controls share the font metrics of the settings panel. */
+.appearance-group {
+  display: grid;
+  row-gap: 8px;
+  padding-block: 16px;
+  border-block-end: .5px solid var(--howhow-border-l2);
+  color: var(--howhow-label-primary);
+}
+
+.appearance-title,
+.appearance-themeCube {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.appearance-title { font-weight: 400; }
+
+.appearance-cubeRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.appearance-themeCube {
+  box-sizing: border-box;
+  flex: 1 1 180px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  row-gap: 4px;
+  padding: 20px 32px;
+  border: .5px solid var(--howhow-border-l4);
+  border-radius: var(--howhow-radius-xl);
+  background-color: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+}
+
+.appearance-selected {
+  background-color: var(--howhow-bg-module-platform);
+  border-color: var(--howhow-border-selected);
+}
+
+@media (max-width: 767px) {
+  html:not([data-windows-titlebar]):not([data-platform='darwin']) .appearance-themeCube {
+    flex-basis: 0;
+    padding: 12px 6px;
+  }
+}
+
+/* Settings launcher and its connection notice in the sidebar footer. */
+.preferences-triggerRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  position: relative;
+  inline-size: 100%;
+  margin-block: 4px;
+}
+
+.preferences-triggerRow.preferences-railRow {
+  inline-size: 36px;
+  margin-block: 8px 10px;
+}
+
+.preferences-noticeRow {
+  position: relative;
+  block-size: 0;
+}
+
+.preferences-notice {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 1;
+}
+
+.preferences-trigger {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--howhow-sidebar-label-gap);
+  flex: 1;
+  min-inline-size: 0;
+  block-size: 42px;
+  box-sizing: border-box;
+  padding-block: 0;
+  padding-inline: calc(var(--howhow-sidebar-row-padding) - var(--howhow-sidebar-paint-inset));
+  margin: 0;
+  border: 0;
+  border-inline: var(--howhow-sidebar-paint-inset) solid transparent;
+  border-radius: var(--howhow-radius-md);
+  background-color: transparent;
+  background-clip: padding-box;
+  cursor: pointer;
+  overflow: hidden;
+  color: var(--howhow-label-primary);
+  font: 14px/22px var(--howhow-font-family);
+}
+
+.preferences-trigger.preferences-rail {
+  flex: none;
+  grid-template-columns: auto;
+  place-content: center;
+  gap: 0;
+  inline-size: 36px;
+  block-size: 36px;
+  padding: 0;
+  border-inline: 0;
+  background-clip: border-box;
+}
+
+.preferences-triggerLabel {
+  justify-self: start;
+  overflow: hidden;
+  text-align: start;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  :is(.modal-close, .preferences-trigger):hover,
+  .appearance-themeCube:hover:not(.appearance-selected) {
+    background-color: var(--howhow-interactive-bg-hover);
+  }
+}

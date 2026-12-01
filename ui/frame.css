@@ -1,0 +1,213 @@
+.frame-frame {
+  --frame-motion: var(--howhow-transition-duration-slow) var(--howhow-ease-in-out);
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  block-size: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  background-color: var(--howhow-bg-base);
+}
+
+:is(.frame-sidebarCol, .frame-centerCol, .frame-rightbarCol) { grid-row: 1; min-inline-size: 0; }
+
+.frame-sidebarCol {
+  grid-column: 1;
+  overflow: hidden;
+  border-inline-end: .5px solid var(--howhow-border-l3);
+  background-color: var(--howhow-sidebar-fill);
+}
+
+.frame-centerCol { grid-column: 2; overflow: hidden; }
+.frame-rightbarCol { grid-column: 3; position: relative; }
+:is(.frame-centerCol, .frame-mainPanel) { display: flex; flex-flow: column; }
+.frame-mainPanel { flex: 1; min-inline-size: 0; min-block-size: 0; }
+
+html[data-platform='darwin'] { --howhow-frame-top-clearance: 48px; }
+[data-platform='darwin'] .frame-frame { background-color: transparent; }
+html[data-platform='darwin'][data-fullscreen] { --howhow-frame-overlay-top: 20px; --howhow-frame-chrome-top: 0px; }
+
+html[data-windows-titlebar] {
+  --howhow-frame-top-clearance: var(--howhow-windows-titlebar-height);
+  --howhow-frame-chrome-top: var(--howhow-windows-titlebar-height);
+}
+
+html:is([data-platform='darwin'], [data-windows-titlebar]):not([data-platform='darwin'][data-fullscreen]) {
+  --howhow-frame-overlay-top: calc(var(--howhow-frame-top-clearance) + 20px);
+}
+
+[data-windows-titlebar] .frame-frame {
+  --howhow-windows-content-radius: 16px;
+  padding-block-start: var(--howhow-windows-titlebar-height);
+  background-color: var(--howhow-sidebar-fill);
+}
+
+[data-windows-titlebar] .frame-frame::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  block-size: var(--howhow-windows-titlebar-height);
+  background-color: var(--howhow-sidebar-fill);
+  -webkit-app-region: drag;
+}
+
+[data-windows-titlebar] .frame-sidebarCol { border: 0; }
+[data-windows-titlebar] .frame-centerCol {
+  border-start-start-radius: var(--howhow-windows-content-radius);
+  corner-shape: round;
+  background-color: var(--howhow-bg-base);
+}
+
+.frame-leadingSeat {
+  position: absolute;
+  inset: 11px auto auto 88px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  -webkit-app-region: no-drag;
+}
+
+.frame-handle {
+  position: absolute;
+  grid-area: 1 / 1 / 2 / -1;
+  inset-block: 0;
+  z-index: 11;
+  inline-size: 8px;
+  margin-inline-start: -4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.frame-frame[data-sidebar-drawer] {
+  --howhow-frame-leading-clearance: 84px;
+  overflow: clip;
+}
+
+[data-sidebar-drawer] > .frame-sidebarCol {
+  position: absolute;
+  grid-area: auto;
+  inset: 0 auto 0 0;
+  z-index: 71;
+  box-sizing: border-box;
+  border: 0;
+  visibility: visible;
+  transform: translateX(0);
+}
+
+[data-sidebar-drawer][data-sidebar-collapsed] > .frame-sidebarCol {
+  visibility: hidden;
+  transform: translateX(-100%);
+}
+
+[data-sidebar-drawer] > .frame-leadingSeat { inset-inline-start: 12px; }
+
+.frame-drawerMask {
+  position: absolute;
+  inset: var(--howhow-frame-chrome-top, 0px) 0 0;
+  z-index: 70;
+  background-color: var(--howhow-bg-mask-1);
+  backdrop-filter: var(--howhow-mask-blur);
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-sidebar-drawer]:not([data-sidebar-collapsed]) > .frame-drawerMask {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .frame-frame[data-animating]:not([data-dragging], [data-rightbar-fullscreen], [data-rightbar-instant]) {
+    transition: grid-template-columns var(--frame-motion);
+  }
+  .frame-frame[data-animating]:not([data-dragging], [data-rightbar-fullscreen], [data-rightbar-instant]) > .frame-handle {
+    transition: left var(--frame-motion);
+  }
+  [data-sidebar-drawer]:not([data-sidebar-instant]) > .frame-sidebarCol { transition: transform var(--frame-motion); }
+  [data-sidebar-drawer][data-sidebar-collapsed]:not([data-sidebar-instant]) > .frame-sidebarCol {
+    transition: transform var(--frame-motion), visibility 0s linear var(--howhow-transition-duration-slow);
+  }
+  .frame-drawerMask { transition: opacity var(--frame-motion); }
+}
+
+@property --howhow-sidebar-right-panel-width {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.right-panel {
+  --howhow-dock-layer: 10;
+  --howhow-dock-float-layer: 60;
+  --panel-slide: var(--howhow-sidebar-right-panel-width);
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  display: flex;
+  flex-flow: column;
+  inline-size: var(--howhow-sidebar-right-panel-width);
+  min-inline-size: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.right-panel[data-sidebar-right-open] { --panel-slide: 0px; }
+.right-panel[data-sidebar-right-panel='fullscreen'] { --howhow-dock-layer: 40; }
+
+.right-panel :is([data-dock-host='dock'], [data-dock-empty], [data-dock-divider]) {
+  transform: translateX(var(--panel-slide));
+  visibility: hidden;
+  transition: transform var(--frame-motion), visibility 0s linear var(--howhow-transition-duration-slow);
+}
+
+.right-panel[data-sidebar-right-open] :is([data-dock-host='dock'], [data-dock-empty], [data-dock-divider]) {
+  transform: none;
+  visibility: visible;
+  transition: transform var(--frame-motion);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .right-panel[data-sidebar-right-open][data-sidebar-right-opening] :is([data-dock-host='dock'], [data-dock-empty], [data-dock-divider]) {
+      transform: translateX(var(--opening-panel-width));
+    }
+  }
+}
+
+.right-panel { --opening-panel-width: var(--howhow-sidebar-right-panel-width); }
+
+[data-windows-titlebar] .right-panel[data-sidebar-right-panel='fullscreen'] {
+  max-inline-size: calc(100vw - var(--howhow-windows-sidebar-width));
+}
+
+.right-iconButton {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 6px;
+  border: 0;
+  border-radius: var(--howhow-radius-sm);
+  background: none;
+  color: var(--howhow-label-secondary);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.right-iconButton svg { inline-size: 15px; block-size: 15px; }
+.right-collapseGlyph { scale: -1 1; }
+.right-panelBody { display: flex; flex: auto; min-block-size: 0; }
+
+.right-tabBody {
+  display: flex;
+  flex-flow: column;
+  block-size: 100%;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+@media (hover: hover) {
+  .right-iconButton:hover { background-color: var(--howhow-interactive-bg-hover); }
+}

@@ -1,0 +1,74 @@
+//! Model-only projections. Original messages, file authority and delivery states stay untouched.
+mod budget;
+mod compaction;
+mod encoding;
+mod projection;
+#[cfg(test)]
+mod tests;
+
+use crate::session;
+pub(crate) use budget::estimate_value;
+pub use budget::{RequestBudget, TokenCounting, measure_request};
+pub use compaction::{
+    CompactionSelection, apply_measured_compaction, select_range, stage_summary, summary_request,
+};
+pub use projection::{build_messages, closed_spans, reduce_old_outputs};
+use serde::{Deserialize, Serialize};
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompactionAttempt {
+    #[default]
+    None,
+    Running {
+        run_id: session::RunId,
+    },
+    Committed {
+        run_id: session::RunId,
+        covered_messages: usize,
+        #[serde(default)]
+        input_before: usize,
+        #[serde(default)]
+        input_after: usize,
+        #[serde(default)]
+        trigger: usize,
+    },
+    Failed {
+        run_id: session::RunId,
+        reason: String,
+    },
+    Skipped {
+        run_id: session::RunId,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompactionSchedule {
+    #[default]
+    Configured,
+    AfterProgress {
+        configured: usize,
+        next_trigger: usize,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextProjection {
+    pub summary_message_id: Option<session::MessageId>,
+    pub covered_through: Option<session::MessageId>,
+    pub pinned_user_ids: Vec<session::MessageId>,
+    pub reduced_output_ids: Vec<String>,
+    #[serde(default)]
+    pub checkpoints: Vec<ContextCheckpoint>,
+    #[serde(default)]
+    pub last_attempt: CompactionAttempt,
+    #[serde(default)]
+    pub schedule: CompactionSchedule,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextCheckpoint {
+    pub summary_id: session::MessageId,
+    pub source_ids: Vec<session::MessageId>,
+}

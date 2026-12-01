@@ -1,0 +1,329 @@
+//! Bounded file tools, read authority, version checks, and durable-before-write ordering.
+
+use crate::session::RunId;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::{
+    collections::BTreeSet,
+    io::Read,
+    path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PAGE_BYTES: usize = 32 * 1024;
+const MAX_READ_LINES: usize = 2000;
+const MAX_READ_BYTES: usize = 50 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FileVersion(pub String);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReadReference {
+    pub run_id: RunId,
+    pub path: String,
+    pub version: FileVersion,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub complete: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlobRequest {
+    #[serde(default = "dot")]
+    pub path: String,
+    #[serde(default = "glob_pattern")]
+    pub pattern: String,
+    #[serde(default = "glob_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRequest {
+    pub path: String,
+    #[serde(default = "first_line")]
+    pub offset: usize,
+    #[serde(default = "read_lines")]
+    pub limit: usize,
+}
+
+/// Byte pagination belongs to document previews and saved outputs, never model file reads.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ByteReadRequest {
+    pub path: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "page_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchRequest {
+    #[serde(default = "dot")]
+    pub path: String,
+    pub pattern: String,
+    #[serde(default)]
+    pub regex: bool,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "search_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputRequest {
+    pub output_id: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default = "page_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteRequest {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditRequest {
+    pub path: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub replacements: Option<Vec<crate::edit::Replacement>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteRequest {
+    pub path: String,
+}
+
+#[derive(Debug)]
+pub enum MutationRequest {
+    Create(WriteRequest),
+    Edit(EditRequest),
+    Delete(DeleteRequest),
+}
+
+impl MutationRequest {
+    fn path(&self) -> &str {
+        match self {
+            Self::Create(request) => &request.path,
+            Self::Edit(request) => &request.path,
+            Self::Delete(request) => &request.path,
+        }
+    }
+}
+
+fn dot() -> String {
+    ".".into()
+}
+fn glob_pattern() -> String {
+    "*".into()
+}
+fn glob_limit() -> usize {
+    100
+}
+fn page_limit() -> usize {
+    16 * 1024
+}
+fn first_line() -> usize {
+    1
+}
+fn read_lines() -> usize {
+    MAX_READ_LINES
+}
+fn search_limit() -> usize {
+    50
+}
+
+#[derive(Debug)]
+pub enum ToolRequest {
+    Glob(GlobRequest),
+    ReadFile(ReadRequest),
+    Search(SearchRequest),
+    ReadOutput(OutputRequest),
+    Mutation(MutationRequest),
+    Run(crate::shell::RunRequest),
+    Interaction(crate::interaction::Tool),
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArgumentRepair {
+    FilePathAlias,
+    DecimalInteger { field: String },
+    EditsAlias,
+    ReplacementAliases,
+    SingleReplacement,
+    JsonReplacementArray,
+}
+
+pub fn decode_tool_args(
+    name: &str,
+    arguments: &str,
+) -> anyhow::Result<(ToolRequest, Vec<ArgumentRepair>)> {
+    if let Some(result) = crate::interaction::decode(name, arguments) {
+        return result.map(|tool| (ToolRequest::Interaction(tool), Vec::new()));
+    }
+    let mut value: Value = serde_json::from_str(arguments)?;
+    let map = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("参数必须为 JSON 对象"))?;
+    let mut repairs = Vec::new();
+    if let Some(path) = map.remove("filePath") {
+        anyhow::ensure!(
+            !map.contains_key("path"),
+            "ArgumentConflict: path/filePath 不能同时提供"
+        );
+        map.insert("path".into(), path);
+        repairs.push(ArgumentRepair::FilePathAlias);
+    }
+    for key in ["offset", "limit", "timeout_seconds"] {
+        if let Some(Value::String(text)) = map.get(key) {
+            anyhow::ensure!(
+                !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()),
+                "InvalidInteger: {key} 必须为非负 ASCII 十进制整数"
+            );
+            let integer: u64 = text.parse()?;
+            map.insert(key.into(), json!(integer));
+            repairs.push(ArgumentRepair::DecimalInteger { field: key.into() });
+        }
+    }
+    if let Some(edits) = map.remove("edits") {
+        anyhow::ensure!(
+            !map.contains_key("replacements"),
+            "ArgumentConflict: edits/replacements 不能同时提供"
+        );
+        map.insert("replacements".into(), edits);
+        repairs.push(ArgumentRepair::EditsAlias);
+    }
+    if let Some(replacements) = map.get_mut("replacements") {
+        if let Some(text) = replacements.as_str() {
+            let parsed: Value = serde_json::from_str(text)?;
+            anyhow::ensure!(
+                parsed.is_array(),
+                "InvalidReplacements: JSON 字符串必须是数组，只解码一次"
+            );
+            *replacements = parsed;
+            repairs.push(ArgumentRepair::JsonReplacementArray);
+        } else if replacements.is_object() {
+            *replacements = serde_json::json!([replacements.clone()]);
+            repairs.push(ArgumentRepair::SingleReplacement);
+        }
+        if let Some(items) = replacements.as_array_mut() {
+            for item in items {
+                let item = item
+                    .as_object_mut()
+                    .ok_or_else(|| anyhow::anyhow!("InvalidReplacement: 每项必须为对象"))?;
+                for (alias, official) in [("oldText", "old_string"), ("newText", "new_string")] {
+                    if let Some(value) = item.remove(alias) {
+                        anyhow::ensure!(
+                            !item.contains_key(official),
+                            "ArgumentConflict: {alias}/{official} 不能同时提供"
+                        );
+                        item.insert(official.into(), value);
+                        repairs.push(ArgumentRepair::ReplacementAliases);
+                    }
+                }
+            }
+        }
+    }
+    let request = match name {
+        "run" => ToolRequest::Run(serde_json::from_value(value)?),
+        "glob" => ToolRequest::Glob(serde_json::from_value(value)?),
+        "read_file" => ToolRequest::ReadFile(serde_json::from_value(value)?),
+        "grep" => ToolRequest::Search(serde_json::from_value(value)?),
+        "read_output" => ToolRequest::ReadOutput(serde_json::from_value(value)?),
+        "write_file" => {
+            ToolRequest::Mutation(MutationRequest::Create(serde_json::from_value(value)?))
+        }
+        "edit" => ToolRequest::Mutation(MutationRequest::Edit(serde_json::from_value(value)?)),
+        "delete_file" => {
+            ToolRequest::Mutation(MutationRequest::Delete(serde_json::from_value(value)?))
+        }
+        _ => anyhow::bail!("UnknownTool: 工具名称不受支持"),
+    };
+    Ok((request, repairs))
+}
+
+pub struct ToolExecution {
+    pub result: Value,
+    pub reference: Option<ReadReference>,
+}
+
+pub fn execute(root: &Path, run_id: &RunId, request: ToolRequest) -> anyhow::Result<ToolExecution> {
+    let (result, reference) = match request {
+        ToolRequest::Glob(request) => (glob_paths(root, &request)?, None),
+        ToolRequest::ReadFile(request) => {
+            let (result, reference) = read_file(root, run_id, &request)?;
+            (result, Some(reference))
+        }
+        ToolRequest::Search(request) => (search_files(root, &request)?, None),
+        ToolRequest::ReadOutput(_) => anyhow::bail!("ReadOutput: 由会话所有者读取已有结果"),
+        ToolRequest::Mutation(_) => anyhow::bail!("FileMutation: 必须经过持久备份后再写入"),
+        ToolRequest::Run(_) => anyhow::bail!("CommandApproval: 命令必须经过审批拥有者"),
+        ToolRequest::Interaction(_) => {
+            anyhow::bail!("InteractionOwner: 交互工具必须经过会话所有者")
+        }
+    };
+    Ok(ToolExecution { result, reference })
+}
+
+pub fn error_result(error: &anyhow::Error) -> Value {
+    if let Some(problem) = error.downcast_ref::<crate::errors::OperatorError>() {
+        return json!({"error":{"code":problem.code,"message":problem.message}});
+    }
+    if error.downcast_ref::<reqwest::Error>().is_some() {
+        return json!({"error":{"code":"ModelConnectionFailed","message":"无法连接本地模型，请检查服务地址和运行状态。","details":error.to_string()}});
+    }
+    if let Some(diagnostic) = error.downcast_ref::<EditDiagnostic>() {
+        return json!({"error":{"code":diagnostic.error.code,"message":diagnostic.error.message,
+            "candidate_lines":diagnostic.error.candidate_lines,
+            "context":diagnostic.context,"next_action":{"tool":"read_file","arguments":{
+                "path":diagnostic.path}}}});
+    }
+    let message = error.to_string();
+    let code = message
+        .split(':')
+        .next()
+        .filter(|code| {
+            code.len() < 48
+                && code
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        })
+        .unwrap_or("ToolError");
+    let readable = if code != "ToolError" && code.len() > 2 {
+        message
+            .strip_prefix(&format!("{code}: "))
+            .unwrap_or(&message)
+    } else {
+        &message
+    };
+    json!({"error":{"code":code,"message":readable,"details":message,"next_action":
+        "检查原参数与当前路径；使用明确 next 参数分页。修正后提交新调用，不自动重试。"}})
+}
+
+mod mutation;
+mod sandbox;
+mod tools;
+use mutation::EditDiagnostic;
+pub use mutation::*;
+use sandbox::is_link;
+pub use sandbox::*;
+pub use tools::*;
+#[cfg(test)]
+mod tests;

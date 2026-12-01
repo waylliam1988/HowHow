@@ -1,0 +1,184 @@
+.usage-root,
+.meter-root {
+  display: inline-flex;
+  min-inline-size: 0;
+}
+
+.usage-root + .usage-root { margin-inline-start: -6px; }
+.meter-root { flex: none; }
+
+.usage-trigger,
+.meter-trigger {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  border-radius: var(--howhow-radius-sm);
+  background: none;
+  color: var(--howhow-label-tertiary);
+  font-size: calc(var(--howhow-content-font-size-secondary, 13px) - 1px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.usage-trigger {
+  --usage-icon-size: calc(15px + var(--howhow-content-font-delta, 0px));
+  min-inline-size: 0;
+  block-size: calc(28px + var(--howhow-content-font-delta, 0px));
+  gap: 4px;
+  padding: 6px 8px;
+  line-height: calc(24px + var(--howhow-content-font-delta, 0px));
+}
+
+.usage-trigger svg {
+  flex: none;
+  inline-size: var(--usage-icon-size);
+  block-size: var(--usage-icon-size);
+}
+
+.usage-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.meter-trigger {
+  flex: none;
+  gap: 6px;
+  padding: 1px 8px;
+  line-height: calc(20px + var(--howhow-content-font-delta-secondary, 0px));
+}
+
+:is(.usage-trigger, .meter-trigger)[aria-expanded='true'] {
+  background-color: var(--howhow-interactive-bg-hover);
+}
+
+.meter-trigger[aria-expanded='true'] { color: var(--howhow-label-secondary); }
+
+@media (hover: hover) {
+  :is(.usage-trigger, .meter-trigger):hover { background-color: var(--howhow-interactive-bg-hover); }
+  .meter-trigger:hover { color: var(--howhow-label-secondary); }
+}
+
+@media (max-width: 480px) {
+  .usage-trigger {
+    justify-content: center;
+    inline-size: calc(28px + var(--howhow-content-font-delta, 0px));
+    padding: 6px;
+  }
+
+  .usage-trigger .usage-label { display: none; }
+  .usage-root + .usage-root { margin-inline-start: 0; }
+}
+
+.meter-track,
+.meter-fill { fill: none; stroke-width: 2; }
+
+.meter-track { stroke: var(--howhow-border-l3); }
+.meter-fill { stroke: var(--howhow-label-tertiary); stroke-linecap: round; }
+
+.stat-panel,
+.meter-panel {
+  --howhow-scrollbar-thumb: var(--howhow-scrollbar-bg-l2);
+  --howhow-scrollbar-thumb-hover: var(--howhow-scrollbar-hover-l2);
+  --howhow-elevation-stroke-color: var(--howhow-border-l1);
+  position: fixed;
+  z-index: 1100;
+  inset: auto;
+  box-sizing: border-box;
+  max-block-size: calc(100dvh - 12px - max(12px, var(--howhow-frame-overlay-top, 12px)));
+  margin: 0;
+  border: 0;
+  border-radius: var(--howhow-radius-lg);
+  overflow: hidden auto;
+  background-color: var(--howhow-menu);
+  backdrop-filter: var(--howhow-menu-backdrop-filter);
+  box-shadow: var(--howhow-elevation-prominent);
+  color: var(--howhow-label-secondary);
+  font-size: 12px;
+  cursor: default;
+}
+
+.stat-panel {
+  inline-size: max-content;
+  min-inline-size: min(300px, 100vw - 24px);
+  max-inline-size: min(440px, 100vw - 24px);
+  padding: 16px;
+  line-height: 18px;
+}
+
+.stat-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-block-end: 8px;
+  color: var(--howhow-label-primary);
+  font-weight: 500;
+}
+
+.stat-details {
+  display: grid;
+  grid-template-columns: minmax(100px, auto) minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  color: var(--howhow-label-tertiary);
+}
+
+.stat-details :is(dt, dd) { min-inline-size: 0; margin: 0; }
+.stat-details dd {
+  color: var(--howhow-label-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.meter-panel {
+  inline-size: min(264px, 100vw - 24px);
+  block-size: fit-content;
+  align-self: end;
+  justify-self: start;
+  padding: 12px;
+  line-height: 20px;
+}
+
+.meter-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meter-headline { color: var(--howhow-label-tertiary); }
+.meter-percent,
+.meter-figures { color: var(--howhow-label-primary); font-weight: 500; }
+.meter-figures { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+
+.meter-bar {
+  display: flex;
+  gap: 1px;
+  block-size: 4px;
+  margin: 10px 0 12px;
+  overflow: hidden;
+  border-radius: 999px;
+  corner-shape: round;
+  background-color: var(--howhow-interactive-bg-hover);
+}
+
+.meter-segment,
+.meter-swatch { background-color: var(--meter-tint); }
+.meter-segment { flex: none; min-inline-size: 2px; border-radius: 1px; }
+.meter-swatch {
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  margin-inline-end: 6px;
+  border-radius: 2px;
+}
+
+.meter-colorSystem { --meter-tint: var(--howhow-chart-system); }
+.meter-colorTools { --meter-tint: var(--howhow-chart-tools); }
+.meter-colorMessages { --meter-tint: var(--howhow-chart-messages); }
+
+.meter-rows { margin-block-start: 6px; }
+.meter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 2px;
+}

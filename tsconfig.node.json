@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": [
+      "node"
+    ],
+    "lib": [
+      "ES2024",
+      "DOM",
+      "DOM.Iterable",
+      "ESNext.Disposable"
+    ]
+  },
+  "include": [
+    "types/**/*.d.ts",
+    "tools/**/*.mjs",
+    "tests/frontend/**/*.mjs"
+  ],
+  "exclude": []
+}

@@ -1,0 +1,405 @@
+//! PowerShell capture, encoded transport, and one approval-bound noninteractive command.
+
+use crate::application::Application;
+use crate::{approval, files, managed_process, session};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellSpec {
+    pub executable: PathBuf,
+    pub version: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequest {
+    pub command: String,
+    #[serde(default = "dot")]
+    pub cwd: String,
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
+    #[serde(default)]
+    pub mode: approval::CommandMode,
+}
+
+fn dot() -> String {
+    ".".into()
+}
+fn default_timeout() -> u64 {
+    120
+}
+
+pub async fn resolve_powershell(explicit: Option<&Path>) -> anyhow::Result<ShellSpec> {
+    let candidates = if let Some(explicit) = explicit {
+        anyhow::ensure!(
+            explicit.is_absolute(),
+            "InvalidShell: --powershell 必须为绝对路径"
+        );
+        vec![explicit.to_owned()]
+    } else {
+        let mut candidates: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|path| {
+                std::env::split_paths(&path)
+                    .map(|directory| directory.join("pwsh.exe"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(directory) = std::env::var_os("ProgramFiles") {
+            candidates.push(PathBuf::from(directory).join("PowerShell/7/pwsh.exe"));
+        }
+        if let Some(directory) = std::env::var_os("SystemRoot") {
+            candidates.push(
+                PathBuf::from(directory).join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+            );
+        }
+        candidates
+    };
+    for candidate in candidates {
+        if !candidate.is_file() {
+            continue;
+        }
+        let executable = candidate.canonicalize()?;
+        let mut command = Command::new(&executable);
+        command
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-OutputFormat",
+                "Text",
+                "-Command",
+                "$PSVersionTable.PSVersion.ToString()",
+            ])
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
+        let version = std::str::from_utf8(&output.stdout)?.trim().to_owned();
+        anyhow::ensure!(
+            output.status.success() && version.starts_with(['5', '7']),
+            "ShellProbeFailed: 只支持实际 PowerShell 7 或 Windows PowerShell 5.1"
+        );
+        return Ok(ShellSpec {
+            executable,
+            version,
+        });
+    }
+    anyhow::bail!(
+        "PowerShellNotFound: 未找到 pwsh.exe 或系统 PowerShell；可用 --powershell 指定现有解释器"
+    )
+}
+
+pub fn guidance(shell: &ShellSpec) -> String {
+    format!(
+        "命令工具使用 PowerShell {}：{}。默认非交互，stdin 关闭。需要用户在终端内直接输入时才用 mode: interactive。\n\
+        run 接受 command 原文、项目内相对 cwd 和 timeout_seconds（1..600）。命令必须获用户审批，不能把 steering 或摘要当作批准。\n\
+        示例：{{\"command\":\"python -m unittest discover -s tests\",\"cwd\":\".\",\"timeout_seconds\":120}}。\n\
+        不使用 Bash heredoc，不重写脚本或追加 exit 0；报告 shell 的真实退出码。读取旧日志用 read_output，不重新执行。",
+        shell.version,
+        shell.executable.display()
+    )
+}
+
+pub(crate) fn encode_command(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+pub fn build_invocation(shell: &ShellSpec, script: &str, cwd: &Path) -> Command {
+    // Only encoding setup is prepended. The user's script and its shell exit semantics stay intact.
+    let script = format!(
+        "$OutputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);\n{script}"
+    );
+    let encoded = encode_command(&script);
+    let mut command = Command::new(&shell.executable);
+    command
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-OutputFormat",
+            "Text",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .current_dir(cwd);
+    command
+}
+
+pub fn log_path(app: &Application, command: &approval::CommandId) -> PathBuf {
+    app.output_dir.join(format!("{}.log", command.0))
+}
+
+async fn wait_decision(
+    handle: &session::SessionHandle,
+    id: &approval::CommandId,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    loop {
+        let notified = handle.command_decisions.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let owner = handle.owner.lock().await;
+        let command = owner
+            .commands
+            .iter()
+            .find(|command| command.id == *id)
+            .ok_or_else(|| anyhow::anyhow!("CommandNotFound"))?;
+        if command.state != approval::CommandState::AwaitingApproval || cancel.is_cancelled() {
+            return Ok(());
+        }
+        drop(owner);
+        tokio::select! { _ = notified => {}, _ = cancel.cancelled() => return Ok(()) }
+    }
+}
+
+pub async fn execute(
+    app: &Application,
+    handle: &session::SessionHandle,
+    run: &session::RunId,
+    call_id: String,
+    output_id: String,
+    request: RunRequest,
+    cancel: &CancellationToken,
+) -> anyhow::Result<files::ToolExecution> {
+    anyhow::ensure!(
+        !request.command.trim().is_empty()
+            && !request.command.contains('\0')
+            && request.command.encode_utf16().count() <= 8192,
+        "InvalidCommand: command 必须为非空、无 NUL 的脚本，最多 8192 UTF-16 units；长脚本先 write_file 保存再调用"
+    );
+    anyhow::ensure!(
+        (1..=600).contains(&request.timeout_seconds),
+        "InvalidTimeout: timeout_seconds 应为 1..600"
+    );
+    let root = handle.owner.lock().await.project.clone();
+    let cwd = {
+        let relative = request.cwd;
+        tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let cwd = files::resolve_path(&root, &relative)?;
+            anyhow::ensure!(cwd.is_dir(), "InvalidCwd: cwd 必须为项目内已有目录");
+            Ok(cwd.canonicalize()?)
+        })
+        .await??
+    };
+    let id = approval::CommandId::new();
+    let binding = {
+        let mut owner = handle.owner.lock().await;
+        let binding = approval::CommandBinding {
+            project: owner.project.clone(),
+            session_id: owner.id.clone(),
+            command: request.command,
+            cwd,
+            shell: app.shell.clone(),
+            mode: request.mode,
+        };
+        let policy = owner.experience.permission.clone().unwrap_or_default();
+        anyhow::ensure!(
+            policy != crate::experience::PermissionPreset::ReadOnly,
+            "ReadOnly: 当前会话为只读权限，不能执行命令"
+        );
+        let source = if policy == crate::experience::PermissionPreset::AskEveryCommand {
+            None
+        } else {
+            owner.permissions.evaluate(&binding)
+        };
+        let state =
+            if source.is_some() || policy == crate::experience::PermissionPreset::AllowCommands {
+                approval::CommandState::Launching
+            } else {
+                approval::CommandState::AwaitingApproval
+            };
+        owner.commands.push(approval::CommandRecord {
+            terminal_id: None,
+            id: id.clone(),
+            run_id: run.clone(),
+            call_id,
+            output_id,
+            binding: binding.clone(),
+            timeout_seconds: request.timeout_seconds,
+            state,
+            decision: None,
+            permission_source: source,
+            output: approval::OutputProgress::default(),
+        });
+        app.publish(handle, &owner).await?;
+        binding
+    };
+    wait_decision(handle, &id, cancel).await?;
+    let state = {
+        let mut owner = handle.owner.lock().await;
+        let command = owner
+            .commands
+            .iter_mut()
+            .find(|command| command.id == id)
+            .expect("created command");
+        if cancel.is_cancelled() {
+            command.state = approval::CommandState::Finished {
+                outcome: approval::CommandOutcome::Cancelled,
+            };
+        }
+        command.state.clone()
+    };
+    if state == approval::CommandState::Launching {
+        let result = if binding.mode == approval::CommandMode::Interactive {
+            crate::terminal::run_agent(
+                app,
+                handle,
+                &id,
+                &binding,
+                Duration::from_secs(request.timeout_seconds),
+                cancel,
+            )
+            .await
+        } else {
+            let invocation = build_invocation(&binding.shell, &binding.command, &binding.cwd);
+            let (sender, mut receiver) = mpsc::channel(8);
+            let path = log_path(app, &id);
+            let process = managed_process::run(
+                invocation,
+                &path,
+                Duration::from_secs(request.timeout_seconds),
+                cancel,
+                sender,
+            );
+            tokio::pin!(process);
+            loop {
+                tokio::select! {
+                    result = &mut process => break result,
+                    Some(event) = receiver.recv() => {
+                        let mut owner = handle.owner.lock().await;
+                        let record = owner.commands.iter_mut().find(|command| command.id == id).expect("created command");
+                        match event {
+                            managed_process::ProcessEvent::Spawned { pid } => {
+                                record.state = approval::CommandState::Running { pid };
+                                // A persistence error never abandons the running job before it settles.
+                                if let Err(error) = app.publish(handle, &owner).await { eprintln!("保存命令启动状态失败：{error:#}"); }
+                            }
+                            managed_process::ProcessEvent::Output(progress) => {
+                                record.output = progress;
+                                let _ = handle.updates.send(());
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let mut owner = handle.owner.lock().await;
+        let record = owner
+            .commands
+            .iter_mut()
+            .find(|command| command.id == id)
+            .expect("created command");
+        let outcome = match result {
+            Ok(result) => {
+                record.output = result.output;
+                match result.outcome {
+                    managed_process::ProcessOutcome::Exited { code } => {
+                        approval::CommandOutcome::Exited { code }
+                    }
+                    managed_process::ProcessOutcome::Cancelled => {
+                        approval::CommandOutcome::Cancelled
+                    }
+                    managed_process::ProcessOutcome::TimedOut => approval::CommandOutcome::TimedOut,
+                }
+            }
+            Err(_) if cancel.is_cancelled() => approval::CommandOutcome::Cancelled,
+            Err(error) if error.to_string().starts_with("ProcessLaunchFailed") => {
+                approval::CommandOutcome::SpawnFailed {
+                    message: error.to_string(),
+                }
+            }
+            Err(error) => approval::CommandOutcome::Failed {
+                message: format!("{error:#}"),
+            },
+        };
+        record.state = approval::CommandState::Finished { outcome };
+    }
+    let owner = handle.owner.lock().await;
+    let command = owner
+        .commands
+        .iter()
+        .find(|command| command.id == id)
+        .expect("created command");
+    let error = if command.succeeded() {
+        None
+    } else {
+        Some(
+            json!({"code":"CommandFailed", "message":format!("命令结果：{:?}", command.state),
+        "next_action":"检查真实退出码和保存日志；不自动重跑。修改脚本需要新审批。"}),
+        )
+    };
+    let result = json!({"command_id":command.id,"output_id":command.output_id,"state":command.state,
+        "cwd":command.binding.cwd,"shell":command.binding.shell,"output":command.output,"error":error,
+        "notice":"stdout/stderr 按接收顺序合并；超过 8 MiB 后仅持续排空并保留尾部。"});
+    app.publish(handle, &owner).await?;
+    Ok(files::ToolExecution {
+        result,
+        reference: None,
+    })
+}
+
+pub async fn read_output(
+    app: &Application,
+    handle: &session::SessionHandle,
+    request: &files::OutputRequest,
+) -> anyhow::Result<Option<Value>> {
+    let command = handle
+        .owner
+        .lock()
+        .await
+        .commands
+        .iter()
+        .find(|command| command.output_id == request.output_id)
+        .cloned();
+    let Some(command) = command else {
+        return Ok(None);
+    };
+    let path = log_path(app, &command.id);
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::ensure!(request.offset == 0, "InvalidOffset: 尚无日志");
+            return Ok(Some(
+                json!({"output_id":request.output_id,"content":"","offset":0,"total_bytes":0,"complete":false,"next":null,"state":command.state}),
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(
+        (1..=32768).contains(&request.limit),
+        "InvalidLimit: 1..32768 bytes"
+    );
+    let total = file.metadata().await?.len() as usize;
+    anyhow::ensure!(request.offset <= total, "InvalidOffset: 超出已有日志");
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    file.seek(std::io::SeekFrom::Start(request.offset as u64))
+        .await?;
+    let mut bytes = vec![0u8; request.limit.min(total - request.offset)];
+    file.read_exact(&mut bytes).await?;
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(error) if error.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()])?
+        }
+        Err(_) => anyhow::bail!("InvalidOffset: 必须使用 next.offset（UTF-8 byte 边界）"),
+    };
+    anyhow::ensure!(
+        !text.is_empty() || request.offset == total,
+        "InvalidLimit: limit 至少设为 4"
+    );
+    let end = request.offset + text.len();
+    Ok(Some(
+        json!({"output_id":request.output_id,"content":text,"offset":request.offset,"total_bytes":total,
+        "complete":end==total && matches!(command.state,approval::CommandState::Finished{..}),
+        "truncated":command.output.truncated,"state":command.state,
+        "next":(end<total).then(||json!({"output_id":request.output_id,"offset":end,"limit":request.limit}))}),
+    ))
+}

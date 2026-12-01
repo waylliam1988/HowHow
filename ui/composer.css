@@ -1,0 +1,170 @@
+.input-root {
+  display: flex;
+  flex-flow: column;
+  align-items: center;
+  padding-inline: var(--howhow-composer-side-clearance);
+  padding-block-end: 4px;
+}
+
+.input-root.input-hero { padding-block-end: 0; }
+
+.input-dock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  column-gap: 12px;
+  max-inline-size: 100%;
+  padding-block-start: 4px;
+}
+
+.input-root:not(.input-hero) > .input-dock {
+  min-block-size: calc(22px + var(--howhow-content-font-delta-secondary, 0px));
+}
+
+.input-hero .input-dock:empty { display: none; }
+
+.input-card,
+.input-notice {
+  inline-size: 100%;
+  max-inline-size: var(--howhow-composer-card-max-width);
+}
+
+.input-notice {
+  margin-block-end: 6px;
+  padding: 4px 8px;
+  border-radius: var(--howhow-radius-md);
+  background-color: var(--howhow-interactive-bg-hover);
+  color: var(--howhow-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.input-card {
+  --draft-insets: 4px 8px 0 14px;
+  position: relative;
+  display: flex;
+  flex-flow: column;
+  gap: 12px;
+  padding-block-start: 8px;
+  border: 0;
+  border-radius: var(--howhow-radius-panel);
+  box-sizing: border-box;
+  background-color: var(--howhow-input-major);
+  font-size: var(--howhow-content-font-size, 14px);
+  line-height: calc(24px + var(--howhow-content-font-delta, 0px));
+  --howhow-elevation-stroke-color: var(--howhow-border-l2);
+  box-shadow: var(--howhow-elevation-soft);
+  --howhow-scrollbar-thumb: var(--howhow-scrollbar-bg-l2);
+  --howhow-scrollbar-thumb-hover: var(--howhow-scrollbar-hover-l2);
+}
+
+@media (pointer: coarse) {
+  .input-card { font-size: max(16px, var(--howhow-content-font-size, 14px)); }
+}
+
+.input-scroll {
+  max-block-size: var(--howhow-composer-text-max-height);
+  margin-inline-end: 4px;
+  overflow-y: auto;
+}
+
+.input-scroll::-webkit-scrollbar-track { margin-block-start: 8px; }
+.input-grow { position: relative; }
+
+.input-input {
+  box-sizing: border-box;
+  min-block-size: 36px;
+  padding: var(--draft-insets);
+  outline: 0;
+  color: var(--howhow-label-primary);
+  caret-color: var(--howhow-state-business-primary);
+  font-family: var(--howhow-font-family);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.input-input p { margin: 0; }
+
+.input-placeholder {
+  position: absolute;
+  inset: 4px 8px auto 14px;
+  overflow: hidden;
+  color: var(--howhow-label-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+
+.input-hero .input-input { min-block-size: 52px; }
+
+.input-hero .input-placeholder {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+}
+
+.input-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-inline-size: 0;
+  padding: 4px 8px 8px;
+  container-type: inline-size;
+}
+
+.input-row[data-model-compact] { --howhow-composer-model-text-display: none; }
+
+:is(.input-tools, .input-trailing, .input-standardControls) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.input-trailing { flex: none; margin-inline-start: auto; }
+
+@container (max-width: 560px) {
+  :is(.input-tools, .input-trailing) { gap: 8px; }
+}
+
+:is(.input-add, .input-primary) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 32px;
+  block-size: 32px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background-color: var(--composer-control-fill);
+  color: var(--composer-control-ink);
+  cursor: pointer;
+}
+
+.input-add {
+  --composer-control-fill: var(--howhow-selector);
+  --composer-control-ink: var(--howhow-label-primary);
+  --composer-control-hover: var(--howhow-interactive-bg-hover-solid);
+}
+
+.input-primary {
+  --composer-control-fill: var(--howhow-button-info-fill);
+  --composer-control-ink: var(--howhow-label-on-color);
+  --composer-control-hover: var(--howhow-button-info-hover);
+  transition: background-color 100ms ease;
+}
+
+:is(.input-add, .input-primary):disabled { cursor: default; }
+.input-add:disabled { opacity: .5; }
+.input-primary:disabled { opacity: .4; }
+
+@media (hover: hover) {
+  :is(.input-add, .input-primary):hover:not(:disabled) {
+    background-color: var(--composer-control-hover);
+  }
+}

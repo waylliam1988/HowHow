@@ -1,0 +1,9 @@
+/target/
+/node_modules/
+/data/
+/verification/artifacts/
+/verification/runtime/
+/verification/browser-profile/
+*.log
+__pycache__/
+

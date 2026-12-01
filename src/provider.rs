@@ -1,0 +1,816 @@
+//! OpenAI Chat Completions boundary: SSE framing and stable tool-call identities.
+
+use crate::session::{Block, BlockContent, BlockId, ToolState};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Connection {
+    pub base_url: String,
+    pub model: String,
+    #[serde(skip)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub context_capacity: usize,
+    #[serde(default)]
+    pub context_capacity_detected: bool,
+    #[serde(default)]
+    pub max_output_tokens: usize,
+    #[serde(default)]
+    pub model_output_limit: Option<usize>,
+    #[serde(default)]
+    pub service_version: Option<String>,
+    #[serde(default)]
+    pub reasoning: crate::models::Reasoning,
+    #[serde(default)]
+    pub reasoning_capability: crate::models::Capability,
+    #[serde(default)]
+    pub protocol: Protocol,
+    #[serde(default)]
+    pub retry: RetryPolicy,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    #[default]
+    ChatCompletions,
+    Messages,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RetryPolicy {
+    #[serde(default)]
+    pub mode: RetryMode,
+    #[serde(default)]
+    pub retries: u8,
+    #[serde(default)]
+    pub initial_delay_ms: u64,
+    #[serde(default)]
+    pub maximum_delay_ms: Option<u64>,
+    #[serde(default)]
+    pub jitter_percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable_codes: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryMode {
+    #[default]
+    Transient,
+    All,
+}
+
+impl RetryPolicy {
+    fn allows(&self, message: &str) -> bool {
+        match self.mode {
+            RetryMode::All => true,
+            RetryMode::Transient => {
+                let code = if message.starts_with("ProviderTransport:") {
+                    Some("TRANSPORT".to_owned())
+                } else if message.starts_with("ProviderTimeout:") {
+                    Some("TIMEOUT".to_owned())
+                } else {
+                    message
+                        .strip_prefix("ProviderHttp ")
+                        .and_then(|body| body.split_whitespace().next())
+                        .filter(|code| code.parse::<u16>().is_ok())
+                        .map(str::to_owned)
+                };
+                let Some(code) = code else { return false };
+                match &self.retryable_codes {
+                    Some(codes) => {
+                        codes.contains(&code)
+                            || (code.starts_with('5') && codes.iter().any(|item| item == "5XX"))
+                    }
+                    None => {
+                        matches!(code.as_str(), "TRANSPORT" | "TIMEOUT" | "429")
+                            || code.starts_with('5')
+                    }
+                }
+            }
+        }
+    }
+
+    fn delay(&self, attempt: u8) -> u64 {
+        let cap = self.maximum_delay_ms.unwrap_or(10_000);
+        let delay = (self.initial_delay_ms.max(100) * (1u64 << attempt)).min(cap);
+        if self.jitter_percent == 0 {
+            return delay;
+        }
+        let spread = delay * u64::from(self.jitter_percent) / 100;
+        let sample =
+            u128::from_le_bytes(*uuid::Uuid::new_v4().as_bytes()) % u128::from(2 * spread + 1);
+        (delay - spread + sample as u64).min(cap)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Timing {
+    pub first_token_ms: Option<u64>,
+    pub decode_ms: Option<u64>,
+    pub retries: Vec<RetryAttempt>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RetryAttempt {
+    pub elapsed_ms: u64,
+    pub delay_ms: u64,
+    pub error: String,
+}
+
+impl Connection {
+    pub fn validate(&mut self) -> anyhow::Result<()> {
+        self.base_url = self.base_url.trim_end_matches('/').to_owned();
+        let url = reqwest::Url::parse(&self.base_url)?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "InvalidConnection: 地址无效"
+        );
+        let host = url.host_str().unwrap_or("").trim_matches(['[', ']']);
+        let local = host == "localhost"
+            || match host.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
+                Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+                Err(_) => false,
+            };
+        anyhow::ensure!(
+            local,
+            "LocalModelOnly: 模型连接仅支持 localhost 或局域网私有 IP。使用云端模型时，请填写本机或局域网代理地址。"
+        );
+        anyhow::ensure!(!self.model.trim().is_empty(), "MissingModel: 请选择模型");
+        anyhow::ensure!(
+            self.retry.retries <= 5
+                && self.retry.initial_delay_ms <= 10_000
+                && self
+                    .retry
+                    .maximum_delay_ms
+                    .is_none_or(|delay| (100..=60_000).contains(&delay))
+                && self.retry.jitter_percent <= 100
+                && self.retry.retryable_codes.as_ref().is_none_or(|codes| {
+                    !codes.is_empty()
+                        && codes.len() <= 32
+                        && codes.iter().all(|code| {
+                            matches!(code.as_str(), "TRANSPORT" | "TIMEOUT" | "5XX")
+                                || code
+                                    .parse::<u16>()
+                                    .is_ok_and(|status| (400..=599).contains(&status))
+                        })
+                }),
+            "InvalidRetry: 最多重试 5 次，初始等待最多 10 秒，最大等待 100 毫秒至 60 秒。"
+        );
+        anyhow::ensure!(
+            self.context_capacity == 0 || (2048..=2_097_152).contains(&self.context_capacity),
+            "InvalidCapacity: 上下文容量应为 2048 到 2097152 token"
+        );
+        Ok(())
+    }
+
+    pub fn update_output_budget(&mut self) {
+        use crate::models::Reasoning;
+        let target = match self.reasoning {
+            Reasoning::High | Reasoning::Xhigh | Reasoning::Max | Reasoning::On => 8192,
+            _ => 4096,
+        };
+        self.max_output_tokens = target
+            .min(self.context_capacity / 4)
+            .min(self.model_output_limit.unwrap_or(target));
+    }
+
+    pub fn select_model(&mut self, model: String) {
+        if self.model != model {
+            self.model = model;
+            self.context_capacity = 0;
+            self.context_capacity_detected = false;
+        }
+    }
+
+    pub fn endpoint(&self, suffix: &str) -> String {
+        format!("{}/{}", self.base_url, suffix.trim_start_matches('/'))
+    }
+
+    pub fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.protocol == Protocol::Messages {
+            let request = request.header("anthropic-version", "2023-06-01");
+            return if let Some(key) = &self.api_key {
+                request.header("x-api-key", key)
+            } else {
+                request
+            };
+        }
+        if let Some(key) = &self.api_key {
+            request.bearer_auth(key)
+        } else {
+            request
+        }
+    }
+}
+
+pub async fn capture_connection(
+    client: &reqwest::Client,
+    mut connection: Connection,
+) -> anyhow::Result<Connection> {
+    connection.validate()?;
+    let descriptor = crate::models::inspect(client, &connection)
+        .await?
+        .into_iter()
+        .find(|model| model.id == connection.model)
+        .ok_or_else(|| anyhow::anyhow!("ModelNotFound: 服务未列出所选模型"))?;
+    connection.service_version = descriptor.service_version;
+    connection.reasoning_capability = descriptor.capability;
+    connection.model_output_limit = descriptor.output_limit;
+    connection.context_capacity_detected = descriptor.context_capacity.is_some();
+    if let Some(capacity) = descriptor.context_capacity {
+        connection.context_capacity = capacity;
+    }
+    anyhow::ensure!(
+        connection.context_capacity > 0,
+        "ContextCapacityRequired: 服务未报告上下文容量，请填写实际容量"
+    );
+    connection.update_output_budget();
+    anyhow::ensure!(
+        connection
+            .reasoning_capability
+            .accepts(connection.reasoning),
+        "UnsupportedReasoning: 当前模型或服务没有提供这个思考档位，请重新选择"
+    );
+    Ok(connection)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Generation {
+    pub blocks: Vec<Block>,
+    pub finish_reason: Option<String>,
+    pub usage: Option<Value>,
+}
+
+impl Generation {
+    pub fn tool_count(&self) -> usize {
+        self.blocks
+            .iter()
+            .filter(|block| matches!(block.content, BlockContent::Tool { .. }))
+            .count()
+    }
+
+    pub fn text(&self) -> String {
+        self.blocks
+            .iter()
+            .filter_map(|block| match &block.content {
+                BlockContent::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn finish_generation(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.blocks.is_empty(), "EmptyResponse: 模型没有返回内容");
+        anyhow::ensure!(
+            self.finish_reason.is_some(),
+            "StreamClosed: 模型连接提前结束"
+        );
+        anyhow::ensure!(
+            matches!(self.finish_reason.as_deref(), Some("stop" | "tool_calls")),
+            "IncompleteGeneration: 生成截断或缺少结束标记，未执行工具"
+        );
+        for block in &self.blocks {
+            if let BlockContent::Tool { call_id, name, .. } = &block.content {
+                anyhow::ensure!(
+                    !call_id.is_empty() && !name.is_empty(),
+                    "InvalidToolIdentity: 工具调用缺少 ID 或名称，未执行"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Accumulator {
+    pub generation: Generation,
+    calls: BTreeMap<u64, usize>,
+}
+
+impl Accumulator {
+    fn append_text(&mut self, text: &str, reasoning: bool) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = self.generation.blocks.last_mut() {
+            match &mut last.content {
+                BlockContent::Text { text: current } if !reasoning => {
+                    current.push_str(text);
+                    return;
+                }
+                BlockContent::Reasoning { text: current } if reasoning => {
+                    current.push_str(text);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.generation.blocks.push(Block {
+            id: BlockId::new(),
+            content: if reasoning {
+                BlockContent::Reasoning {
+                    text: text.to_owned(),
+                }
+            } else {
+                BlockContent::Text {
+                    text: text.to_owned(),
+                }
+            },
+        });
+    }
+
+    pub fn push_chunk(&mut self, value: Value) -> anyhow::Result<()> {
+        if !value["usage"].is_null() {
+            self.generation.usage = Some(value["usage"].clone());
+        }
+        if let Some(error) = value.get("error") {
+            anyhow::bail!("ProviderError: {error}");
+        }
+        let Some(choices) = value["choices"].as_array() else {
+            anyhow::bail!("InvalidStream: choices 必须为数组")
+        };
+        let Some(choice) = choices.first() else {
+            return Ok(());
+        };
+        anyhow::ensure!(
+            choice["index"].as_u64().unwrap_or(0) == 0,
+            "InvalidStream: 多候选不支持"
+        );
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            self.generation.finish_reason = Some(reason.to_owned());
+        }
+        let Some(delta) = choice["delta"].as_object() else {
+            return Ok(());
+        };
+        // preserve_order retains wire order when a provider combines distinct content in one delta.
+        for (kind, fragment) in delta {
+            match kind.as_str() {
+                "content" | "reasoning_content" | "reasoning" | "thinking" => {
+                    if fragment.is_null() {
+                        continue;
+                    }
+                    let text = fragment
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("InvalidStream: 文本分片不是字符串"))?;
+                    self.append_text(text, kind != "content");
+                }
+                "tool_calls" => {
+                    if fragment.is_null() {
+                        continue;
+                    }
+                    for call in fragment
+                        .as_array()
+                        .ok_or_else(|| anyhow::anyhow!("InvalidStream: tool_calls 不是数组"))?
+                    {
+                        self.merge_call(call)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn merge_call(&mut self, call: &Value) -> anyhow::Result<()> {
+        let identity = call
+            .get("id")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("InvalidToolIdentity: ID 无效"))
+            })
+            .transpose()?;
+        let index = match call.get("index") {
+            Some(index) if !index.is_null() => index
+                .as_u64()
+                .ok_or_else(|| anyhow::anyhow!("InvalidToolIdentity: index 无效"))?,
+            _ => {
+                let known = identity.and_then(|id| {
+                    self.calls.iter().find_map(|(index, position)| {
+                        match &self.generation.blocks[*position].content {
+                            BlockContent::Tool { call_id, .. } if call_id == id => Some(*index),
+                            _ => None,
+                        }
+                    })
+                });
+                match (known, identity, self.calls.len()) {
+                    (Some(index), _, _) => index,
+                    (None, Some(_), _) => self.calls.keys().last().map_or(0, |index| index + 1),
+                    (None, None, 1) => {
+                        *self
+                            .calls
+                            .first_key_value()
+                            .ok_or_else(|| anyhow::anyhow!("InvalidToolIdentity"))?
+                            .0
+                    }
+                    _ => anyhow::bail!("AmbiguousToolIdentity: 分片缺少可定位的 ID/index"),
+                }
+            }
+        };
+        anyhow::ensure!(index < 64, "TooManyTools: 单批工具超过限制");
+        if let Some(id) = identity {
+            for (other_index, position) in &self.calls {
+                if let BlockContent::Tool { call_id, .. } =
+                    &self.generation.blocks[*position].content
+                {
+                    anyhow::ensure!(
+                        *other_index == index || call_id != id,
+                        "InvalidToolIdentity: 同一 ID 被用于不同调用"
+                    );
+                }
+            }
+        }
+        let position = *self.calls.entry(index).or_insert_with(|| {
+            let position = self.generation.blocks.len();
+            self.generation.blocks.push(Block {
+                id: BlockId::new(),
+                content: BlockContent::Tool {
+                    call_id: String::new(),
+                    name: String::new(),
+                    arguments: String::new(),
+                    state: ToolState::Preparing,
+                    result: None,
+                    output_id: None,
+                    timing: None,
+                },
+            });
+            position
+        });
+        if let BlockContent::Tool {
+            call_id,
+            name,
+            arguments,
+            ..
+        } = &mut self.generation.blocks[position].content
+        {
+            if let Some(id) = identity {
+                anyhow::ensure!(
+                    call_id.is_empty() || call_id == id,
+                    "InvalidToolIdentity: 分片改变了调用 ID"
+                );
+                *call_id = id.to_owned();
+            }
+            if let Some(function) = call.get("function").filter(|value| !value.is_null()) {
+                anyhow::ensure!(
+                    function.is_object(),
+                    "InvalidToolArguments: function 不是对象"
+                );
+                for (key, target) in [("name", name), ("arguments", arguments)] {
+                    if let Some(fragment) = function.get(key).filter(|value| !value.is_null()) {
+                        target.push_str(fragment.as_str().ok_or_else(|| {
+                            anyhow::anyhow!("InvalidToolArguments: 分片不是字符串")
+                        })?);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Count the complete chat/template payload only when the running service proves this contract.
+/// Metadata/tokenizer requests have no generation or tool side effects.
+pub async fn count_request(
+    client: &reqwest::Client,
+    connection: &Connection,
+    request: &Value,
+) -> anyhow::Result<Option<usize>> {
+    let known = connection
+        .service_version
+        .as_deref()
+        .is_some_and(|version| version.starts_with("KoboldCpp "));
+    if !known
+        || reqwest::Url::parse(&connection.base_url)?
+            .path()
+            .trim_end_matches('/')
+            != "/v1"
+    {
+        return Ok(None);
+    }
+    let root = connection.base_url.trim_end_matches("/v1");
+    let response = client
+        .get(format!("{root}/api/v1/model"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let value: Value = response.error_for_status()?.json().await?;
+    let Some(model) = value["result"].as_str() else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        model == connection.model,
+        "ModelChanged: 本地服务已换模型，请重新选择；未发送的补充仍保留"
+    );
+    let maximum: Value = client
+        .get(format!("{root}/api/extra/true_max_context_length"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    anyhow::ensure!(
+        maximum["value"]
+            .as_u64()
+            .is_some_and(|capacity| capacity >= connection.context_capacity as u64),
+        "ModelCapacityChanged: 本地服务缩小了上下文容量，下一轮会自动使用新值。未发送的补充已保留。"
+    );
+    let response = client
+        .post(format!("{root}/api/extra/tokencount"))
+        .timeout(Duration::from_secs(5))
+        .json(request)
+        .send()
+        .await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let value: Value = response.error_for_status()?.json().await?;
+    let count = value["value"]
+        .as_u64()
+        .filter(|count| *count > 0)
+        .ok_or_else(|| {
+            crate::errors::error(
+                "TokenCountFailed",
+                "本地服务没有返回有效的请求 token 数，未发送生成请求。",
+            )
+        })?;
+    Ok(Some(usize::try_from(count)?))
+}
+
+/// Progress is broadcast from memory; the caller persists settlement. The final value is authoritative.
+pub async fn stream_generation(
+    client: &reqwest::Client,
+    connection: &Connection,
+    request: Value,
+    cancel: &CancellationToken,
+    updates: mpsc::Sender<Generation>,
+    timing: &tokio::sync::Mutex<Timing>,
+) -> anyhow::Result<Generation> {
+    let started = Instant::now();
+    let request = if connection.protocol == Protocol::Messages {
+        crate::anthropic::request(&request)
+    } else {
+        request
+    };
+    for attempt in 0.. {
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("Cancelled: 已停止"),
+            result = tokio::time::timeout(Duration::from_secs(300), stream_inner(
+                client, connection, &request, &updates, started, timing)) => result
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("ProviderTimeout: 模型请求超过 300 秒"))),
+        };
+        let Some(message) = result.as_ref().err().map(ToString::to_string) else {
+            return result;
+        };
+        let mut telemetry = timing.lock().await;
+        if telemetry.first_token_ms.is_some()
+            || attempt >= connection.retry.retries
+            || !connection.retry.allows(&message)
+        {
+            return result;
+        }
+        let delay = connection.retry.delay(attempt);
+        telemetry.retries.push(RetryAttempt {
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            delay_ms: delay,
+            error: message,
+        });
+        drop(telemetry);
+        tokio::select! {
+            _ = cancel.cancelled() => anyhow::bail!("Cancelled: 已停止"),
+            _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
+        }
+    }
+    unreachable!()
+}
+
+async fn stream_inner(
+    client: &reqwest::Client,
+    connection: &Connection,
+    request: &Value,
+    updates: &mpsc::Sender<Generation>,
+    started: Instant,
+    timing: &tokio::sync::Mutex<Timing>,
+) -> anyhow::Result<Generation> {
+    let protocol = connection.protocol;
+    let response = connection
+        .authorize(
+            client.post(connection.endpoint(if protocol == Protocol::Messages {
+                "messages"
+            } else {
+                "chat/completions"
+            })),
+        )
+        .json(request)
+        .send()
+        .await
+        .map_err(|error| anyhow::anyhow!("ProviderTransport: {error}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let mut body = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk?;
+            bytes.extend_from_slice(&chunk[..chunk.len().min(8192 - bytes.len())]);
+            if bytes.len() >= 8192 {
+                break;
+            }
+        }
+        let detail = String::from_utf8_lossy(&bytes);
+        if let Some(key) = &connection.api_key {
+            anyhow::bail!("ProviderHttp {status}: {}", detail.replace(key, "[已隐藏]"));
+        }
+        anyhow::bail!("ProviderHttp {status}: {detail}");
+    }
+    let mut body = response.bytes_stream();
+    let mut pending = Vec::new();
+    let mut event_data = String::new();
+    let mut accumulator = Accumulator::default();
+    let mut messages = crate::anthropic::Events::default();
+    let mut first = None;
+    let mut last = None;
+    let mut message_stopped = false;
+    let mut total_bytes = 0usize;
+    let mut last_update = Instant::now() - Duration::from_secs(1);
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|error| anyhow::anyhow!("ProviderTransport: {error}"))?;
+        total_bytes += chunk.len();
+        anyhow::ensure!(
+            total_bytes <= 16 * 1024 * 1024,
+            "StreamTooLarge: 模型流超过 16 MiB"
+        );
+        pending.extend_from_slice(&chunk);
+        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+            let line = String::from_utf8(pending.drain(..=end).collect())?;
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                if !event_data.is_empty() {
+                    let data = event_data.trim_end_matches('\n');
+                    if data == "[DONE]" {
+                        timing.lock().await.decode_ms = first
+                            .zip(last)
+                            .map(|(first, last): (u64, u64)| last.saturating_sub(first));
+                        accumulator.generation.finish_generation()?;
+                        return Ok(accumulator.generation);
+                    }
+                    let event: Value = serde_json::from_str(data)?;
+                    if protocol == Protocol::Messages && event["type"] == "message_stop" {
+                        message_stopped = true;
+                    }
+                    if protocol == Protocol::Messages
+                        && event["type"] == "content_block_stop"
+                        && let Some(position) = event["index"]
+                            .as_u64()
+                            .and_then(|index| accumulator.calls.get(&index))
+                        && let BlockContent::Tool { arguments, .. } =
+                            &mut accumulator.generation.blocks[*position].content
+                        && arguments.is_empty()
+                    {
+                        arguments.push_str("{}");
+                    }
+                    let chunk = if protocol == Protocol::Messages {
+                        messages.translate(event)
+                    } else {
+                        Some(event)
+                    };
+                    event_data.clear();
+                    let Some(chunk) = chunk else {
+                        continue;
+                    };
+                    if chunk["choices"][0]["delta"]
+                        .as_object()
+                        .is_some_and(|delta| {
+                            delta.iter().any(|(name, value)| {
+                                matches!(
+                                    name.as_str(),
+                                    "content"
+                                        | "reasoning_content"
+                                        | "thinking"
+                                        | "reasoning"
+                                        | "tool_calls"
+                                ) && (value.as_str().is_some_and(|text| !text.is_empty())
+                                    || value.as_array().is_some_and(|calls| !calls.is_empty()))
+                            })
+                        })
+                    {
+                        last = Some(started.elapsed().as_millis() as u64);
+                        if first.is_none() {
+                            first = last;
+                            timing.lock().await.first_token_ms = first;
+                        }
+                    }
+                    if last_update.elapsed() >= Duration::from_millis(35) {
+                        accumulator.push_chunk(chunk)?;
+                        updates.send(accumulator.generation.clone()).await?;
+                        last_update = Instant::now();
+                    } else {
+                        accumulator.push_chunk(chunk)?;
+                    }
+                }
+            } else if let Some(data) = line.strip_prefix("data:") {
+                event_data.push_str(data.strip_prefix(' ').unwrap_or(data));
+                event_data.push('\n');
+            }
+        }
+    }
+    anyhow::ensure!(
+        pending.is_empty() && event_data.is_empty(),
+        "IncompleteStream: 连接在事件中途结束，未执行工具"
+    );
+    anyhow::ensure!(
+        protocol != Protocol::Messages || message_stopped,
+        "IncompleteStream: Messages 缺少结束事件。"
+    );
+    timing.lock().await.decode_ms = first
+        .zip(last)
+        .map(|(first, last)| last.saturating_sub(first));
+    accumulator.generation.finish_generation()?;
+    Ok(accumulator.generation)
+}
+
+pub fn request(connection: &Connection, messages: Vec<Value>, tools: bool) -> Value {
+    let mut body = json!({"model": connection.model, "messages": messages,
+        "max_tokens": connection.max_output_tokens, "stream": true,
+        "stream_options":{"include_usage":true}, "temperature": 0.2});
+    crate::models::apply(&mut body, connection);
+    if tools {
+        body["tools"] = tool_schemas();
+        body["tool_choice"] = json!("auto");
+        body["parallel_tool_calls"] = json!(false);
+    }
+    body
+}
+
+pub fn tool_schemas() -> Value {
+    let mut tools = crate::files::tool_schemas()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    tools.extend(crate::interaction::schemas());
+    json!(tools)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(delta: Value) -> Value {
+        json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]})
+    }
+
+    #[test]
+    fn preserves_interleaving_and_call_identity() -> anyhow::Result<()> {
+        let mut value = Accumulator::default();
+        value.push_chunk(chunk(json!({"reasoning_content":"先读"})))?;
+        value.push_chunk(chunk(json!({"tool_calls":[{"index":0,"id":"a",
+            "function":{"name":"read_file","arguments":"{\"path\":"}}]})))?;
+        value.push_chunk(chunk(json!({"reasoning_content":"再检查"})))?;
+        value.push_chunk(chunk(json!({"tool_calls":[{"id":"a",
+            "function":{"arguments":"\"a.rs\"}"}}]})))?;
+        value.push_chunk(chunk(json!({"content":"完成"})))?;
+        assert_eq!(value.generation.blocks.len(), 4);
+        assert!(matches!(&value.generation.blocks[1].content,
+            BlockContent::Tool { arguments, .. } if arguments == "{\"path\":\"a.rs\"}"));
+        value.generation.finish_reason = Some("length".into());
+        assert!(value.generation.finish_generation().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_conflicting_call_ids() -> anyhow::Result<()> {
+        let mut value = Accumulator::default();
+        value.push_chunk(chunk(json!({"tool_calls":[{"index":0,"id":"a"}]})))?;
+        assert!(
+            value
+                .push_chunk(chunk(json!({"tool_calls":[{"index":0,"id":"b"}]})))
+                .is_err()
+        );
+        assert!(
+            value
+                .push_chunk(chunk(json!({"tool_calls":[{"index":1,"id":"a"}]})))
+                .is_err()
+        );
+        Ok(())
+    }
+}

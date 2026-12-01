@@ -1,0 +1,210 @@
+"""HowHow UI regressions in Edge against a disposable Rust service."""
+import json
+from urllib.error import HTTPError
+from playwright.sync_api import sync_playwright
+from mutation_acceptance import MutationFixture
+
+
+def main():
+    f = MutationFixture(port=47847)
+    checks = []
+    try:
+        long_file = ''.join(f'// line {i}: ' + 'x' * 65 + '\n' for i in range(1, 1201))
+        (f.project / 'long.rs').write_text(long_file, encoding='utf-8')
+        before = f.client.snapshot(f.sid)['read_references']
+        preview = f.client.call(f'/api/sessions/{f.sid}/file', {'path': 'long.rs', 'line': 900})
+        assert preview['range']['start_line'] == 900 and preview['content'].startswith('// line 900:')
+        assert 'read_reference' not in preview and 'instructions' not in preview
+        assert f.client.snapshot(f.sid)['read_references'] == before
+        for request in [{'path': 'long.rs', 'line': 0}, {'path': '../outside', 'line': 1},
+                        {'path': 'long.rs', 'line': -1}, {'path': 'long.rs', 'line': 1, 'offset': 500}]:
+            try:
+                f.client.call(f'/api/sessions/{f.sid}/file', request)
+                raise AssertionError(f'accepted invalid preview: {request}')
+            except HTTPError as error:
+                assert error.code in (422, 400)
+        checks.append('只读按行预览直达 900 行；拒绝混合单位、无效行号和越界路径，不注册模型编辑引用')
+        f.start()
+        snapshot = f.finish()
+        with sync_playwright() as p:
+            browser = p.chromium.launch(channel='msedge', headless=True)
+            context = browser.new_context(viewport={'width': 1440, 'height': 1000}, reduced_motion='reduce')
+            context.add_init_script(f"localStorage.setItem('howhow.last-session',{json.dumps(f.sid)})")
+            page = context.new_page()
+            errors = []
+            failed_assets = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.on('response', lambda response: failed_assets.append(response.url) if '/assets/' in response.url and response.status >= 400 else None)
+            page.goto(f.client.url)
+            page.wait_for_selector('#draft[contenteditable=true]')
+            page.locator('#draft').fill('原草稿\n继续保留')
+            page.evaluate('''async () => {
+              const {parseFileLink, projectRelativePath}=await import('/file-links.js');
+              const test=(value,label)=>{if(!value)throw new Error(label)};
+              for(const href of ['src/a.rs#L92','src/a.rs:92:5','src/a.rs:92-110','src/a.rs#L92-L110']) test(parseFileLink(href).line===92,href);
+              test(parseFileLink('D:/work/a.rs:92').path==='D:/work/a.rs','drive suffix');
+              test(parseFileLink('src/a%20b.rs:92').path==='src/a b.rs','decode suffix');
+              test(parseFileLink('a.rs#L0').line===undefined,'invalid range');
+              for(const href of ['https://example.com','javascript:alert(1)','#anchor','a?query','bad%ZZ']) test(!parseFileLink(href),href);
+              test(projectRelativePath('d:/WORK/src/a.rs','D:/work')==='src/a.rs','case boundary');
+              test(projectRelativePath('src/../a.rs','D:/work')==='a.rs','relative');
+              for(const path of ['../a.rs','D:/work-other/a.rs','C:/outside']) {
+                let rejected=false;try{projectRelativePath(path,'D:/work')}catch{rejected=true}test(rejected,path);
+              }
+            }''')
+            checks.append('真实 ES Modules 验证文件链接语法、行列后缀、URI 解码、Windows 大小写与项目边界')
+            page.evaluate('''async () => {
+              const {renderMarkdown}=await import('/markdown.js');
+              window.markdownHost=document.createElement('div');markdownHost.className='summary-body';
+              markdownHost.style.cssText='position:fixed;top:60px;left:290px;right:40px;max-height:600px;overflow:auto;z-index:900;background:var(--howhow-bg-base)';document.body.append(markdownHost);
+              window.markdownSource='Stable paragraph.\\n\\nMath $x^2$ footnote[^n] and again[^n].\\n\\n$$\\ny=\\\\frac{1}{2}\\n$$\\n\\n```math\\na+b\\n```\\n\\n[^n]: Note **body**.\\n\\n```rust\\nfn main() {}\\n```\\n\\n<img src=x onerror="window.injection=true">\\n\\n[file](long.rs#L900)';
+              renderMarkdown(markdownHost,markdownSource);
+              if(markdownHost.querySelectorAll('.katex').length!==3||markdownHost.querySelectorAll('.markdown-footnoteRef').length!==2||markdownHost.querySelectorAll('.markdown-footnoteBack').length!==2)throw new Error('math or footnotes');
+              if(markdownHost.querySelector('img')||window.injection)throw new Error('unsafe HTML');
+              window.stableParagraph=markdownHost.firstChild;
+              renderMarkdown(markdownHost,markdownSource+'\\n\\nStreaming tail');
+              if(stableParagraph!==markdownHost.firstChild)throw new Error('stream remounted stable paragraph');
+              const selection=getSelection(),range=document.createRange();range.selectNodeContents(markdownHost.querySelector('.markdown-math'));selection.removeAllRanges();selection.addRange(range);
+              const data=new DataTransfer();markdownHost.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:data}));
+              if(!data.getData('text/plain').includes('$x^2$'))throw new Error('math clipboard');selection.removeAllRanges();
+            }''')
+            page.wait_for_selector('pre.shiki code span[style]', state='attached')
+            page.evaluate(r'''async () => {
+              const {renderMarkdown}=await import('/markdown.js');const host=document.createElement('div');document.body.append(host);
+              const text=String.raw`Compatibility \(x+1\).
+
+\[
+y+2
+\]
+
+$$ z+3 $$
+
+[^A]: **First paragraph**.
+
+    Second paragraph.
+
+Forward[^a].`;
+              renderMarkdown(host,text,false,true);
+              if(host.querySelector('.katex')||host.hasAttribute('data-text-interaction-source'))throw new Error('math flashed during streaming');
+              renderMarkdown(host,text);
+              if(host.querySelectorAll('.katex').length!==3||host.querySelectorAll('.markdown-footnotes li p').length!==2)throw new Error('TeX compatibility or multiline footnotes');
+              let opened;host.addEventListener('howhow-open-file',event=>{opened=event.detail;event.stopPropagation()});
+              renderMarkdown(host,String.raw`[file](D:\repo\_folder\file.rs:12)`);host.querySelector('a').click();
+              if(opened.path!==String.raw`D:\repo\_folder\file.rs`||opened.line!==12)throw new Error('Windows destination separators');
+              renderMarkdown(host,'![External image](https://example.invalid/example.png)');
+              if(host.querySelector('img')||host.textContent.trim()!=='External image')throw new Error('expected remote image placeholder');
+              host.remove();
+            }''')
+            page.wait_for_function('()=>document.fonts.status==="loaded"')
+            assert not failed_assets, failed_assets
+            checks.append('行内/块级/围栏数学与静态字体、前置脚注定义和重复回链、TeX 复制、代码高亮；原始 HTML 无效，流式保留既有 DOM')
+            page.locator('.markdown-fileLink').click()
+            page.wait_for_function("()=>document.querySelector('.file-document .detail-metadata')?.textContent.includes('第 900 行')")
+            page.wait_for_function("()=>[...document.querySelectorAll('.file-document code .line')].some(line=>line.textContent.startsWith('// line 900:'))")
+            assert page.evaluate("""()=>{
+              const root=document.querySelector('.file-document');
+              const line=[...root.querySelectorAll('code .line')].find(line=>line.textContent.startsWith('// line 900:'));
+              const rect=line.getBoundingClientRect(), viewport=root.getBoundingClientRect();
+              return rect.top>=viewport.top&&rect.top<viewport.bottom-30;
+            }""")
+            assert '// line 900:' in page.locator('.file-document code').inner_text()
+            assert '// line 1:' not in page.locator('.file-document code').inner_text()
+            assert len(f.client.snapshot(f.sid)['read_references']) == len(snapshot['read_references'])
+            page.evaluate('markdownHost.remove()')
+            page.reload()
+            page.wait_for_selector('.file-document code')
+            assert '// line 900:' in page.locator('.file-document code').inner_text()
+            assert page.locator('#draft').inner_text() == '原草稿\n继续保留'
+            checks.append('正文链接打开独立文件标签，直达长文件目标行；F5 保留预览窗口、滚动与草稿')
+            # Select finalized assistant text. Quote appends instead of replacing or sending.
+            page.evaluate('''() => {
+              const body=document.querySelector('.assistant-body [data-text-interaction-source]');
+              const range=document.createRange();range.selectNodeContents(body);getSelection().removeAllRanges();getSelection().addRange(range);
+              body.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));
+            }''')
+            page.get_by_role('button', name='引用', exact=True).click()
+            quote = page.locator('#draft [data-reference-kind="quote"]')
+            quote.wait_for()
+            draft = page.locator('#draft').inner_text()
+            assert draft.startswith('原草稿\n继续保留') and len(f.client.snapshot(f.sid)['runs']) == 1
+            token = quote.get_attribute('data-reference-token')
+            assert token and token.startswith('@quote(') and json.loads(token[7:-1]).strip()
+            page.reload()
+            quote.wait_for()
+            assert quote.get_attribute('data-reference-token') == token
+            assert page.locator('#draft').inner_text() == draft
+            checks.append('正文选区复制/引用不自动发送；引用追加既有草稿，选区菜单可退出且刷新不丢原文')
+            page.evaluate('''async () => {
+              const {createNotices}=await import('/notices.js');const host=document.createElement('div');host.id='notice-test-host';document.body.append(host);
+              window.testNotify=createNotices(host);const focus=document.activeElement;
+              testNotify('First inspectable error');testNotify('Second inspectable error');testNotify('First inspectable error');
+              if(host.children.length!==2||document.activeElement!==focus)throw new Error('notice ownership');
+              host.querySelector('button').click();if(host.children.length!==1)throw new Error('dismiss');
+              testNotify.dismiss('Second inspectable error');if(!host.hidden)throw new Error('dismiss by message');
+              for(let i=0;i<12;i++)testNotify('Error '+i);if(host.children.length!==8)throw new Error('unbounded notices');
+              testNotify('');host.remove();
+            }''')
+            checks.append('独立 Toast 与可检查错误记录：去重、逐条关闭、按消息清除、八条上限，焦点和草稿不变')
+            page.evaluate('''async () => {
+              const {renderToolInspection}=await import('/timeline.js');
+              const value={name:'run',state:'error',arguments:'null',result:{error:'InvalidArguments: bad arguments'},call_id:'invalid'};
+              const root=renderToolInspection(value);document.body.append(root);
+              if(root.querySelector('.details-badge').textContent!=='失败')throw new Error('invalid tool inspection');
+              value.command={state:{kind:'finished',outcome:{kind:'exited',code:5}},output:{tail:'failure'},binding:{command:'exit 5',cwd:'.'}};
+              root.update(value);
+              if(root.querySelector('.details-badge').dataset.tone!=='error')throw new Error('exit 5 shown as success');root.remove();
+            }''')
+            page.evaluate('''async snapshot => {
+              const {createTimeline}=await import('/timeline.js');const host=document.createElement('div');
+              const timeline=createTimeline(host,{onLayout(){}});timeline.update(snapshot);
+              let button=host.querySelector('[data-turn-process]');if(button.disabled)throw new Error('normal turn cannot fold');button.click();
+              if(button.getAttribute('aria-expanded')!=='false')throw new Error('normal fold');
+              snapshot=structuredClone(snapshot);snapshot.messages.push({id:'interleaved',run_id:snapshot.runs[0].id,role:'user',blocks:[{kind:'text',text:'steering'}],delivery:{kind:'included'}});
+              timeline.update(snapshot);button=host.querySelector('[data-turn-process]');
+              if(!button.disabled||button.getAttribute('aria-expanded')!=='true'||!button.querySelector('svg').hasAttribute('hidden'))throw new Error('interleaved turn folded');
+              snapshot.messages.push({id:'summary-test',role:'summary',run_id:snapshot.runs[0].id,blocks:[{kind:'text',text:'summary'}]});
+              snapshot.projection.summary_message_id='summary-test';snapshot.projection.last_attempt={kind:'committed',covered_messages:9,input_before:9000,input_after:3000};timeline.update(snapshot);
+              if(!host.querySelector('.message-compactionSummary').textContent.includes('9,000 → 3,000'))throw new Error('summary accounting');
+              snapshot.projection.last_attempt={kind:'failed',run_id:snapshot.runs[0].id,reason:'SummaryStillNearTrigger: checkable reason'};timeline.update(snapshot);
+              const failed=host.lastElementChild;const toggle=failed.querySelector('button');toggle.click();timeline.update(snapshot);
+              if(toggle.ariaExpanded!=='true'||failed.textContent.includes('SummaryStillNearTrigger:'))throw new Error('failed compaction disclosure');
+            }''', snapshot)
+            checks.append('正常完成过程可折叠；含 Included 插话的过程保持展开；停止/插话无误导箭头，摘要统计与失败检查行保留展开状态')
+            page.locator('.row-root[data-tool="read_file"]').first.locator('[data-disclosure-row]').click()
+            page.locator('.row-root[data-tool="read_file"]').first.get_by_role('button', name='查看详情', exact=True).click()
+            page.wait_for_selector('.tool-inspection .details-badge')
+            assert page.locator('.tool-inspection .details-badge').inner_text() == '已完成'
+            assert page.locator('.tool-inspection .details-field .details-location').first.inner_text() == 'sample.py'
+            assert page.locator('.tool-inspection .details-group').count() == 2
+            page.locator('.tool-inspection .details-group summary').first.click()
+            assert not page.locator('.tool-inspection .details-group').first.evaluate('e=>e.open')
+            page.evaluate("async()=>{const t=await import('/theme.js');t.setTheme('dark')}")
+            checks.append('工具详情显示结果、状态和路径，分组可折叠')
+            page.locator('#connection').click()
+            page.get_by_role('menuitem', name='连接与参数', exact=True).click()
+            dialog = page.locator('#connection-dialog')
+            assert dialog.get_by_label('默认模型').is_visible()
+            assert dialog.get_by_role('button', name='自动检测').is_visible()
+            assert dialog.get_by_label('Chat Completions 地址').is_editable()
+            for width in [390, 768, 1440]:
+                page.set_viewport_size({'width': width, 'height': 900})
+                page.wait_for_timeout(100)
+                assert dialog.locator('.modal-dialog').evaluate('e=>e.getBoundingClientRect().right<=innerWidth')
+                assert dialog.locator('.modal-dialog').evaluate('e=>e.scrollWidth<=e.clientWidth+2')
+
+            page.keyboard.press('Escape')
+            assert page.locator('#draft').inner_text() == draft
+            assert not page.locator('#send[title], #project[title], #hero-project[title], .card-title[title]').count()
+            checks.append('连接表单可编辑，在 390/768/1440 宽度下无溢出，Esc 关闭后保留草稿')
+            assert not errors, errors
+            assert not failed_assets, failed_assets
+            context.close()
+            browser.close()
+    finally:
+        f.close()
+    report = {'outcome': 'passed', 'checks': checks, 'user_projects_modified': False}
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
+    main()

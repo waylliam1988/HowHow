@@ -1,0 +1,284 @@
+"""Stage-two tools through real HTTP/model batches; all project files are isolated fixtures."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+from contextlib import closing
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
+
+from acceptance import Client, MockModel, ROOT
+
+
+ORIGINAL = '\ufeffdef value():\r\n    return 1  \r\n'.encode()
+DELETED = '待删除的中文原文\r\n'.encode()
+
+
+class EditModel(MockModel):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        fixture = self.server.fixture
+        fixture.requests.append(request)
+        number = len(fixture.requests)
+        calls = []
+        if fixture.mode == 'guards' and number == 1:
+            calls = [('first', 'read_file', {'path': 'sample.py', 'offset': 1, 'limit': 1}),
+                     ('last', 'read_file', {'path': 'sample.py', 'offset': 3, 'limit': 1}),
+                     ('early-edit', 'edit', {'path': 'sample.py', 'replacements': [
+                         {'old_string': 'first', 'new_string': 'too early'}]}),
+                     ('read-delete', 'read_file', {'path': 'delete.txt', 'limit': 1}),
+                     ('early-delete', 'delete_file', {'path': 'delete.txt'})]
+        elif fixture.mode == 'guards' and number == 2:
+            calls = [('gap', 'edit', {'path': 'sample.py', 'replacements': [
+                         {'old_string': 'first\nunread\nlast', 'new_string': 'must not write'}]}),
+                     ('incomplete', 'edit', {'path': 'sample.py', 'content': 'must not write'}),
+                     ('separate', 'edit', {'path': './sample.py', 'replacements': [
+                         {'old_string': 'first', 'new_string': 'FIRST'},
+                         {'old_string': 'last', 'new_string': 'LAST'}]}),
+                     ('delete', 'delete_file', {'path': 'delete.txt'})]
+        elif fixture.mode == 'guards':
+            fixture.at_final.set()
+            fixture.release.wait(20)
+        elif number == 1:
+            calls = [('read', 'read_file', {'path': 'sample.py'}),
+                     ('read-delete', 'read_file', {'path': 'delete.txt'})]
+        elif number == 2:
+            calls = [('edit', 'edit', {'path': 'sample.py', 'replacements': [
+                         {'old_string': '  return 1\n', 'new_string': '  return 2\n'}]}),
+                     ('delete', 'delete_file', {'path': 'delete.txt'}),
+                     ('create', 'write_file', {'path': 'created.txt', 'content': ''.join(f'新建内容 {index}\n' for index in range(35))})]
+        elif fixture.mode == 'external' and number == 3:
+            (fixture.project / 'sample.py').write_bytes('\ufeffdef value():\r\n    return 20\r\n'.encode())
+            calls = [('reread', 'read_file', {'path': 'sample.py'}),
+                     ('stale', 'edit', {'path': 'sample.py', 'content': 'must not write'})]
+        elif number == 3:
+            calls = [('reread', 'read_file', {'path': 'sample.py'})]
+        elif number == 4:
+            old, new = ('return 20', 'return 30') if fixture.mode == 'external' else ('return 2', 'return 3')
+            calls = [('edit-again', 'edit', {'path': 'sample.py',
+                     'replacements': [{'old_string': old, 'new_string': new}]})]
+        else:
+            fixture.at_final.set()
+            fixture.release.wait(20)
+
+        def emit(delta, finish=None):
+            value = {'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+            self.wfile.write(('data: ' + json.dumps(value) + '\n\n').encode())
+            self.wfile.flush()
+
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            if calls:
+                emit({'reasoning_content': f'执行第 {number} 批真实文件工具。'})
+                emit({'tool_calls': [{'index': index, 'id': identity, 'type': 'function',
+                     'function': {'name': name, 'arguments': json.dumps(args)}}
+                     for index, (identity, name, args) in enumerate(calls)]})
+                emit({}, 'length' if fixture.mode == 'truncated' and number == 2 else 'tool_calls')
+            else:
+                emit({'content': '文件工具已完成；请检查真实 diff。'})
+                emit({}, 'stop')
+            self.wfile.write(b'data: [DONE]\n\n')
+        except OSError:
+            pass
+
+
+class MutationFixture:
+    def __init__(self, mode='cycle', *, model_handler=EditModel, port=47840, powershell=None):
+        self.temp = tempfile.TemporaryDirectory(prefix='howhow-mutation-')
+        self.project = Path(self.temp.name) / '项目 空格'
+        self.project.mkdir()
+        self.data = Path(self.temp.name) / 'data'
+        (self.project / 'sample.py').write_bytes(ORIGINAL)
+        (self.project / 'delete.txt').write_bytes(DELETED)
+        self.mode = mode
+        self.port = port
+        self.powershell = powershell
+        self.requests = []
+        self.at_final = threading.Event()
+        self.release = threading.Event()
+        self.model = ThreadingHTTPServer(('127.0.0.1', 0), model_handler)
+        self.model.fixture = self
+        threading.Thread(target=self.model.serve_forever, daemon=True).start()
+        self.launch()
+        try:
+            self.client.call('/api/connection', {'base_url': f'http://127.0.0.1:{self.model.server_port}/v1',
+                'model': 'mock', 'context_capacity': 65536, 'max_output_tokens': 1024,
+                'input_limit': 32768, 'chat_template': None}, 'PUT')
+            self.sid = self.client.call('/api/sessions', {'project': str(self.project)})['id']
+        except Exception:
+            self.close()
+            raise
+
+    def launch(self):
+        self.process = subprocess.Popen([os.environ.get('HOWHOW_TEST_BIN', str(ROOT / 'target/debug/howhow.exe')),
+            '--ui-dir', str(ROOT / 'ui'), '--data-dir', str(self.data), '--port', str(self.port),
+            *(['--powershell', str(self.powershell)] if self.powershell else [])],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        for _ in range(100):
+            try:
+                self.client = Client(f'http://127.0.0.1:{self.port}')
+                return
+            except OSError:
+                time.sleep(0.05)
+        raise AssertionError('HowHow failed to start')
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(timeout=10)
+
+    def start(self):
+        self.run = self.client.call(f'/api/sessions/{self.sid}/runs', {
+            'client_message_id': str(uuid.uuid4()), 'text': '读取、修改、新建并删除测试文件。'})['run_id']
+        return self.run
+
+    def finish(self):
+        assert self.at_final.wait(10), 'model did not receive final file results'
+        self.release.set()
+        return self.client.wait_finished(self.sid)
+
+    def close(self):
+        self.release.set()
+        self.stop()
+        self.model.shutdown()
+        self.model.server_close()
+        self.temp.cleanup()
+
+
+class MutationAcceptance(unittest.TestCase):
+    def setUp(self):
+        self.fixture = MutationFixture()
+        self.client = self.fixture.client
+
+    def tearDown(self):
+        self.fixture.close()
+
+    def test_no_git_complete_diff_immutable_before_undo_and_repeated_query(self):
+        f = self.fixture
+        run = f.start()
+        self.assertTrue(f.at_final.wait(10))
+        with self.assertRaises(HTTPError) as error:
+            self.client.call(f'/api/runs/{run}/undo', {}, 'POST')
+        self.assertEqual(error.exception.code, 409)
+        other = self.client.call('/api/sessions', {'project': str(f.project)})['id']
+        with self.assertRaises(HTTPError) as error:
+            self.client.call(f'/api/sessions/{other}/runs', {'client_message_id': str(uuid.uuid4()), 'text': 'cannot start'})
+        self.assertEqual(error.exception.code, 409)
+        snapshot = f.finish()
+        self.assertEqual(snapshot['runs'][-1]['state']['outcome'], 'completed')
+        changes = self.client.call(f'/api/runs/{run}/changes')
+        self.assertFalse(changes['project_busy'])
+        self.assertEqual(len(changes['files']), 3)
+        sample = next(file for file in changes['files'] if file['path'] == 'sample.py')
+        self.assertIn('-    return 1  ', sample['diff'])
+        self.assertIn('+    return 3', sample['diff'])
+        tools = [block for message in snapshot['messages'] for block in message['blocks'] if block['kind'] == 'tool']
+        first_edit = next(block for block in tools if block['call_id'] == 'edit')
+        self.assertEqual(first_edit['result']['matches'][0]['kind'], 'uniform_space_indent')
+        self.assertEqual(first_edit['result']['matches'][0]['delta'], 2)
+        self.assertFalse((f.project / '.git').exists())
+        for _ in range(2):
+            report = self.client.call(f'/api/runs/{run}/undo', {}, 'POST')
+            self.assertEqual(report['outcome'], 'complete')
+            self.assertEqual((f.project / 'sample.py').read_bytes(), ORIGINAL)
+            self.assertEqual((f.project / 'delete.txt').read_bytes(), DELETED)
+            self.assertFalse((f.project / 'created.txt').exists())
+        self.assertEqual(self.client.call(f'/api/runs/{run}/changes')['files'], changes['files'])
+        f.stop()
+        f.launch()
+        self.assertEqual(f.client.call(f'/api/runs/{run}/changes')['undo']['outcome'], 'complete')
+
+    def test_external_formatter_fresh_read_edit_then_sticky_conflict_preflights_every_file(self):
+        f = self.fixture
+        f.mode = 'external'
+        run = f.start()
+        snapshot = f.finish()
+        tools = {block['call_id']: block for message in snapshot['messages'] for block in message['blocks'] if block['kind'] == 'tool'}
+        self.assertEqual(tools['stale']['result']['error']['code'], 'StaleRead')
+        self.assertEqual(tools['edit-again']['state'], 'ok')
+        before_undo = (f.project / 'sample.py').read_bytes()
+        self.assertIn(b'return 30', before_undo)
+        report = self.client.call(f'/api/runs/{run}/undo', {}, 'POST')
+        self.assertEqual(report['outcome'], 'conflict')
+        self.assertEqual(report['restored'], [])
+        self.assertEqual((f.project / 'sample.py').read_bytes(), before_undo)
+        self.assertTrue((f.project / 'created.txt').exists())
+        self.assertFalse((f.project / 'delete.txt').exists())
+        f.stop()
+        f.launch()
+        report = f.client.call(f'/api/runs/{run}/undo', {}, 'POST')
+        self.assertEqual(report['outcome'], 'conflict')
+        sample = next(file for file in f.client.call(f'/api/runs/{run}/changes')['files'] if file['path'] == 'sample.py')
+        self.assertEqual(sample['eligibility'], 'externally_modified')
+
+    def test_only_prior_responses_authorize_edits_and_read_gaps_remain_protected(self):
+        f = self.fixture
+        f.mode = 'guards'
+        (f.project / 'sample.py').write_bytes(b'first\nunread\nlast\n')
+        (f.project / 'delete.txt').write_bytes(DELETED + b'unread\r\n')
+        f.start()
+        snapshot = f.finish()
+        self.assertEqual(snapshot['runs'][-1]['state']['outcome'], 'completed')
+        definitions = {tool['function']['name']: tool['function']['parameters'] for tool in f.requests[0]['tools']}
+        self.assertEqual(set(definitions['edit']['properties']), {'path', 'content', 'replacements'})
+        self.assertEqual(set(definitions['delete_file']['properties']), {'path'})
+        reads = {message['tool_call_id']: json.loads(message['content'])
+                 for message in f.requests[1]['messages'] if message['role'] == 'tool'}
+        self.assertEqual(reads['first']['content'], 'first\n')
+        self.assertTrue({'read_reference', 'version'}.isdisjoint(reads['first']))
+        self.assertFalse(reads['read-delete']['complete'])
+        tools = {block['call_id']: block for message in snapshot['messages'] for block in message['blocks'] if block['kind'] == 'tool'}
+        for identity, code in [('early-edit', 'ReadRequired'), ('early-delete', 'ReadRequired'),
+                               ('gap', 'OutOfReadRange'), ('incomplete', 'IncompleteRead')]:
+            self.assertEqual(tools[identity]['result']['error']['code'], code)
+        self.assertEqual(tools['separate']['state'], 'ok')
+        self.assertEqual(tools['delete']['state'], 'ok')
+        self.assertEqual((f.project / 'sample.py').read_bytes(), b'FIRST\nunread\nLAST\n')
+        self.assertFalse((f.project / 'delete.txt').exists())
+
+    def test_truncated_mutation_batch_does_not_write_or_create_backups(self):
+        f = self.fixture
+        f.mode = 'truncated'
+        run = f.start()
+        snapshot = self.client.wait_finished(f.sid)
+        self.assertEqual(snapshot['runs'][-1]['state']['outcome'], 'failed')
+        self.assertEqual(self.client.call(f'/api/runs/{run}/changes')['files'], [])
+        self.assertEqual((f.project / 'sample.py').read_bytes(), ORIGINAL)
+        self.assertEqual((f.project / 'delete.txt').read_bytes(), DELETED)
+        self.assertFalse((f.project / 'created.txt').exists())
+
+    def test_restart_unknown_never_infers_success_or_replays_tools(self):
+        f = self.fixture
+        run = f.start()
+        self.assertTrue(f.at_final.wait(10))
+        identity = str(uuid.uuid4())
+        self.client.call(f'/api/runs/{run}/steering', {'client_message_id': identity, 'text': '尚未带入的补充'})
+        f.stop()
+        with closing(sqlite3.connect(f.data / 'howhow.sqlite3')) as db:
+            with db:
+                document = json.loads(db.execute('SELECT document FROM sessions WHERE id=?', (f.sid,)).fetchone()[0])
+                document['runs'][-1]['files'][0]['confirmation'] = 'unknown'
+                db.execute('UPDATE sessions SET document=? WHERE id=?', (json.dumps(document), f.sid))
+        f.launch()
+        snapshot = f.client.snapshot(f.sid)
+        self.assertEqual(snapshot['runs'][-1]['state']['outcome'], 'interrupted')
+        self.assertEqual(next(message for message in snapshot['messages'] if message['id'] == identity)['delivery']['kind'], 'not_sent')
+        changes = f.client.call(f'/api/runs/{run}/changes')
+        unknown = next(file for file in changes['files'] if file['confirmation'] == 'unknown')
+        self.assertEqual(unknown['diff'], '')
+        self.assertEqual(f.client.call(f'/api/runs/{run}/undo', {}, 'POST')['outcome'], 'conflict')
+        self.assertEqual(len(f.requests), 5)
+        self.assertIn(b'return 3', (f.project / 'sample.py').read_bytes())
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN" data-platform="win32">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="howhow-operator-token" content="__HOWHOW_OPERATOR_TOKEN__">
+  <title>HowHow</title>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/assets/fields-and-notices.css">
+  <link rel="stylesheet" href="/transcript.css">
+  <link rel="stylesheet" href="/composer.css">
+  <link rel="stylesheet" href="/conversation.css">
+  <link rel="stylesheet" href="/frame.css">
+  <link rel="stylesheet" href="/sidebar.css">
+  <link rel="stylesheet" href="/docking.css">
+  <link rel="stylesheet" href="/markdown.css">
+  <link rel="stylesheet" href="/popup-details.css">
+  <link rel="stylesheet" href="/dialogs.css">
+  <link rel="stylesheet" href="/file-changes.css">
+  <link rel="stylesheet" href="/settings-panel.css">
+  <link rel="stylesheet" href="/queued-input.css">
+  <link rel="stylesheet" href="/turn-navigation.css">
+  <link rel="stylesheet" href="/context-stats.css">
+  <link rel="stylesheet" href="/assets/xterm/xterm.css">
+  <link rel="stylesheet" href="/assets/katex/katex.min.css">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/questions.css">
+  <link rel="stylesheet" href="/git-performance.css">
+  <script type="module" src="/theme.js" blocking="render"></script>
+  <script type="module" src="/main.js"></script>
+</head>
+<body>
+  <div id="root"><div id="app-frame" class="frame-frame">
+  <div id="sidebar-mask" class="frame-drawerMask" data-sidebar-mask aria-hidden="true" hidden></div>
+  <div id="history-column" class="frame-sidebarCol"><aside id="history" class="sidebar-root sidebar-quietBars" aria-label="聊天历史">
+    <div class="sidebar-logoRow"><button id="collapse-history" class="sidebar-iconButton sidebar-toggle" aria-label="收起聊天历史"></button></div>
+    <div class="sidebar-newSessionRow"><button id="new-chat" class="sidebar-newSession"><span class="sidebar-newSessionLabelMask"><span class="sidebar-newSessionContent"><span class="sidebar-newSessionLabel sidebar-wide">新对话</span></span></span></button></div>
+    <div class="sidebar-scrollRegion"><div class="sidebar-scrollArea"><div class="sidebar-regionArea">
+      <div id="workspace-browser" class="browser-root">
+        <div id="workspace-header" class="browser-sectionHeader browser-searchSpacingMotion" data-sidebar-workspace-header>
+          <span id="workspace-heading" class="browser-sectionLabel browser-wide">工作区</span>
+          <div id="session-search-slot" class="browser-searchSlot"><div id="session-search-box" class="browser-search">
+            <button id="session-search-toggle" class="browser-searchButton" aria-label="搜索对话"></button>
+            <input id="session-search" class="browser-searchInput" aria-label="搜索对话" placeholder="搜索会话名称" maxlength="500" tabindex="-1">
+            <button id="session-search-clear" class="browser-clearButton" aria-label="关闭搜索" hidden></button>
+          </div></div>
+          <div id="workspace-actions" class="browser-headerActions">
+            <button id="session-view-options" class="browser-iconButton browser-wide" aria-label="视图选项"></button>
+            <button id="add-workspace" class="browser-iconButton" aria-label="添加工作区"></button>
+          </div>
+          <span class="workspace-picker-seat"></span>
+        </div>
+        <div class="browser-listArea"><nav id="sessions" class="browser-treeBody browser-list" role="tree" aria-label="聊天历史"></nav></div>
+      </div>
+    </div></div><span class="sidebar-scrollFade" aria-hidden="true"></span></div>
+    <div class="sidebar-footArea"><div class="sidebar-settingsArea"><div class="preferences-triggerRow">
+      <button id="settings" class="preferences-trigger" aria-label="设置" aria-haspopup="dialog"><span class="preferences-triggerLabel">设置</span></button>
+      <div id="connection-status" hidden><button type="button" class="howhow-connection-indicator"></button><span role="status" class="howhow-connection-indicator"></span></div>
+    </div></div></div>
+  </aside></div>
+  <div id="center-column" class="frame-centerCol"><div class="frame-mainPanel">
+  <main id="conversation" class="conversation-root" data-phase="hero">
+    <header class="conversation-header conversation-headerBlank">
+      <div class="conversation-headerLeading"></div>
+      <div class="conversation-titleRow">
+        <div id="header-cluster" class="conversation-titleCluster" hidden>
+          <nav class="conversation-crumbs" aria-label="对话"><span class="conversation-crumbSeg"><span id="title" class="conversation-crumb conversation-crumbCurrent"></span></span></nav>
+          <div class="conversation-headerActions"><button id="project" class="conversation-crumb">选择项目</button></div>
+        </div>
+        <div class="conversation-headerUtilities"></div><div class="conversation-headerCorner"><button id="rightbar-open" class="button-button button-ghost button-sm right-expand-button" aria-label="展开右侧栏" disabled></button></div>
+      </div>
+    </header>
+    <div id="body" class="conversation-body">
+      <div id="scroller" class="conversation-scrollBody" data-conversation-scroll>
+        <div id="view-area" class="conversation-viewArea">
+          <div class="chat-frame"><div id="chat-root" class="chat-root" data-chat-following-tail>
+            <div class="chat-scroll"><div id="timeline" class="chat-column" role="log" aria-label="对话内容"></div></div>
+          </div><div id="to-bottom-slot" class="chat-toBottomSlot"><button id="to-bottom" class="chat-toBottom" aria-label="回到底部" hidden></button></div></div>
+        </div>
+        <div id="composer-seat" class="conversation-composerSeat">
+          <div id="composer-stack" class="conversation-composerStack conversation-composerHero">
+          <div id="hero-workspace" class="conversation-heroWorkspaceRow"><button id="hero-project" class="hero-workspace"><span id="hero-project-label" class="hero-workspaceLabel">选择项目</span></button></div>
+          <div id="composer" class="input-root input-hero">
+            <div id="startup-error" class="input-notice notice-row" hidden>
+              <span class="notice-text" role="alert"></span>
+              <button class="quiet" type="button">刷新页面</button>
+            </div>
+            <div id="notice" class="input-notice" role="status" hidden></div>
+            <div class="input-card" data-composer-card tabindex="-1">
+              <div class="input-scroll"><div class="input-grow">
+                <div id="draft" class="input-input" role="textbox" aria-label="消息" aria-multiline="true" contenteditable="false" spellcheck="false"></div>
+                <div id="placeholder" class="input-placeholder">发送消息，开始编码</div>
+              </div></div>
+              <div class="input-row">
+                <div class="input-tools"></div>
+                <div class="input-trailing">
+                  <div class="input-standardControls"><div class="model-root"><button id="connection" class="model-trigger"><span id="connection-label" class="model-triggerLabel">连接本地模型</span></button></div></div>
+                  <button id="send" class="input-primary" aria-label="发送" disabled></button>
+                </div>
+              </div>
+            </div>
+            <div id="budget" class="input-dock"><div id="performance-dock"></div><span id="context-dock"></span></div>
+          </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+  </div></div>
+  <div id="right-column" class="frame-rightbarCol" data-rightbar-col>
+    <div id="rightbar" class="right-panel" aria-label="右侧栏" aria-hidden="true" inert>
+      <div class="right-panelBody"><div class="dock-surface"><div class="dock-tabLayout" style="grid-template-columns:minmax(0,1fr)">
+        <div class="dock-tabCell" data-dock-host="dock" data-dock-column="0" style="grid-column:1;grid-row:1;order:0">
+          <section class="dock-tabHost dock-pane" data-dock-pane="main" data-dock-pane-active data-dock-column="0" tabindex="-1">
+            <div class="dock-tabHostHeader"><div class="dock-tabStrip" role="tablist" data-dock-strip="main">
+              <div id="rightbar-tabs" class="dock-stripTabs" role="presentation" data-dock-strip-tabs="main"></div>
+              <div class="dock-stripFill" data-dock-strip-fill></div>
+              <div class="dock-stripChrome" data-dock-strip-chrome>
+                <button id="rightbar-mode" class="right-iconButton" aria-label="全屏显示" data-sidebar-right-mode="fullscreen"></button>
+                <button id="rightbar-collapse" class="right-iconButton" aria-label="收起右侧栏" data-sidebar-right-toggle></button>
+              </div>
+            </div></div>
+            <div id="rightbar-body" class="dock-tabHostBody dock-paneBody" data-dock-pane-body></div>
+          </section>
+        </div>
+      </div></div></div>
+    </div>
+  </div>
+  <div id="leading-seat" class="frame-leadingSeat" hidden><div class="header-controls">
+    <button id="toggle-history" class="header-iconButton" aria-label="展开聊天历史" data-sidebar-opener></button>
+    <button id="header-new-chat" class="header-iconButton" aria-label="新对话"></button>
+  </div></div>
+  <div id="sidebar-resize" class="frame-handle" data-side="sidebar" hidden></div>
+  <div id="rightbar-resize" class="frame-handle" data-side="rightbar" hidden></div>
+  </div></div>
+  <div id="changes-panel" hidden>
+    <div class="changes-toolbar"><select id="changes-run" aria-label="选择运行"></select><button id="refresh-changes" class="button-button button-outline button-sm">刷新</button><button id="undo-run" class="button-button button-primary button-sm" disabled>Undo 本轮</button></div>
+    <p id="changes-notice"></p><div id="changes-status" role="status"></div><div id="changes-body"></div>
+  </div>
+  <dialog id="project-dialog"><form id="project-form">
+    <h2>打开项目</h2><label>项目目录<input name="project" required placeholder="选择目录，或输入项目的绝对路径" autocomplete="off"></label>
+    <div class="dialog-error" role="alert"></div>
+    <div class="dialog-actions"><button type="button" data-close class="quiet">取消</button><button type="submit" class="action">打开</button></div>
+  </form></dialog>
+  <dialog id="connection-dialog"><form id="connection-form">
+    <h2>连接本地模型</h2>
+    <label>Chat Completions 地址<input name="base_url" required value="http://127.0.0.1:5001/v1" autocomplete="url" aria-describedby="model-address-help"></label>
+    <p id="model-address-help" class="font-desc">仅支持 localhost 或局域网私有 IP。云端模型请填写本机或局域网代理地址。</p>
+    <div class="model-field"><label>默认模型<select name="model" required></select></label><button id="load-models" type="button" class="quiet">读取模型</button><button id="detect-models" type="button" class="quiet">自动检测</button></div>
+    <div data-model-capacity></div>
+    <div class="dialog-error" role="alert"></div>
+    <div class="dialog-actions"><button type="button" data-close class="quiet">取消</button><button type="submit" class="action">连接</button></div>
+  </form></dialog>
+</body>
+</html>

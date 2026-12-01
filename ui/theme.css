@@ -1,0 +1,343 @@
+/* HowHow theme. The palette is shared by the conversation, panels and controls. */
+:root {
+  --howhow-font-family-text-default: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --howhow-font-family-code-default: 'SF Mono', 'JetBrains Mono', 'Fira Code', Consolas,
+    'Liberation Mono', Menlo, Courier, 'PingFang SC', 'Microsoft YaHei';
+  --howhow-font-family: var(--howhow-font-family-text-default);
+  --howhow-font-family-code: var(--howhow-font-family-code-default);
+  --howhow-ease-in-out: cubic-bezier(.4, 0, .2, 1);
+  --howhow-transition-duration: 200ms;
+  --howhow-transition-duration-slow: 300ms;
+  --howhow-radius-xs: 4px;
+  --howhow-radius-sm: 8px;
+  --howhow-radius-md: 12px;
+  --howhow-radius-lg: 16px;
+  --howhow-radius-xl: 20px;
+  --howhow-radius-panel: 28px;
+  --howhow-focus-ring-width: 2px;
+
+  /* Shiki reads these keys from the highlighted source. */
+  --shiki-foreground: var(--howhow-label-primary);
+  --shiki-background: var(--howhow-markdown-code-block);
+  --shiki-token-constant: #1c7ed6;
+  --shiki-token-string: #2f9e44;
+  --shiki-token-comment: #868e96;
+  --shiki-token-keyword: #d6336c;
+  --shiki-token-parameter: #e8590c;
+  --shiki-token-function: #6741d9;
+  --shiki-token-string-expression: #2b8a3e;
+  --shiki-token-punctuation: #495057;
+  --shiki-token-link: #1971c2;
+}
+
+body {
+  --howhow-font-family: var(--howhow-font-family-text, var(--howhow-font-family-text-default)), var(--howhow-font-family-text-default);
+  --howhow-settings-card-fill: var(--howhow-bg-layer-2);
+  --howhow-settings-card-stroke: var(--howhow-border-l4);
+  --howhow-mask-blur: none;
+  --howhow-menu-backdrop-filter: blur(40px) saturate(150%);
+  --howhow-elevation-stroke-color: var(--howhow-border-l4);
+  --howhow-shadow-lv2: 0 4px 12px rgb(0 0 0 / 2%), 0 2px 8px rgb(0 0 0 / 4%);
+  --howhow-shadow-lv3: 0 0 1px rgb(0 0 0 / 20%), 0 0 4px rgb(0 0 0 / 2%), 0 12px 32px rgb(0 0 0 / 8%);
+  --howhow-scrollbar-thumb: var(--howhow-scrollbar-bg-l1);
+  --howhow-scrollbar-thumb-hover: var(--howhow-scrollbar-hover-l1);
+  --howhow-scrollbar-width: 5px;
+  --howhow-scrollbar-thumb-border: 0px;
+  --howhow-scrollbar-track-margin: 0px;
+  background-color: var(--howhow-bg-base);
+}
+
+/* Resolve shadows on the element so floating surfaces can set their own border colour. */
+:is(body, body *) {
+  --howhow-elevation-stroke: 0 0 0 .5px var(--howhow-elevation-stroke-color);
+  --howhow-elevation-panel: var(--howhow-elevation-stroke), 0 3px 8px rgb(0 0 0 / 3%), 0 0 16px rgb(0 0 0 / 2%);
+  --howhow-elevation-prominent: var(--howhow-elevation-stroke), 0 3px 8px rgb(0 0 0 / 4%), 0 0 20px rgb(0 0 0 / 5%);
+  --howhow-elevation-soft: var(--howhow-elevation-stroke), 0 4px 16px rgb(0 0 0 / 3%), 0 0 24px rgb(0 0 0 / 3%);
+}
+
+body[data-howhow-dark-theme] [data-menu-material] {
+  --howhow-elevation-stroke-color: var(--howhow-border-l3);
+}
+
+@supports (corner-shape: superellipse(1.5)) {
+  :where(*), :where(*)::before, :where(*)::after {
+    corner-shape: superellipse(1.5);
+  }
+}
+
+:focus-visible {
+  outline-width: var(--howhow-focus-ring-width);
+  outline-color: var(--howhow-focus-ring-color, var(--howhow-state-business-primary));
+}
+
+html[data-input-modality='pointer'] :focus-visible:where(body *):not(:read-write) {
+  --howhow-focus-ring-color: transparent;
+  outline-color: transparent;
+}
+
+:is(:focus, :focus:focus-visible)[data-howhow-automatic-focus] {
+  outline: none;
+}
+
+@property --howhow-scrollbar-thumb {
+  syntax: '<color>';
+  initial-value: transparent;
+  inherits: true;
+}
+
+@property --howhow-scrollbar-thumb-hover {
+  syntax: '<color>';
+  initial-value: transparent;
+  inherits: true;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  ::-webkit-scrollbar {
+    width: var(--howhow-scrollbar-width);
+    height: var(--howhow-scrollbar-width);
+  }
+
+  ::-webkit-scrollbar-track {
+    margin-block: var(--howhow-scrollbar-track-margin);
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background-color: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border: var(--howhow-scrollbar-thumb-border) solid transparent;
+    border-radius: 999px;
+    background: var(--howhow-scrollbar-thumb) content-box;
+    corner-shape: round;
+  }
+
+  @media (hover: hover) {
+    ::-webkit-scrollbar-thumb:hover {
+      background-color: var(--howhow-scrollbar-thumb-hover);
+    }
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :where(body, body *) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--howhow-scrollbar-thumb) transparent;
+  }
+}
+
+body {
+  --howhow-content-font-delta: calc(var(--howhow-content-font-size, 14px) - 14px);
+  --howhow-content-font-size-secondary: calc(var(--howhow-content-font-size, 14px) - clamp(1px, var(--howhow-content-font-size, 14px) - 13px, 2px));
+  --howhow-content-font-delta-secondary: calc(var(--howhow-content-font-size-secondary) - 13px);
+  --howhow-code-font-delta: calc(var(--howhow-code-font-size, 11px) - 11px);
+
+  --howhow-font-markdown-h1: 700 calc(21px + var(--howhow-content-font-delta))/calc(30px + var(--howhow-content-font-delta)) var(--howhow-font-family);
+  --howhow-font-markdown-h2: 700 calc(19px + var(--howhow-content-font-delta))/calc(28px + var(--howhow-content-font-delta)) var(--howhow-font-family);
+  --howhow-font-markdown-h3: 700 calc(18px + var(--howhow-content-font-delta))/calc(26px + var(--howhow-content-font-delta)) var(--howhow-font-family);
+  --howhow-font-markdown-h4: 600 var(--howhow-content-font-size, 14px)/calc(24px + var(--howhow-content-font-delta)) var(--howhow-font-family);
+  --howhow-font-markdown-base: var(--howhow-content-font-size, 14px)/calc(24px + var(--howhow-content-font-delta)) var(--howhow-font-family);
+  --howhow-font-markdown-base-strong: 600 var(--howhow-content-font-size, 14px)/calc(24px + var(--howhow-content-font-delta)) var(--howhow-font-family);
+  --howhow-font-markdown-table: var(--howhow-content-font-size-secondary, 13px)/calc(22px + var(--howhow-content-font-delta-secondary, 0px)) var(--howhow-font-family);
+  --howhow-font-markdown-table-head: 500 var(--howhow-font-markdown-table);
+  --howhow-font-markdown-code: calc(12px + var(--howhow-code-font-delta))/calc(19px + var(--howhow-code-font-delta)) var(--howhow-font-family-code);
+  --howhow-font-markdown-code-block: var(--howhow-code-font-size, 11px)/calc(19px + var(--howhow-code-font-delta)) var(--howhow-font-family-code);
+  --howhow-font-markdown-code-block-small: var(--howhow-code-font-size, 11px)/calc(16px + var(--howhow-code-font-delta)) var(--howhow-font-family-code);
+  --howhow-font-xs-13: 13px/20px var(--howhow-font-family);
+  --howhow-font-xs-strong-13: 500 var(--howhow-font-xs-13);
+  --howhow-font-xxs-12: 12px/18px var(--howhow-font-family);
+}
+
+body {
+  --howhow-static-blue-400: #60a5fa;
+  --howhow-static-blue-500: #3b82f6;
+  --howhow-static-blue-600: #2563eb;
+  --howhow-static-neutral-bluish-60: #f5f6f7;
+  --howhow-bg-base: #ffffff;
+  --howhow-bg-layer-1: #ffffff;
+  --howhow-bg-layer-2: #ffffff;
+  --howhow-bg-mask-1: rgba(0, 0, 0, 0.24);
+  --howhow-bg-module-platform: var(--howhow-static-neutral-bluish-60);
+  --howhow-interactive-bg-active: rgba(38, 49, 72, 0.1);
+  --howhow-interactive-bg-hover: rgba(38, 49, 72, 0.06);
+  --howhow-interactive-bg-hover-danger: rgba(236, 19, 19, 0.05);
+  --howhow-interactive-bg-hover-solid: #f1f3f5;
+  --howhow-scrollbar-bg-l1: #e5e5e5;
+  --howhow-scrollbar-bg-l2: #e5e5e5;
+  --howhow-sidebar-fill: #f9fafb;
+  --howhow-sidebar-nav-item-active: #ebeef2;
+  --howhow-sidebar-nav-item-active-accent: #e4edfd;
+  --howhow-border-l1: rgba(0, 0, 0, 0.04);
+  --howhow-border-l2: rgba(0, 0, 0, 0.1);
+  --howhow-border-l2-darkmode-thin: rgba(0, 0, 0, 0.1);
+  --howhow-border-l3: rgba(0, 0, 0, 0.12);
+  --howhow-border-l4: rgba(0, 0, 0, 0.16);
+  --howhow-border-selected: #adb2b8;
+  --howhow-hovercard-label-primary: #ffffff;
+  --howhow-hovercard-label-secondary: #cfd3d6;
+  --howhow-hovercard-label-tertiary: #adb2b8;
+  --howhow-label-caption: #adb2b8;
+  --howhow-label-deep-diving: color-mix(in srgb, rgb(65, 118, 230) 70%, rgb(23, 37, 84));
+  --howhow-label-deep-diving-shimmer: color-mix(in srgb, rgb(65, 118, 230) 30%, rgb(23, 37, 84));
+  --howhow-label-dimmed: #e1e5ee;
+  --howhow-label-on-color: #ffffff;
+  --howhow-label-primary: #0f1115;
+  --howhow-label-primary-dimmed: #151517;
+  --howhow-label-primary-foreground: #ffffff;
+  --howhow-label-secondary: #61666b;
+  --howhow-label-shimmer: color-mix(in srgb, rgb(0, 0, 0) 30%, transparent);
+  --howhow-label-tertiary: #81858c;
+  --howhow-brand-primary: #0f1115;
+  --howhow-focus-accent: #4176e6;
+  --howhow-button-elevated-fill: #ffffff;
+  --howhow-button-floating-fill: #ffffff;
+  --howhow-button-floating-hover: #f1f3f5;
+  --howhow-button-info-fill: #4176e6;
+  --howhow-button-info-hover: #7aaaff;
+  --howhow-button-primary-fill: var(--howhow-brand-primary);
+  --howhow-button-primary-hover: #43454a;
+  --howhow-menu-icon: #353638;
+  --howhow-menu-surface-fill: rgba(252, 253, 254, 0.7);
+  --howhow-menu: var(--howhow-menu-surface-fill);
+  --howhow-hovercard-bg: #2c2c2e;
+  --howhow-tooltip-bg: #2c2c2e;
+  --howhow-tooltip-key-bg: color-mix(in srgb, var(--howhow-tooltip-bg), white 18%);
+  --howhow-tooltip-label: #ffffff;
+  --howhow-markdown-code-block: #f9fafb;
+  --howhow-markdown-code-block-banner: #f9fafb;
+  --howhow-markdown-inline-code: #fafafa;
+  --howhow-markdown-tag: #f1f3f5;
+  --howhow-file-diff-added-bg: #e6f4e7;
+  --howhow-file-diff-added-gutter: #edf7ed;
+  --howhow-file-diff-added-marker: #01a241;
+  --howhow-file-diff-deleted-bg: #fce6e2;
+  --howhow-file-diff-deleted-gutter: #fdece9;
+  --howhow-file-diff-deleted-marker: #ba2723;
+  --howhow-code-diff-added: rgb(34 197 94 / 8%);
+  --howhow-code-diff-deleted: rgb(236 19 19 / 8%);
+  --howhow-state-business-primary: #4176e6;
+  --howhow-state-error-primary: #ec1313;
+  --howhow-state-idle-primary: #d4d4d4;
+  --howhow-state-success-primary: #22c55e;
+  --howhow-state-success-tertiary: #e6faed;
+  --howhow-state-warn-label: #dd8629;
+  --howhow-state-warn-primary: #f59e0b;
+  --howhow-state-warn-secondary: #f7ad31;
+  --howhow-state-warn-tertiary: #fef5e7;
+  --howhow-chart-messages: #4d93f8;
+  --howhow-chart-system: #adb2b8;
+  --howhow-chart-tools: #a78bfa;
+  --howhow-toast-action: #7aaaff;
+  --howhow-toast-bg: #353638;
+  --howhow-toast-label: #ffffff;
+  --howhow-scrollbar-hover-l1: #d4d4d4;
+  --howhow-scrollbar-hover-l2: #d4d4d4;
+  --howhow-card-fill: #fafafa;
+  --howhow-card-fill-hover: #f5f5f5;
+  --howhow-link: #4176e6;
+  --howhow-bubble: #edf3fe;
+  --howhow-guide-hero: #e5e5e5;
+  --howhow-input-major: #ffffff;
+  --howhow-selector: var(--howhow-static-neutral-bluish-60);
+}
+
+body[data-howhow-dark-theme] {
+  --howhow-static-neutral-bluish-60: #f9fafb;
+  --howhow-bg-base: #151517;
+  --howhow-bg-layer-1: #232324;
+  --howhow-bg-layer-2: #2c2c2e;
+  --howhow-bg-mask-1: rgba(0, 0, 0, 0.5);
+  --howhow-bg-module-platform: #353638;
+  --howhow-interactive-bg-active: rgba(255, 255, 255, 0.14);
+  --howhow-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+  --howhow-interactive-bg-hover-danger: rgba(242, 90, 90, 0.15);
+  --howhow-interactive-bg-hover-solid: #353638;
+  --howhow-scrollbar-bg-l1: #3c3c3d;
+  --howhow-scrollbar-bg-l2: #545557;
+  --howhow-sidebar-fill: #1b1b1c;
+  --howhow-sidebar-nav-item-active: #43454a;
+  --howhow-sidebar-nav-item-active-accent: #353638;
+  --howhow-border-l1: rgba(255, 255, 255, 0.06);
+  --howhow-border-l2: rgba(255, 255, 255, 0.12);
+  --howhow-border-l2-darkmode-thin: rgba(255, 255, 255, 0.06);
+  --howhow-border-l3: rgba(255, 255, 255, 0.16);
+  --howhow-border-l4: rgba(255, 255, 255, 0.2);
+  --howhow-label-caption: #81858c;
+  --howhow-label-deep-diving: color-mix(in srgb, rgb(86, 134, 254) 55%, rgb(173, 178, 184));
+  --howhow-label-deep-diving-shimmer: color-mix(in srgb, rgb(147, 197, 253) 65%, rgb(122, 170, 255));
+  --howhow-label-dimmed: #43454a;
+  --howhow-label-primary: #f9fafb;
+  --howhow-label-primary-dimmed: #ebeef2;
+  --howhow-label-primary-foreground: #0f1115;
+  --howhow-label-secondary: #cfd3d6;
+  --howhow-label-shimmer: color-mix(in srgb, rgb(255, 255, 255) 45%, transparent);
+  --howhow-label-tertiary: #adb2b8;
+  --howhow-brand-primary: #f9fafb;
+  --howhow-focus-accent: #5686fe;
+  --howhow-button-elevated-fill: #43454a;
+  --howhow-button-floating-fill: #2c2c2e;
+  --howhow-button-floating-hover: #353638;
+  --howhow-button-info-fill: #7aaaff;
+  --howhow-button-info-hover: #4176e6;
+  --howhow-button-primary-hover: #ebeef2;
+  --howhow-menu-icon: var(--howhow-label-primary-dimmed);
+  --howhow-menu-surface-fill: rgba(48, 49, 54, 0.64);
+  --howhow-tooltip-bg: #43454a;
+  --howhow-markdown-code-block: #1b1b1c;
+  --howhow-markdown-code-block-banner: #2c2c2e;
+  --howhow-markdown-inline-code: #292929;
+  --howhow-markdown-tag: #2c2c2e;
+  --howhow-file-diff-added-bg: #1f3124;
+  --howhow-file-diff-added-gutter: #132016;
+  --howhow-file-diff-added-marker: #41c977;
+  --howhow-file-diff-deleted-bg: #3c1f1b;
+  --howhow-file-diff-deleted-gutter: #28130e;
+  --howhow-file-diff-deleted-marker: #fa423e;
+  --howhow-code-diff-added: rgb(34 197 94 / 12%);
+  --howhow-code-diff-deleted: rgb(242 90 90 / 12%);
+  --howhow-state-business-primary: #7aaaff;
+  --howhow-state-error-primary: #f25a5a;
+  --howhow-state-idle-primary: #545557;
+  --howhow-state-success-tertiary: #233c2c;
+  --howhow-state-warn-tertiary: #27241f;
+  --howhow-toast-bg: #43454a;
+  --howhow-scrollbar-hover-l1: #545557;
+  --howhow-scrollbar-hover-l2: #65676b;
+  --howhow-card-fill: #212123;
+  --howhow-card-fill-hover: #292929;
+  --howhow-link: #7aaaff;
+  --howhow-bubble: #2c2c2e;
+  --howhow-guide-hero: #3c3c3d;
+  --howhow-input-major: #2c2c2e;
+  --howhow-selector: #353638;
+  --shiki-token-comment: #adb5bd;
+  --shiki-token-constant: #4dabf7;
+  --shiki-token-function: #b197fc;
+  --shiki-token-keyword: #faa2c1;
+  --shiki-token-link: #74c0fc;
+  --shiki-token-parameter: #ffa94d;
+  --shiki-token-punctuation: #ced4da;
+  --shiki-token-string: #69db7c;
+  --shiki-token-string-expression: #8ce99a;
+}
+
+/* Translucent sidebars need an opaque menu surface on macOS. */
+html[data-platform='darwin'] {
+  body {
+    --howhow-menu: rgba(248, 249, 250, .94);
+    --howhow-sidebar-glass-collapsed-fill: transparent;
+    --howhow-sidebar-glass-collapsed-hover: var(--howhow-interactive-bg-hover);
+    --howhow-sidebar-glass-fill: rgb(255 255 255 / 55%);
+    --howhow-sidebar-glass-hover: rgb(255 255 255 / 30%);
+  }
+
+  body[data-howhow-dark-theme] {
+    --howhow-menu: rgba(48, 49, 54, .94);
+    --howhow-sidebar-glass-collapsed-fill: var(--howhow-sidebar-glass-fill);
+    --howhow-sidebar-glass-collapsed-hover: var(--howhow-sidebar-glass-hover);
+    --howhow-sidebar-glass-fill: rgb(255 255 255 / 15%);
+    --howhow-sidebar-glass-hover: rgb(255 255 255 / 20%);
+  }
+}

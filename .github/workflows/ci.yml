@@ -1,0 +1,37 @@
+name: HowHow CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: rustup default stable-x86_64-pc-windows-msvc
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install playwright==1.58.0
+      - run: python -m playwright install msedge
+      - run: python -X utf8 tests/acceptance.py
+      - run: python -X utf8 tests/browser_acceptance.py
+      - run: python -X utf8 tests/dock_browser.py
+      - run: >-
+          python -X utf8 tests/full_experience_acceptance.py
+          GitReview.test_git_diff_groups_file_type_changes_and_keeps_header_only_patches
+          Sessions.test_reconnect_notice_waits_for_snapshot_and_keeps_draft
+          Sessions.test_session_panel_fork_file_filters_and_interactive_html
+          Sessions.test_rightbar_file_navigation_highlight_and_horizontal_split
+          ModelsAndTrajectory.test_trajectory_earlier_history_preserves_records_when_requests_arrive

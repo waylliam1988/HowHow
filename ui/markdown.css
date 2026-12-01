@@ -1,0 +1,218 @@
+.markdown-markdown {
+  --prose-space: 16px;
+  --prose-list-gap: 6px;
+  --prose-link: var(--howhow-link);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  color: var(--howhow-label-primary);
+  font: var(--howhow-font-markdown-base);
+}
+
+.markdown-markdown strong { font-weight: 600; }
+
+.markdown-markdown :is(h1, h2, h3, h4, h5, h6, p, ul, ol, pre) {
+  margin-block: var(--prose-space);
+}
+
+.markdown-markdown :is(h1, h2, h3) { margin-block-start: 32px; }
+.markdown-markdown h1 { font: var(--howhow-font-markdown-h1); }
+.markdown-markdown h2 { font: var(--howhow-font-markdown-h2); }
+.markdown-markdown h3 { font: var(--howhow-font-markdown-h3); }
+.markdown-markdown h4 { font: var(--howhow-font-markdown-h4); }
+.markdown-markdown :is(h5, h6) { font: var(--howhow-font-markdown-base-strong); }
+.markdown-markdown :is(h1, h2, h3, h4, h5, h6) strong { font-weight: inherit; }
+
+.markdown-markdown :where(h4, h5, h6):has(+ :is(ul, ol)) { margin-block-end: 8px; }
+.markdown-markdown :where(h4, h5, h6) + :where(ul, ol) { margin-block-start: 8px; }
+
+.markdown-markdown a,
+.markdown-markdown .markdown-fileLink {
+  position: relative;
+  border: solid transparent;
+  border-width: 2px 3px;
+  margin-inline: -3px;
+  color: var(--howhow-link);
+  font-weight: 500;
+  text-decoration: none;
+  transition: box-shadow var(--howhow-transition-duration) var(--howhow-ease-in-out);
+}
+
+.markdown-fileLink { max-inline-size: 100%; text-align: inherit; }
+
+.markdown-markdown a:focus {
+  outline: 0;
+  text-decoration: underline dotted var(--prose-link);
+  text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .markdown-markdown a:hover {
+    outline: 0;
+    text-decoration: underline dotted var(--prose-link);
+    text-underline-offset: 3px;
+  }
+}
+
+.markdown-markdown a:focus-visible,
+.markdown-tableScroll:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 2px var(--howhow-focus-ring-color, var(--howhow-state-business-primary));
+}
+
+.markdown-markdown :where(ul, ol) { padding-inline-start: 18px; }
+.markdown-markdown li + li { margin-block-start: var(--prose-list-gap); }
+.markdown-markdown li > :where(ul, ol) { margin-block-start: 4px; }
+.markdown-markdown li::marker { line-height: 24px; color: var(--howhow-label-secondary); }
+.markdown-markdown :where(ul, ol) ol { list-style-position: inside; padding-inline-start: 0; }
+.markdown-markdown :where(ul, ol) ol li p { display: inline; }
+.markdown-markdown li > p { margin-block: 8px; }
+.markdown-markdown li > :first-child { margin-block-start: 0; }
+.markdown-markdown li > :last-child:not(.md-code-block, .markdown-fenceSeat) { margin-block-end: 0; }
+
+.markdown-markdown hr {
+  display: block;
+  block-size: .5px;
+  margin-block: 32px;
+  border: 0;
+  background-color: var(--howhow-border-l2);
+}
+
+.markdown-markdown blockquote {
+  margin: 16px 0 0;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--howhow-label-caption);
+}
+
+.markdown-markdown pre { font-family: var(--howhow-font-family-code); overflow: auto; }
+
+.markdown-markdown :not(pre) > code {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  padding-inline: 5px;
+  border: .5px solid var(--howhow-border-l1);
+  border-radius: var(--howhow-radius-sm);
+  background-color: var(--howhow-markdown-inline-code);
+  font: var(--howhow-font-markdown-code);
+  font-family: var(--howhow-font-family-code);
+  font-size: .875em !important;
+}
+
+.markdown-markdown :where(h1, h2, h3, h4, h5, h6) code {
+  font: inherit;
+  font-family: var(--howhow-font-family-code);
+}
+
+.markdown-markdown .katex-display { max-inline-size: 100%; overflow: auto hidden; }
+.markdown-markdown input[type='checkbox'] {
+  margin: 0 8px 0 0;
+  accent-color: var(--howhow-label-secondary);
+}
+
+.markdown-tableScroll {
+  --table-cell-pad: 10px 16px;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.markdown-tableScroll.md-table-wide:focus-visible { overflow-x: scroll; padding-block-end: 0; }
+
+@media (hover: hover) {
+  .markdown-tableScroll.md-table-wide:not(:hover, :focus-visible) {
+    overflow-x: hidden;
+    padding-block-end: var(--howhow-scrollbar-width, 5px);
+  }
+  .markdown-tableScroll.md-table-wide:hover { overflow-x: scroll; padding-block-end: 0; }
+}
+
+.markdown-tableScroll table {
+  border-collapse: collapse;
+  inline-size: max-content;
+  max-inline-size: max-content;
+}
+
+.markdown-tableFill table { inline-size: 100%; max-inline-size: none; }
+
+.markdown-tableScroll :is(th, td) {
+  min-inline-size: 100px;
+  max-inline-size: min(30vw, 320px);
+  padding: var(--table-cell-pad);
+  border-block-end: .5px solid var(--howhow-border-l2);
+  font: var(--howhow-font-markdown-table);
+}
+
+.markdown-tableScroll th {
+  border-block-start: 0;
+  border-block-end-color: var(--howhow-border-l3);
+  font: var(--howhow-font-markdown-table-head);
+  text-align: start;
+}
+
+.markdown-tableScroll :is(th, td):first-child { padding-inline-start: 0; }
+.markdown-tableScroll td:last-child { padding-inline-end: 0; }
+.markdown-tableScroll table code { font-size: 11px; }
+
+.markdown-markdown > :first-child,
+.markdown-markdown p:first-child { margin-block-start: 0 !important; }
+.markdown-markdown > :last-child,
+.markdown-markdown p:last-child { margin-block-end: 0 !important; }
+
+.markdown-imageAlt { color: var(--howhow-label-tertiary); font-style: italic; }
+
+.markdown-compact {
+  --prose-space: 4px;
+  --prose-list-gap: 2px;
+  --prose-link: currentColor;
+  max-inline-size: 100%;
+  color: var(--howhow-label-tertiary);
+  font-size: var(--howhow-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--howhow-content-font-delta-secondary, 0px));
+}
+
+.markdown-compact :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 8px 4px;
+  font: inherit;
+  font-weight: 600;
+}
+
+.markdown-compact li > p,
+.markdown-compact blockquote { margin-block: var(--prose-space); }
+.markdown-compact li::marker { line-height: inherit; color: inherit; }
+.markdown-compact blockquote { padding-inline-start: 8px; }
+.markdown-compact hr { margin-block: 8px; }
+.markdown-compact a { color: inherit; font-weight: inherit; text-decoration: underline dotted; }
+
+.markdown-compact :not(pre) > code {
+  display: inline;
+  padding-inline: 3px;
+  border-radius: var(--howhow-radius-xs);
+  box-decoration-break: clone;
+  font: inherit;
+  font-family: var(--howhow-font-family-code);
+  font-size: 1em !important;
+}
+
+.markdown-markdown.markdown-compact .md-code-block { margin-block: 4px; color: inherit; }
+.markdown-compact .code-bannerWrap { position: static; z-index: auto; }
+.markdown-compact pre,
+.markdown-compact pre :is(code, span) { color: inherit !important; }
+
+.markdown-markdown.markdown-compact .markdown-tableScroll {
+  inline-size: 100%;
+  max-inline-size: 100%;
+  margin-block: 4px;
+  padding-inline-start: 0;
+}
+
+.markdown-markdown.markdown-compact .markdown-tableScroll > table { z-index: auto; }
+.markdown-compact :is(th, td) { padding: 4px 8px; font: inherit; }
+.markdown-compact th { font-weight: 600; }
+.markdown-compact .katex { font-size: 1em; }
+
+.markdown-compact :is(p, h1, h2, h3, h4, h5, h6, ul, ol):has(.katex) {
+  overflow: auto hidden;
+  padding-block-end: 1px;
+}
+
+.markdown-compact .katex-display { margin-block: 4px; }

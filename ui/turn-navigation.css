@@ -1,0 +1,144 @@
+.rail-slot {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 7;
+  block-size: 0;
+  padding-inline: calc(var(--howhow-composer-side-clearance, 8px) + 16px);
+  container-type: inline-size;
+  pointer-events: none;
+}
+
+[data-conversation-scroll] .rail-slot { position: sticky; }
+
+.rail-frame {
+  --rail-room: calc(var(--howhow-conversation-viewport-height, 100dvh) - var(--howhow-composer-height, 152px));
+  position: absolute;
+  inset: calc(var(--rail-room) * .5) auto auto 12px;
+  inline-size: 28px;
+  max-block-size: clamp(0px, var(--rail-room) - 64px, 420px);
+  contain: layout;
+  translate: 0 -50%;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.rail-scroller {
+  position: relative;
+  max-block-size: inherit;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.rail-scroller:is(.rail-fadeTop, .rail-fadeBottom) {
+  --rail-start: #000 0;
+  --rail-end: #000 100%;
+  mask-image: linear-gradient(var(--rail-start), var(--rail-end));
+}
+
+.rail-scroller.rail-fadeTop { --rail-start: transparent 0, #000 24px; }
+.rail-scroller.rail-fadeBottom { --rail-end: #000 calc(100% - 24px), transparent; }
+.rail-marks { position: relative; }
+
+.rail-mark {
+  --mark-length: .6;
+  --mark-ink: var(--howhow-border-l4);
+  position: absolute;
+  inset: 0 0 auto;
+  block-size: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+
+.rail-mark::before {
+  content: '';
+  position: absolute;
+  inset: 4px auto auto 0;
+  inline-size: 20px;
+  block-size: 2px;
+  border-radius: 2px;
+  background-color: var(--mark-ink);
+  scale: var(--mark-length) 1;
+  transform-origin: left center;
+}
+
+.rail-markPreview {
+  --mark-length: .9;
+  --mark-ink: var(--howhow-label-tertiary);
+}
+
+.rail-markActive {
+  --mark-length: 1;
+  --mark-ink: var(--howhow-label-primary);
+}
+
+.rail-mark:focus-visible {
+  --mark-length: 1;
+  --mark-ink: var(--howhow-focus-ring-color, var(--howhow-state-business-primary));
+  outline: 0;
+}
+
+.rail-mark:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  inline-size: 20px;
+  border-radius: inherit;
+  outline: 1px solid var(--mark-ink);
+  outline-offset: -1px;
+}
+
+.rail-preview {
+  --preview-height: 100px;
+  position: absolute;
+  inset: clamp(0px, var(--turn-preview-center) - var(--preview-height) / 2, 100% - var(--preview-height)) auto auto calc(100% + 10px);
+  box-sizing: border-box;
+  inline-size: min(300px, 100cqw - 120px);
+  max-block-size: var(--preview-height);
+  padding: 10px 12px;
+  overflow: hidden;
+  border-radius: var(--howhow-radius-lg);
+  background-color: var(--howhow-bg-layer-1);
+  color: var(--howhow-label-primary);
+  box-shadow: var(--howhow-elevation-panel);
+  pointer-events: none;
+}
+
+:is(.rail-previewPrompt, .rail-previewResponse) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rail-previewPrompt { font: var(--howhow-font-xs-strong-13); -webkit-line-clamp: 1; }
+.rail-previewResponse {
+  margin-block-start: 4px;
+  color: var(--howhow-label-caption);
+  font: var(--howhow-font-xxs-12);
+  -webkit-line-clamp: 3;
+}
+
+@container (max-width: 900px) {
+  .rail-frame { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rail-mark::before { transition: scale 140ms ease, background-color 140ms ease; }
+  .rail-markBusy::before { animation: rail-pulse 1s ease-in-out infinite; }
+  .rail-preview {
+    animation: rail-preview-entry 120ms ease-out;
+    transition: top 140ms cubic-bezier(.2,.8,.2,1);
+  }
+}
+
+@keyframes rail-pulse {
+  from, to { opacity: 1; }
+  50% { opacity: .35; }
+}
+
+@keyframes rail-preview-entry {
+  from { opacity: 0; translate: -4px 0; }
+}

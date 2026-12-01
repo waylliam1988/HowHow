@@ -1,0 +1,214 @@
+"""Stage-three HTTP checks with real PowerShell, approval races and owned descendants."""
+
+import base64
+import json
+import os
+import time
+import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.error import HTTPError
+
+from acceptance import MockModel
+from mutation_acceptance import MutationFixture
+
+
+BASE = "[IO.File]::AppendAllText('runs.txt','x')\nWrite-Output '中文输出'\nStart-Sleep -Milliseconds 250"
+
+
+def wait_until(predicate, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(.025)
+    raise AssertionError('condition did not become true')
+
+
+def command(fixture, number=0, kind=None):
+    def find():
+        commands = fixture.client.snapshot(fixture.sid).get('commands', [])
+        if len(commands) <= number:
+            return None
+        result = commands[number]
+        return result if kind is None or result['state']['kind'] == kind else None
+    return wait_until(find)
+
+
+def decide(fixture, record, decision='allow_once'):
+    return fixture.client.call(f"/api/commands/{record['id']}/decision", {'decision': decision})
+
+
+def heartbeat_script():
+    grand = "while ($true) { [IO.File]::AppendAllText('grand.txt','tick'); Start-Sleep -Milliseconds 25 }"
+    encoded = base64.b64encode(grand.encode('utf-16le')).decode()
+    child = f"Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' -WindowStyle Hidden\nwhile ($true) {{ [IO.File]::AppendAllText('child.txt','tick'); Start-Sleep -Milliseconds 25 }}"
+    encoded = base64.b64encode(child.encode('utf-16le')).decode()
+    return f"Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' -WindowStyle Hidden\nWrite-Output 'parent running'\nStart-Sleep -Seconds 60"
+
+
+class ShellModel(MockModel):
+    def do_POST(self):
+        value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        fixture = self.server.fixture
+        fixture.requests.append(value)
+        number = len(fixture.requests)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        def emit(delta, finish=None):
+            chunk = {'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+            self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
+            self.wfile.flush()
+        try:
+            if number <= len(fixture.scripts):
+                script, cwd, timeout = fixture.scripts[number - 1]
+                emit({'tool_calls': [{'index': 0, 'id': f'command-{number}', 'function': {'name': 'run', 'arguments': json.dumps({
+                    'command': script, 'cwd': cwd, 'timeout_seconds': timeout})}}]})
+                emit({}, 'tool_calls')
+            else:
+                emit({'content': '命令结果已核对。'})
+                emit({}, 'stop')
+            self.wfile.write(b'data: [DONE]\n\n')
+        except OSError:
+            pass
+
+
+def fixture(scripts, powershell=None):
+    result = MutationFixture(model_handler=ShellModel, port=47841, powershell=powershell)
+    result.scripts = scripts
+    (result.project / 'sub').mkdir()
+    return result
+
+
+class ShellAcceptance(unittest.TestCase):
+    def use(self, scripts, powershell=None):
+        f = fixture(scripts, powershell)
+        self.addCleanup(f.close)
+        f.start()
+        return f
+
+    def test_once_duplicate_decisions_launch_once_and_denial_never_executes(self):
+        f = self.use([(BASE, '.', 10), (BASE, '.', 10)])
+        first = command(f, kind='awaiting_approval')
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: decide(f, first), range(8)))
+        self.assertTrue(all(result['id'] == first['id'] for result in results))
+        second = command(f, 1, 'awaiting_approval')
+        self.assertEqual((f.project / 'runs.txt').read_text(), 'x')
+        self.assertEqual(decide(f, second, 'deny')['state']['outcome']['kind'], 'denied')
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['commands'][0]['state']['outcome'], {'kind': 'exited', 'code': 0})
+        self.assertEqual((f.project / 'runs.txt').read_text(), 'x')
+        self.assertEqual(final['permissions'], [])
+
+    def test_exact_memory_script_cwd_chat_boundary_and_revoke(self):
+        f = self.use([(BASE, '.', 10), (BASE, '.', 10), (BASE + ' ', '.', 10), (BASE, 'sub', 10)])
+        first = command(f, kind='awaiting_approval')
+        decide(f, first, 'allow_session_exact_command')
+        third = command(f, 2, 'awaiting_approval')
+        self.assertEqual(command(f, 1)['permission_source'], first['id'])
+        self.assertEqual((f.project / 'runs.txt').read_text(), 'xx')
+        decide(f, third, 'deny')
+        fourth = command(f, 3, 'awaiting_approval')
+        decide(f, fourth)
+        f.client.wait_finished(f.sid)
+        self.assertEqual((f.project / 'sub/runs.txt').read_text(), 'x')
+        original = f.sid
+        f.sid = f.client.call('/api/sessions', {'project': str(f.project)})['id']
+        f.requests.clear(); f.scripts = [(BASE, '.', 10)]
+        f.start()
+        decide(f, command(f, kind='awaiting_approval'), 'deny')
+        f.client.wait_finished(f.sid)
+        f.sid = original
+        f.client.call(f"/api/commands/{first['id']}/revoke-permission", {})
+        f.requests.clear(); f.start()
+        decide(f, command(f, 4, 'awaiting_approval'), 'deny')
+        f.client.wait_finished(f.sid)
+        self.assertEqual((f.project / 'runs.txt').read_text(), 'xx')
+
+    def test_ps51_real_exit_stderr_and_utf8_log_paging_without_reexecution(self):
+        legacy = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        f = self.use([("Write-Output ('中文' * 7000)\n[Console]::Error.WriteLine('warning only')\nexit 7", '.', 10)], legacy)
+        record = command(f, kind='awaiting_approval')
+        decide(f, record)
+        final = f.client.wait_finished(f.sid)
+        result = final['commands'][0]
+        self.assertEqual(result['state']['outcome'], {'kind': 'exited', 'code': 7})
+        self.assertIn('warning only', result['output']['stderr_tail'])
+        self.assertFalse(result['output']['encoding_loss'])
+        args = {'output_id': record['output_id'], 'offset': 0, 'limit': 999}
+        parts = []
+        while args:
+            page = f.client.call(f'/api/sessions/{f.sid}/outputs', args)
+            parts.append(page['content']); args = page['next']
+        log = ''.join(parts)
+        # Separate pipes can interleave between scalars; PS 5.1 may also emit
+        # CLIXML module-preparation progress. Verify every payload character and
+        # compare the paginated bytes with the actual saved combined log.
+        self.assertEqual(log.count('warning only\r\n'), 1)
+        self.assertEqual(log.count('中'), 7000)
+        self.assertEqual(log.count('文'), 7000)
+        self.assertEqual(log.encode('utf-8'), (f.data / 'outputs' / f"{record['id']}.log").read_bytes())
+        self.assertEqual(len(log.encode('utf-8')), result['output']['saved_bytes'])
+        self.assertEqual(len(f.requests), 2)
+
+    def test_stop_waits_for_children_and_grandchildren_and_preserves_steering(self):
+        f = self.use([(heartbeat_script(), '.', 30)])
+        record = command(f, kind='awaiting_approval')
+        decide(f, record)
+        for name in ['child.txt', 'grand.txt']:
+            wait_until(lambda: (f.project / name).exists() and (f.project / name).stat().st_size > 8)
+        identity = str(uuid.uuid4())
+        f.client.call(f'/api/runs/{f.run}/steering', {'client_message_id': identity, 'text': '工具运行期间尚未发送的原文'})
+        with self.assertRaises(HTTPError) as error:
+            f.client.call(f'/api/runs/{f.run}/undo', {})
+        self.assertEqual(error.exception.code, 409)
+        f.client.call(f'/api/runs/{f.run}/stop', {})
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['commands'][0]['state']['outcome']['kind'], 'cancelled')
+        self.assertEqual(next(message for message in final['messages'] if message['id'] == identity)['delivery']['kind'], 'not_sent')
+        before = [(f.project / name).read_bytes() for name in ['child.txt', 'grand.txt']]
+        time.sleep(.2)
+        self.assertEqual([(f.project / name).read_bytes() for name in ['child.txt', 'grand.txt']], before)
+        wait_until(lambda: not f.client.call(f'/api/runs/{f.run}/changes')['project_busy'])
+        self.assertEqual(len(f.requests), 1)
+
+    def test_host_exit_kills_job_restart_interrupts_and_forgets_permissions(self):
+        f = self.use([(heartbeat_script(), '.', 30)])
+        record = command(f, kind='awaiting_approval')
+        decide(f, record, 'allow_session_exact_command')
+        wait_until(lambda: (f.project / 'grand.txt').exists())
+        f.stop()
+        time.sleep(.2)
+        before = (f.project / 'grand.txt').read_bytes()
+        time.sleep(.2)
+        self.assertEqual((f.project / 'grand.txt').read_bytes(), before)
+        f.launch()
+        final = f.client.snapshot(f.sid)
+        self.assertEqual(final['runs'][-1]['state']['outcome'], 'interrupted')
+        self.assertEqual(final['commands'][0]['state']['outcome']['kind'], 'interrupted')
+        self.assertEqual(final['permissions'], [])
+        page = f.client.call(f'/api/sessions/{f.sid}/outputs', {'output_id': record['output_id']})
+        self.assertIn('parent running', page['content'])
+        f.requests.clear(); f.start()
+        decide(f, command(f, 1, 'awaiting_approval'), 'deny')
+        f.client.wait_finished(f.sid)
+
+    def test_timeout_and_stop_before_approval_never_leave_running_work(self):
+        f = self.use([('Start-Sleep -Seconds 20', '.', 1)])
+        decide(f, command(f, kind='awaiting_approval'))
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['commands'][0]['state']['outcome']['kind'], 'timed_out')
+        f.requests.clear(); f.scripts = [(BASE, '.', 10)]; f.start()
+        record = command(f, 1, 'awaiting_approval')
+        f.client.call(f'/api/runs/{f.run}/stop', {})
+        f.client.wait_finished(f.sid)
+        self.assertEqual(decide(f, record)['state']['outcome']['kind'], 'cancelled')
+        self.assertFalse((f.project / 'runs.txt').exists())
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

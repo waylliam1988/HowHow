@@ -1,0 +1,208 @@
+.changed-card {
+  min-inline-size: 0;
+  margin-block-start: 12px;
+  overflow: hidden;
+  border: .5px solid var(--howhow-border-l2);
+  border-radius: var(--howhow-radius-lg);
+  color: var(--howhow-label-primary);
+  background-color: var(--howhow-bg-layer-1);
+}
+
+.changed-card button {
+  box-sizing: border-box;
+  inline-size: 100%;
+  margin: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.changed-card :is(.changed-header, .changed-row):focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--howhow-focus-ring-color, var(--howhow-state-business-primary));
+}
+
+.changed-card .changed-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+  block-size: 60px;
+  padding: 8px 10px;
+  color: inherit;
+  background-color: var(--howhow-card-fill);
+  font: inherit;
+  transition: background-color 120ms ease;
+}
+
+.changed-title,
+.changed-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.changed-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.changed-stat {
+  display: inline-flex;
+  color: var(--howhow-label-tertiary);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.changed-list {
+  margin: 0;
+  padding: 0;
+  border-block-start: .5px solid var(--howhow-border-l2);
+  list-style: none;
+}
+
+.changed-card .changed-row {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 24px;
+  padding: 7px 18px 7px 14px;
+  color: var(--howhow-label-tertiary);
+  font: 11px/18px var(--howhow-font-family-code);
+}
+
+.changed-path { font: 12px/18px var(--howhow-font-family); }
+.changed-counts { white-space: nowrap; }
+
+.changed-card .changed-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 18px 10px 14px;
+  color: var(--howhow-label-tertiary);
+  font: 12px/18px var(--howhow-font-family);
+}
+
+.changed-card .changed-header:focus-visible { background-color: var(--howhow-card-fill-hover); }
+.changed-card .changed-row:focus-visible { background-color: var(--howhow-interactive-bg-hover); }
+
+@media (hover: hover) {
+  .changed-card .changed-header:hover { background-color: var(--howhow-card-fill-hover); }
+  .changed-card :is(.changed-row, .changed-toggle):hover { background-color: var(--howhow-interactive-bg-hover); }
+}
+
+@media (pointer: coarse) {
+  .changed-card :is(.changed-row, .changed-toggle) { min-block-size: 44px; }
+}
+
+.compare-root {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  min-block-size: 0;
+  color: var(--howhow-label-primary);
+}
+
+.compare-root .compare-body {
+  display: flex;
+  flex-direction: column;
+  flex: auto;
+  min-block-size: 0;
+  padding-block: 8px 16px;
+  overflow: auto;
+  font: var(--howhow-font-markdown-code-block);
+}
+
+.compare-root .compare-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex: auto;
+  min-block-size: 0;
+}
+
+.compare-column,
+.compare-root .compare-body[data-review-view='unified']:not([data-review-wrap]) {
+  display: grid;
+  grid-template-columns: minmax(max-content, 100%);
+  align-content: start;
+}
+
+.compare-root .compare-column {
+  min-inline-size: 0;
+  overflow-x: scroll;
+  overscroll-behavior: none;
+}
+
+.compare-root .compare-column + .compare-column { border-inline-start: .5px solid var(--howhow-border-l3); }
+
+.compare-root :is(.compare-line, .compare-sideLine) {
+  box-sizing: border-box;
+  display: grid;
+  min-block-size: 22px;
+  line-height: 22px;
+  white-space: pre;
+}
+
+.compare-root .compare-line { grid-template-columns: 3.5em 3.5em 1.2em minmax(0, 1fr); }
+.compare-root .compare-sideLine {
+  grid-template-columns: 3.5em minmax(0, 1fr);
+  inline-size: max-content;
+  min-inline-size: 100%;
+}
+
+.compare-root [data-review-wrap] :is(.compare-line, .compare-sideLine, .compare-hunkHeader) {
+  inline-size: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.compare-root [data-review-wrap] .compare-text { overflow-wrap: anywhere; }
+.compare-root [data-review-wrap] .compare-columns > :nth-child(even) { border-inline-start: .5px solid var(--howhow-border-l3); }
+
+.compare-root button.compare-number {
+  padding: 0 4px;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.compare-root :is(.compare-add, .compare-del) button.compare-number { color: var(--compare-ink); background: var(--compare-gutter); }
+.compare-root button.compare-number:is(:hover, [aria-expanded='true']) { background: var(--howhow-interactive-bg-hover); }
+.compare-root button.compare-number:focus-visible { outline-offset: -2px; }
+
+.compare-root .compare-hunkHeader {
+  display: block;
+  color: var(--howhow-label-tertiary);
+  white-space: pre;
+}
+
+.compare-sign { text-align: center; user-select: none; }
+.compare-text { min-inline-size: 0; padding-inline-end: 16px; }
+
+.compare-add {
+  --compare-gutter: var(--howhow-file-diff-added-gutter);
+  --compare-ink: var(--howhow-file-diff-added-marker);
+  background-color: var(--howhow-file-diff-added-bg);
+}
+
+.compare-del {
+  --compare-gutter: var(--howhow-file-diff-deleted-gutter);
+  --compare-ink: var(--howhow-file-diff-deleted-marker);
+  background-color: var(--howhow-file-diff-deleted-bg);
+}
+
+:is(.compare-add, .compare-del) .compare-number {
+  background-color: var(--compare-gutter);
+  color: var(--compare-ink);
+}
+
+:is(.compare-add, .compare-del) .compare-number:first-child { box-shadow: inset 3px 0 var(--compare-ink); }
+:is(.compare-add, .compare-del) .compare-sign { color: var(--compare-ink); }
+.compare-context .compare-text { color: var(--howhow-label-secondary); }
+.compare-empty { background-color: color-mix(in srgb, var(--howhow-interactive-bg-hover) 50%, transparent); }

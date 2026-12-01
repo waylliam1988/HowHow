@@ -1,0 +1,582 @@
+use super::{
+    projection::{ClosedSpan, wire_message},
+    *,
+};
+use crate::{provider, session};
+use serde_json::{Value, json};
+#[test]
+fn vision_transport_size_does_not_masquerade_as_text_tokens() {
+    let image = json!({"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}", "a".repeat(1024*1024))}}]});
+    let estimate = estimate_value(&image);
+    assert!((8192..8300).contains(&estimate));
+    assert_eq!(
+        estimate,
+        estimate_value(
+            &json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"small"}}]})
+        )
+    );
+}
+
+#[test]
+fn legacy_byte_pages_are_projected_to_line_continuations_without_rewriting_history() {
+    let (mut data, _, _) = fixture();
+    let message = data
+        .messages
+        .iter_mut()
+        .find(|message| message.role == session::Role::Assistant)
+        .expect("assistant");
+    let session::BlockContent::Tool {
+        result: Some(result),
+        ..
+    } = &mut message.blocks_mut()[0].content
+    else {
+        panic!("tool")
+    };
+    *result = json!({"path":"src/context.rs","content":"ntent", "version":"v1","read_reference":"legacy-id",
+        "range":{"start_byte":33289,"end_byte":33409,"start_line":870,"end_line":873,"ends_mid_line":true},
+        "next":{"path":"src/context.rs","offset":33409,"limit":120},
+        "instructions":[{"path":"AGENTS.md","content":"不要重复这段指令"}]});
+    let original = message.blocks.clone();
+    let wire = wire_message(message, &[]);
+    let result: Value =
+        serde_json::from_str(wire[1]["content"].as_str().expect("body")).expect("json");
+    assert_eq!(result["unit"], "utf8_bytes");
+    assert_eq!(
+        result["next"],
+        json!({"path":"src/context.rs","offset":873,"limit":2000})
+    );
+    assert!(result.get("instructions").is_none());
+    assert!(result.get("read_reference").is_none());
+    assert!(result.get("version").is_none());
+    assert!(std::sync::Arc::ptr_eq(&original, &message.blocks));
+}
+
+#[test]
+fn summary_records_actual_read_progress_even_if_model_repeats_its_previous_plan()
+-> anyhow::Result<()> {
+    let (mut data, run, connection) = fixture();
+    for message in &mut data.messages {
+        if message.role != session::Role::Assistant {
+            continue;
+        }
+        let step = message.step;
+        if let session::BlockContent::Tool {
+            result: Some(result),
+            ..
+        } = &mut message.blocks_mut()[0].content
+        {
+            result["range"] = json!({"start_line":step*10,"end_line":step*10+9,"start_byte":step*100,"end_byte":step*100+100});
+            result["unit"] = json!("lines");
+        }
+    }
+    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let budget = measure_request(&connection, &request);
+    let selection = select_old_groups(&data, &budget).expect("selection");
+    assert!(selection.read_progress.contains("sample.rs"));
+    assert!(selection.read_progress.contains("原始字节"));
+    stage_summary(
+        &mut data,
+        &run,
+        &selection,
+        &summary("继续检查旧计划。", "stop"),
+    )?;
+    let text = data.messages.last().expect("summary").text();
+    assert!(text.contains(&selection.read_progress));
+    assert!(text.contains("不代表理解或验证"));
+    assert_eq!(data.pending(&run).len(), 1);
+    Ok(())
+}
+
+fn validate_and_commit(
+    session: &mut session::Session,
+    run_id: &session::RunId,
+    selection: &CompactionSelection,
+    generation: &provider::Generation,
+    connection: &provider::Connection,
+    instructions: &str,
+) -> anyhow::Result<()> {
+    let mut candidate = session.clone();
+    stage_summary(&mut candidate, run_id, selection, generation)?;
+    let before = measure_request(
+        connection,
+        &provider::request(
+            connection,
+            build_messages(session, run_id, instructions, true),
+            true,
+        ),
+    );
+    let after = measure_request(
+        connection,
+        &provider::request(
+            connection,
+            build_messages(&candidate, run_id, instructions, true),
+            true,
+        ),
+    );
+    apply_measured_compaction(&mut candidate, &before, &after)?;
+    *session = candidate;
+    Ok(())
+}
+
+fn fixture() -> (session::Session, session::RunId, provider::Connection) {
+    let connection = provider::Connection {
+        api_key: None,
+        base_url: "http://127.0.0.1:1/v1".into(),
+        model: "test".into(),
+        context_capacity: 32768,
+        max_output_tokens: 2048,
+        context_capacity_detected: false,
+        model_output_limit: None,
+        service_version: None,
+        reasoning: Default::default(),
+        protocol: Default::default(),
+        retry: Default::default(),
+        reasoning_capability: Default::default(),
+    };
+    let mut data = session::Session::new(std::path::PathBuf::from("sandbox"));
+    let run_id = session::RunId::new();
+    data.runs.push(session::Run {
+        id: run_id.clone(),
+        state: session::RunState::Compacting { step: 9 },
+        connection: connection.clone(),
+        error: None,
+        budget: None,
+        files: Vec::new(),
+        undo: None,
+        finished_ms: None,
+        final_message_id: None,
+    });
+    data.messages.push(session::Message::user(
+        session::MessageId::new(),
+        run_id.clone(),
+        "任务尚未完成。必须继续检查 sample.rs，并保留验证证据。".into(),
+        false,
+    ));
+    for index in 0..7 {
+        data.messages.push(session::Message {
+            id: session::MessageId::new(),
+            run_id: run_id.clone(),
+            role: session::Role::Assistant,
+            blocks: vec![session::Block {
+                id: session::BlockId::new(),
+                content: session::BlockContent::Tool {
+                    call_id: format!("call-{index}"),
+                    name: "read_file".into(),
+                    arguments: "{\"path\":\"sample.rs\"}".into(),
+                    state: session::ToolState::Ok,
+                    output_id: Some(format!("output-{index}")),
+                    timing: None,
+                    result: Some(
+                        json!({"path":"sample.rs","version":"v1","content":"a".repeat(8000)}),
+                    ),
+                },
+            }]
+            .into(),
+            delivery: None,
+            step: index + 1,
+            finish_reason: Some("tool_calls".into()),
+            created_ms: None,
+            usage: None,
+        });
+    }
+    data.submit_steering(
+        &run_id,
+        session::MessageId::new(),
+        "整理期间的新补充".into(),
+    )
+    .expect("fixture");
+    (data, run_id, connection)
+}
+
+fn summary(text: &str, finish: &str) -> provider::Generation {
+    provider::Generation {
+        blocks: vec![session::Block {
+            id: session::BlockId::new(),
+            content: session::BlockContent::Text { text: text.into() },
+        }],
+        finish_reason: Some(finish.into()),
+        usage: None,
+    }
+}
+
+#[test]
+fn forced_compaction_keeps_current_input_and_accepts_a_smaller_context() -> anyhow::Result<()> {
+    let (mut data, run, connection) = fixture();
+    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let mut budget = measure_request(&connection, &request);
+    budget.trigger = 512;
+    let selection = select_old_groups(&data, &budget).expect("old groups");
+    validate_and_commit(
+        &mut data,
+        &run,
+        &selection,
+        &summary("未完成；已读 sample.rs，接下来继续验证。", "stop"),
+        &connection,
+        "",
+    )?;
+    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let next = measure_request(&connection, &request);
+    assert!(next.input_tokens > 512);
+    assert!(next.input_tokens <= next.hard_input_limit);
+    assert_eq!(data.pending(&run).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn mixed_code_estimate_reserves_space_without_counting_one_token_per_byte() {
+    let (_, _, connection) = fixture();
+    let request = json!({"messages":[{"role":"user","content":"fn main() { println!(\"中文\"); }\n".repeat(1000)}]});
+    let budget = measure_request(&connection, &request);
+    let bytes = serde_json::to_vec(&request).expect("json").len();
+    assert!(budget.input_tokens < bytes / 2 && budget.input_tokens > bytes / 5);
+    assert!(budget.safety_margin <= 4096);
+}
+
+#[test]
+fn automatic_budget_keeps_recent_results_and_reopens_old_bodies() -> anyhow::Result<()> {
+    let (mut session, run, mut connection) = fixture();
+    connection.context_capacity = 262_144;
+    connection.max_output_tokens = 4096;
+    let budget = measure_request(&connection, &json!({}));
+    assert_eq!(budget.trigger, 229_376);
+    assert_eq!(budget.recent_tokens(0), 32_000);
+
+    connection.context_capacity = 16_384;
+    assert!(reduce_old_outputs(&mut session, 2));
+    assert!(
+        session
+            .projection
+            .reduced_output_ids
+            .contains(&"output-0".into())
+    );
+    assert!(
+        !session
+            .projection
+            .reduced_output_ids
+            .contains(&"output-6".into())
+    );
+    let messages = build_messages(&session, &run, "", true);
+    let receipt: Value = serde_json::from_str(
+        messages
+            .iter()
+            .find(|message| message["tool_call_id"] == "call-0")
+            .and_then(|message| message["content"].as_str())
+            .expect("saved result"),
+    )?;
+    let request: crate::files::OutputRequest =
+        serde_json::from_value(receipt["read_output"].clone())?;
+    let page = crate::agent::find_output(&session, &request)?;
+    assert!(
+        page["content"]
+            .as_str()
+            .is_some_and(|body| body.contains(&"a".repeat(8000)))
+    );
+    Ok(())
+}
+
+#[test]
+fn budget_range_merging_and_encoding_cases() {
+    let (_, run, mut connection) = fixture();
+    for (window, expected_limit, recent) in [
+        (16_384, 8_192, 4_096),
+        (24_576, 16_384, 8_192),
+        (32_768, 24_576, 12_000),
+        (65_536, 57_344, 12_000),
+        (262_144, 229_376, 32_000),
+    ] {
+        connection.context_capacity = window;
+        let budget = measure_request(&connection, &json!({}));
+        assert_eq!(
+            (budget.trigger, budget.recent_tokens(0)),
+            (expected_limit, recent)
+        );
+    }
+    let mut data = session::Session::new("sandbox".into());
+    for (role, text) in [
+        (session::Role::Assistant, "early short".into()),
+        (session::Role::User, "latest user".into()),
+        (session::Role::Assistant, "long ".repeat(200)),
+        (session::Role::Assistant, "more ".repeat(200)),
+        (session::Role::Assistant, "unselected recent".into()),
+    ] {
+        let mut message =
+            session::Message::user(session::MessageId::new(), run.clone(), text, false);
+        message.role = role;
+        data.messages.push(message);
+    }
+    let spans = closed_spans(&data);
+    let selection = select_range(&data, &spans, 4, false).expect("largest closed range");
+    assert_eq!(
+        selection.ids,
+        [data.messages[2].id.clone(), data.messages[3].id.clone()]
+    );
+
+    data.messages.remove(1);
+    data.messages[2].role = session::Role::User;
+    let original_ids: Vec<_> = data.messages[..2]
+        .iter()
+        .map(|message| message.id.clone())
+        .collect();
+    for source_id in original_ids.iter().rev() {
+        let mut summary = session::Message::user(
+            session::MessageId::new(),
+            run.clone(),
+            "saved checkpoint".into(),
+            false,
+        );
+        summary.role = session::Role::Summary;
+        data.projection.checkpoints.push(ContextCheckpoint {
+            summary_id: summary.id.clone(),
+            source_ids: vec![source_id.clone()],
+        });
+        data.messages.push(summary);
+    }
+    let spans = closed_spans(&data);
+    assert!(select_range(&data, &spans, 2, false).is_none());
+    let selection = select_range(&data, &spans, 2, true).expect("hard-budget merge");
+    assert_eq!(selection.ids, original_ids);
+    assert_eq!(selection.replaced_summaries.len(), 2);
+    assert_eq!(
+        encoding::encode(&json!("same line\r\n".repeat(100)))["parts"],
+        json!([{"repeat":100,"text":"same line\r\n"}])
+    );
+}
+
+#[test]
+fn server_counts_decide_summary_fit_even_when_estimates_disagree() -> anyhow::Result<()> {
+    let (mut data, run, connection) = fixture();
+    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let mut before = measure_request(&connection, &request);
+    let selection = select_old_groups(&data, &before).expect("old groups");
+    stage_summary(
+        &mut data,
+        &run,
+        &selection,
+        &summary(&"a".repeat(20000), "stop"),
+    )?;
+    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let mut after = measure_request(&connection, &request);
+    assert!(after.input_tokens > before.input_tokens);
+    before.input_tokens = 10000;
+    after.input_tokens = 4000;
+    before.counting = TokenCounting::KoboldTemplate;
+    after.counting = TokenCounting::KoboldTemplate;
+    apply_measured_compaction(&mut data, &before, &after)?;
+    assert!(matches!(
+        data.projection.last_attempt,
+        CompactionAttempt::Committed {
+            input_before: 10000,
+            input_after: 4000,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn projection_preserves_raw_history_task_and_tool_pairing_without_consuming_steering()
+-> anyhow::Result<()> {
+    let (mut data, run, connection) = fixture();
+    let original = serde_json::to_value(&data.messages)?;
+    let request = provider::request(&connection, build_messages(&data, &run, "", true), true);
+    let budget = measure_request(&connection, &request);
+    let selection =
+        select_old_groups(&data, &budget).ok_or_else(|| anyhow::anyhow!("no selection"))?;
+    assert!(!selection.source.contains("整理期间的新补充"));
+    validate_and_commit(
+        &mut data,
+        &run,
+        &selection,
+        &summary(
+            "目标未完成；已读 sample.rs；下一步继续检查，尚无测试通过证据。",
+            "stop",
+        ),
+        &connection,
+        "",
+    )?;
+    assert_eq!(
+        serde_json::to_value(&data.messages[..original.as_array().map_or(0, Vec::len)])?,
+        original
+    );
+    assert_eq!(data.pending(&run).len(), 1);
+    let messages = build_messages(&data, &run, "", true);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|message| message["content"].as_str().is_some_and(
+                |text| text == "任务尚未完成。必须继续检查 sample.rs，并保留验证证据。"
+            ))
+            .count(),
+        1
+    );
+    for (index, message) in messages.iter().enumerate() {
+        if let Some(calls) = message["tool_calls"].as_array() {
+            let expected: Vec<_> = calls.iter().map(|call| call["id"].clone()).collect();
+            let results: Vec<_> = messages[index + 1..]
+                .iter()
+                .take_while(|message| message["role"] == "tool")
+                .map(|message| message["tool_call_id"].clone())
+                .collect();
+            assert_eq!(expected, results);
+        }
+    }
+    let after = provider::request(&connection, messages, true);
+    assert!(measure_request(&connection, &after).input_tokens < budget.input_tokens);
+    Ok(())
+}
+
+#[test]
+fn rejects_empty_truncated_oversized_and_changed_source_summaries() -> anyhow::Result<()> {
+    let (original, run, connection) = fixture();
+    for candidate in [
+        summary("", "stop"),
+        summary("半份摘要", "length"),
+        summary(&"过大".repeat(10000), "stop"),
+    ] {
+        let mut data = original.clone();
+        let budget = measure_request(
+            &connection,
+            &provider::request(&connection, build_messages(&data, &run, "", true), true),
+        );
+        let selection =
+            select_old_groups(&data, &budget).ok_or_else(|| anyhow::anyhow!("no selection"))?;
+        assert!(
+            validate_and_commit(&mut data, &run, &selection, &candidate, &connection, "").is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(&data.messages)?,
+            serde_json::to_value(&original.messages)?
+        );
+        assert!(data.projection.summary_message_id.is_none());
+    }
+    let mut data = original;
+    let budget = measure_request(
+        &connection,
+        &provider::request(&connection, build_messages(&data, &run, "", true), true),
+    );
+    let selection =
+        select_old_groups(&data, &budget).ok_or_else(|| anyhow::anyhow!("no selection"))?;
+    data.messages
+        .iter_mut()
+        .find(|message| selection.ids.contains(&message.id))
+        .expect("selected source")
+        .blocks_mut()
+        .clear();
+    assert!(
+        validate_and_commit(
+            &mut data,
+            &run,
+            &selection,
+            &summary("摘要", "stop"),
+            &connection,
+            ""
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn recent_history_does_not_round_up_to_an_extra_large_tool_group() -> anyhow::Result<()> {
+    let (mut data, run, connection) = fixture();
+    // One complete group is just below the recent-history budget in estimated tokens.
+    for message in &mut data.messages {
+        for block in message.blocks_mut() {
+            if let session::BlockContent::Tool {
+                result: Some(result),
+                ..
+            } = &mut block.content
+            {
+                result["content"] = json!("a".repeat(8000));
+            }
+        }
+    }
+    let mut budget = measure_request(
+        &connection,
+        &provider::request(&connection, build_messages(&data, &run, "", true), true),
+    );
+    budget.trigger = 2_500;
+    let selection = select_old_groups(&data, &budget).expect("old complete groups");
+    let recent: Vec<_> = data
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| message.role == session::Role::Assistant)
+        .take(2)
+        .collect();
+    assert!(!selection.ids.contains(&recent[0].id));
+    assert!(selection.ids.contains(&recent[1].id));
+    assert_eq!(data.pending(&run).len(), 1);
+    Ok(())
+}
+
+#[test]
+fn compacted_small_window_fits_another_complete_tool_group() -> anyhow::Result<()> {
+    let (mut data, run, connection) = fixture();
+    let budget = measure_request(
+        &connection,
+        &provider::request(&connection, build_messages(&data, &run, "", true), true),
+    );
+    let selection = select_old_groups(&data, &budget).expect("old complete groups");
+    let mut next_group = data
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == session::Role::Assistant)
+        .expect("recent group")
+        .clone();
+    assert!(!selection.ids.contains(&next_group.id));
+    validate_and_commit(
+        &mut data,
+        &run,
+        &selection,
+        &summary("任务未完成；已读 sample.rs，下一步继续读取。", "stop"),
+        &connection,
+        "",
+    )?;
+    next_group.id = session::MessageId::new();
+    next_group.step += 1;
+    if let session::BlockContent::Tool {
+        call_id, output_id, ..
+    } = &mut next_group.blocks_mut()[0].content
+    {
+        *call_id = "next-call".into();
+        *output_id = Some("next-output".into());
+    }
+    data.messages.push(next_group);
+    let next_budget = measure_request(
+        &connection,
+        &provider::request(&connection, build_messages(&data, &run, "", true), true),
+    );
+    assert!(
+        next_budget.input_tokens <= next_budget.trigger,
+        "{next_budget:?}"
+    );
+    assert_eq!(data.pending(&run).len(), 1);
+    Ok(())
+}
+fn estimated_recent_start(spans: &[ClosedSpan<'_>], budget: &RequestBudget) -> usize {
+    let mut kept = 0;
+    let keep_target = budget.recent_tokens(0).min(budget.trigger);
+    for (index, span) in spans.iter().enumerate().rev() {
+        let tokens = estimate_value(&json!(span.wire));
+        if kept + tokens > keep_target {
+            return index + 1;
+        }
+        kept += tokens;
+    }
+    0
+}
+
+fn select_old_groups(
+    session: &session::Session,
+    budget: &RequestBudget,
+) -> Option<CompactionSelection> {
+    let spans = closed_spans(session);
+    select_range(
+        session,
+        &spans,
+        estimated_recent_start(&spans, budget),
+        false,
+    )
+}

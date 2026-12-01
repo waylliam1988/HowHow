@@ -1,0 +1,388 @@
+"""Line reads, progress guards and Stop reconciliation; all work stays in temporary projects."""
+import json
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import closing
+from urllib.parse import urlsplit
+from playwright.sync_api import sync_playwright
+from acceptance import MockModel
+from mutation_acceptance import MutationFixture
+
+
+def emit(handler, delta, finish=None):
+    handler.wfile.write(('data: ' + json.dumps({'choices': [{'index': 0, 'delta': delta,
+        'finish_reason': finish}]}) + '\n\n').encode())
+    handler.wfile.flush()
+
+
+class ReadModel(MockModel):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        f = self.server.fixture
+        f.requests.append(request)
+        number = len(f.requests)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        calls = []
+        if f.mode == 'position':
+            if number == 1:
+                calls = [('grep', {'path': 'src', 'pattern': 'pub fn measure_request'})]
+            elif number == 2:
+                calls = [('read_file', {'path': 'src/context.rs', 'offset': 92, 'limit': 80})]
+        elif f.mode == 'repeat':
+            calls = [('read_file', {'path': 'sample.py'})]
+        elif f.mode == 'batch_progress':
+            if number <= 6:
+                calls = [('read_file', {'path': 'sample.py'})]
+            if number == 6:
+                calls.append(('read_file', {'path': 'pages.txt'}))
+        else:
+            results = [json.loads(m['content']) for m in request['messages'] if m['role'] == 'tool']
+            if not results:
+                calls = [('read_file', {'path': 'pages.txt', 'limit': 1})]
+            elif results[-1]['next']:
+                calls = [('read_file', results[-1]['next'])]
+        if calls:
+            emit(self, {'tool_calls': [
+                {'index': index, 'id': f'call-{number}-{index}', 'function': {
+                    'name': name, 'arguments': json.dumps(args)}}
+                for index, (name, args) in enumerate(calls)
+            ]})
+            emit(self, {}, 'tool_calls')
+        else:
+            emit(self, {'content': '读取完成，目标函数的实现已取得。'})
+            emit(self, {}, 'stop')
+        self.wfile.write(b'data: [DONE]\n\n')
+
+
+def reads():
+    reports = []
+    for mode in ['position', 'repeat', 'batch_progress', 'pages']:
+        f = MutationFixture(mode=mode, model_handler=ReadModel, port=47845)
+        try:
+            (f.project/'src').mkdir()
+            source = ''.join('pub fn measure_request() { /* target */ }\r\n' if i == 92 else f'// line {i}\r\n'
+                for i in range(1, 181))
+            (f.project/'src/context.rs').write_bytes(source.encode())
+            (f.project/'AGENTS.md').write_text('ROOT_RULE\n'+'所有检查保留真实证据。\n'*100, encoding='utf-8')
+            (f.project/'src/AGENTS.md').write_text('CHILD_RULE: 先检查再给出结论。', encoding='utf-8')
+            (f.project/'pages.txt').write_text(''.join(f'page {i}\n' for i in range(12)), encoding='utf-8')
+            f.start()
+            snapshot = f.client.wait_finished(f.sid)
+            tools = [b for m in snapshot['messages'] for b in m['blocks'] if b['kind'] == 'tool']
+            if mode == 'position':
+                assert snapshot['runs'][-1]['state']['outcome'] == 'completed'
+                assert tools[0]['result']['matches'][0]['line'] == 92
+                result = tools[1]['result']
+                assert result['content'].startswith('pub fn measure_request') and len(result['content'].splitlines()) == 80
+                assert result['range']['end_line'] == 171 and result['next']['offset'] == 172
+                assert result['unit'] == 'lines'
+                assert f.requests[-1]['messages'][0]['content'].count('ROOT_RULE') == 1
+                assert f.requests[-1]['messages'][0]['content'].count('CHILD_RULE') == 1
+                for request in f.requests:
+                    for m in request['messages']:
+                        if m['role'] == 'tool':
+                            assert 'ROOT_RULE' not in m['content'] and 'CHILD_RULE' not in m['content']
+                assert 'ROOT_RULE' in json.dumps(tools[1]['result']['instructions'])
+                preview = f.client.call(f'/api/sessions/{f.sid}/file', {'path': 'src/context.rs', 'offset': 0, 'limit': 80})
+                assert len(preview['content'].encode()) == 80 and 'read_reference' not in preview
+                reports.append({'case': mode, 'tools': len(tools), 'lines': [92, 171], 'instructions_once': True})
+            elif mode == 'repeat':
+                run = snapshot['runs'][-1]
+                assert run['state']['outcome'] == 'failed' and run['error'].startswith('RepeatedRead:'), run
+                assert len(tools) == 6 and all(b['state'] == 'ok' for b in tools)
+                assert any('read_notice' in b['result'] for b in tools)
+                reports.append({'case': mode, 'successful_reads_before_guard': len(tools)})
+            elif mode == 'batch_progress':
+                assert '连续 5 次' in tools[-2]['result']['read_notice']
+                assert tools[-1]['state'] == 'ok' and tools[-1]['result']['path'] == 'pages.txt'
+                run = snapshot['runs'][-1]
+                assert run['state']['outcome'] == 'completed', run
+                final_request = f.requests[-1]
+                assert any(m['role'] == 'tool' and m['tool_call_id'] == tools[-1]['call_id']
+                           and 'page 11' in json.loads(m['content'])['content']
+                           for m in final_request['messages'])
+                reports.append({'case': mode, 'continued_after_fifth_repeat': True})
+            else:
+                assert snapshot['runs'][-1]['state']['outcome'] == 'completed'
+                assert len(tools) == 12 and all(b['state'] == 'ok' for b in tools)
+                assert not any('read_notice' in b['result'] for b in tools)
+                reports.append({'case': mode, 'advancing_pages': len(tools)})
+        finally:
+            f.close()
+    return reports
+
+
+class WaitingModel(MockModel):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        f = self.server.fixture
+        f.requests.append(request)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        try:
+            if f.mode == 'summary' and 'tools' in request:
+                number = len(f.requests)
+                if number == 1:
+                    emit(self, {'reasoning_content': 'current evidence and why it matters. ' * 220})
+                emit(self, {'tool_calls': [{'index': 0, 'id': f'large-{number}', 'function': {
+                    'name': 'read_file', 'arguments': json.dumps({'path': f'large-{number}.txt'})}}]})
+                emit(self, {}, 'tool_calls')
+                self.wfile.write(b'data: [DONE]\n\n')
+                return
+            emit(self, {'reasoning_content': '等待停止，原文保留。'})
+            f.at_final.set()
+            f.release.wait(20)
+            emit(self, {'content': '结束'})
+            emit(self, {}, 'stop')
+            self.wfile.write(b'data: [DONE]\n\n')
+        except OSError:
+            pass
+
+
+def summary_stop():
+    f = MutationFixture(mode='summary', model_handler=WaitingModel, port=47845)
+    try:
+        (f.project/'large-1.txt').write_text('let value = 1;\n'*400, encoding='utf-8')
+        (f.project/'large-2.txt').write_text('let value = 2;\n'*1100, encoding='utf-8')
+        connection = f.client.call('/api/bootstrap')['connection']
+        f.client.call('/api/connection', {**connection, 'context_capacity': 16384}, 'PUT')
+        rid = f.start()
+        assert f.at_final.wait(10)
+        assert f.client.snapshot(f.sid)['runs'][-1]['state']['kind'] == 'compacting'
+        identity = str(uuid.uuid4())
+        f.client.call(f'/api/runs/{rid}/steering', {'client_message_id': identity, 'text': '整理期间的未发送原文'})
+        started = time.monotonic()
+        reply = f.client.call(f'/api/runs/{rid}/stop', {})
+        snapshot = f.client.wait_finished(f.sid)
+        elapsed = time.monotonic()-started
+        assert elapsed < 2 and reply['state']['kind'] in ['stopping', 'finished']
+        assert snapshot['runs'][-1]['state']['outcome'] == 'cancelled'
+        assert next(m for m in snapshot['messages'] if m['id'] == identity)['delivery']['kind'] == 'not_sent'
+        return {'cancelled_while_compacting_seconds': round(elapsed, 4), 'pending_preserved': True}
+    finally:
+        f.close()
+
+
+class CompactionModel(MockModel):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        fixture = self.server.fixture
+        fixture.requests.append(request)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        try:
+            if 'tools' not in request:
+                text = ('Merged notes retain both verified markers A and B.' if fixture.mode == 'merge'
+                        else 'The search was verified. The active task retains the observed file paths.')
+                emit(self, {'content': text})
+                emit(self, {}, 'stop')
+            elif fixture.mode == 'idle' and len(fixture.requests) >= 9:
+                emit(self, {'content': 'COMPACTION_OK'})
+                emit(self, {}, 'stop')
+            elif any(str(message.get('content', '')).startswith('Current project state:')
+                     for message in request['messages']):
+                emit(self, {'content': 'COMPACTION_OK'})
+                emit(self, {}, 'stop')
+            else:
+                number = len(fixture.requests)
+                emit(self, {'reasoning_content': f'Observation {number}. ' + 'examined ordered source evidence ' * 265})
+                emit(self, {'tool_calls': [{'index': 0, 'id': f'compaction-{number}', 'function': {
+                    'name': 'glob', 'arguments': '{"pattern":"*.py"}'}}]})
+                emit(self, {}, 'tool_calls')
+            self.wfile.write(b'data: [DONE]\n\n')
+        except OSError:
+            pass
+
+
+def serial_summary(window, mode='over_limit'):
+    f = MutationFixture(mode=mode, model_handler=CompactionModel, port=47845)
+    try:
+        connection = f.client.call('/api/bootstrap')['connection']
+        f.client.call('/api/connection', {**connection, 'context_capacity': window}, 'PUT')
+        f.start()
+        snapshot = f.client.wait_finished(f.sid)
+        run = snapshot['runs'][-1]
+        assert run['state']['outcome'] == 'completed', run
+        committed = snapshot['projection']['last_attempt']
+        assert any(block.get('text') == 'COMPACTION_OK'
+                   for message in snapshot['messages'] for block in message['blocks'])
+        if mode == 'idle':
+            assert run['budget']['input_tokens'] >= run['budget']['hard_input_limit'] * .8
+            time.sleep(.4)
+            assert all('tools' in request for request in f.requests)
+            assert committed['kind'] == 'none', committed
+            return {'input_tokens': run['budget']['input_tokens'], 'summary_requests': 0}
+        assert committed['kind'] == 'committed', committed
+        assert committed['input_after'] <= committed['trigger'] < committed['input_before'], committed
+        summaries = [index for index, request in enumerate(f.requests) if 'tools' not in request]
+        assert len(summaries) == 1 and summaries[0] == len(f.requests) - 2, summaries
+        return {'input_before': committed['input_before'], 'input_after': committed['input_after'],
+                'trigger': committed['trigger'], 'continued_with_summary': True}
+    finally:
+        f.close()
+
+
+def checkpoint_merge():
+    f = MutationFixture(mode='merge', model_handler=CompactionModel, port=47845)
+    try:
+        connection = f.client.call('/api/bootstrap')['connection']
+        f.client.call('/api/connection', {**connection, 'context_capacity': 32768}, 'PUT')
+        f.stop()
+        prior_run = str(uuid.uuid4())
+
+        def message(role, text):
+            return {'id': str(uuid.uuid4()), 'role': role, 'run_id': prior_run,
+                    'delivery': None, 'step': 1, 'finish_reason': 'stop',
+                    'blocks': [{'id': str(uuid.uuid4()), 'kind': 'text', 'text': text}]}
+
+        raw = [message('assistant', f'ORIGINAL_{name} ' + 'Archived raw observation. ' * 2800)
+               for name in ('A', 'B')]
+        summaries = [message('summary', f'Checkpoint {name}. ' * 100) for name in ('A', 'B')]
+        # Leave enough room for the merged checkpoint with the current tool catalog.
+        latest = message('assistant', 'x' * 81600)
+        latest['blocks'][0]['kind'] = 'reasoning'
+        latest['finish_reason'] = 'tool_calls'
+        latest['blocks'].append({
+            'id': str(uuid.uuid4()), 'kind': 'tool', 'name': 'glob', 'arguments': '{}',
+            'call_id': 'latest-tool', 'state': 'ok', 'result': {'status': 'ok', 'paths': []},
+            'output_id': 'latest-tool',
+        })
+        with closing(sqlite3.connect(f.data / 'howhow.sqlite3')) as db, db:
+            stored = json.loads(db.execute('SELECT document FROM sessions WHERE id=?', (f.sid,)).fetchone()[0])
+            stored['projection']['checkpoints'] = [
+                {'summary_id': summary['id'], 'source_ids': [original['id']]}
+                for original, summary in zip(raw, summaries)
+            ]
+            db.execute('UPDATE sessions SET document=? WHERE id=?', (json.dumps(stored), f.sid))
+            db.executemany('INSERT INTO messages(session_id,position,document) VALUES (?,?,?)',
+                           [(f.sid, index, json.dumps(item))
+                            for index, item in enumerate([*raw, latest, *summaries])])
+        f.launch()
+        f.start()
+        snapshot = f.client.wait_finished(f.sid)
+        run = snapshot['runs'][-1]
+        assert run['state']['outcome'] == 'completed', run
+        requests = [request for request in f.requests if 'tools' not in request]
+        assert len(requests) == 1, len(requests)
+        summary = requests[0]
+        source = summary['messages'][-1]['content']
+        assert 'Checkpoint A.' in source and 'Checkpoint B.' in source
+        assert 'ORIGINAL_' not in source
+        assert summary['max_tokens'] == 1536, summary['max_tokens']
+        [checkpoint] = snapshot['projection']['checkpoints']
+        assert checkpoint['source_ids'] == [item['id'] for item in raw]
+        committed = snapshot['projection']['last_attempt']
+        assert committed['input_after'] <= committed['trigger'] < committed['input_before']
+        return {'input_before': committed['input_before'], 'input_after': committed['input_after'],
+                'summary_requests': 1, 'source_ids_preserved': True}
+    finally:
+        f.close()
+
+
+def browser_stops():
+    reports = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel='msedge', headless=True)
+        try:
+            for mode in ['delayed', 'lost', 'stale', 'unconfirmed', 'switch']:
+                f = MutationFixture(model_handler=WaitingModel, port=47845)
+                held = []
+                stop_response = []
+                context = browser.new_context(viewport={'width': 1440, 'height': 1000}, reduced_motion='reduce')
+                context.add_init_script(f"localStorage.setItem('howhow.last-session','{f.sid}')")
+                page = context.new_page()
+                errors = []
+                page.on('pageerror', lambda e: errors.append(str(e)))
+                try:
+                    rid = f.start()
+                    assert f.at_final.wait(10)
+                    pending_id = str(uuid.uuid4())
+                    f.client.call(f'/api/runs/{rid}/steering', {'client_message_id': pending_id, 'text': '停止后应标为未发送'})
+                    before_stop = f.client.snapshot(f.sid)
+                    page.route(re.compile(r'/api/sessions(?:/[^/?]+)?/events(?:\?|$)'), lambda route: held.append(route))
+                    def intercept(route):
+                        if mode == 'unconfirmed':
+                            held.append(route)
+                            return
+                        response = route.fetch()
+                        if mode == 'lost':
+                            route.abort()
+                        else:
+                            stop_response.append((route, response))
+                    page.route('**/api/runs/*/stop', intercept)
+                    page.goto(f.client.url)
+                    page.wait_for_selector('#send[aria-label="停止"]')
+                    page.locator('#send').click()
+                    if mode in ['delayed', 'switch', 'stale']:
+                        page.wait_for_function("()=>document.querySelector('#send').getAttribute('aria-label')==='正在请求停止'")
+                        assert page.locator('#send').is_disabled()
+                        page.locator('#draft').fill('停止等待时输入，不能丢失')
+                        assert len(stop_response) == 1
+                        if mode == 'switch':
+                            page.locator('#new-chat').click()
+                            page.wait_for_function("()=>document.querySelector('#title').textContent==='新对话'")
+                            page.locator('#draft').fill('新对话的原草稿')
+                        route, response = stop_response.pop()
+                        route.fulfill(response=response)
+                    if mode == 'unconfirmed':
+                        page.wait_for_function("()=>document.querySelector('#notice').textContent.includes('停止尚未确认')", timeout=17000)
+                        assert page.locator('#send').is_enabled()
+                        assert f.client.snapshot(f.sid)['runs'][-1]['state']['kind'] != 'finished'
+                        reports.append({'case': mode, 'bounded_feedback_and_retry': True})
+                    elif mode == 'switch':
+                        page.wait_for_timeout(600)
+                        assert page.locator('#title').inner_text() == '新对话'
+                        assert page.locator('#draft').inner_text() == '新对话的原草稿'
+                        reports.append({'case': mode, 'late_reply_keeps_new_chat': True})
+                    else:
+                        page.wait_for_function("()=>document.querySelector('.turn-label')?.textContent==='已停止'")
+                        page.wait_for_function("()=>[...document.querySelectorAll('.pending-caption')].some(e=>e.textContent.includes('未发送'))")
+                        if mode == 'stale':
+                            stream = next(route for route in held if urlsplit(route.request.url).path == f'/api/sessions/{f.sid}/events')
+                            held.remove(stream)
+                            stream.fulfill(content_type='text/event-stream', body='event: snapshot\ndata: '+json.dumps(before_stop)+'\n\n')
+                            page.wait_for_timeout(300)
+                            assert page.locator('.turn-label').inner_text() == '已停止'
+                            assert any('未发送' in value for value in page.locator('.pending-caption').all_text_contents())
+                        control = page.locator('[data-turn-process]')
+                        assert control.is_disabled()
+                        assert control.locator('svg').get_attribute('hidden') is not None
+                        assert control.locator('svg').is_hidden()
+                        assert page.locator('#send').get_attribute('aria-label') == '发送'
+                        if mode == 'delayed':
+                            assert page.locator('#draft').inner_text() == '停止等待时输入，不能丢失'
+                        reports.append({'case': mode, 'terminal_without_sse': True, 'disabled_svg_hidden': True})
+                    assert not errors, errors
+                finally:
+                    for route in held:
+                        try:
+                            route.abort()
+                        except Exception:
+                            pass
+                    page.wait_for_timeout(30)
+                    context.close()
+                    f.close()
+        finally:
+            browser.close()
+    return reports
+
+
+def main():
+    result = {'reads': reads(), 'summary_stop': summary_stop(),
+        'serial_summary': [serial_summary(window) for window in (16384, 24576, 32768)],
+        'idle_summary': serial_summary(32768, mode='idle'),
+        'checkpoint_merge': checkpoint_merge(),
+        'browser': browser_stops(),
+        'outcome': 'passed', 'user_projects_modified': False}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
+    main()
