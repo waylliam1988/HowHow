@@ -12,6 +12,10 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc, time::Duration};
+
+#[cfg(test)]
+mod wire_contracts;
+
 pub(super) fn routes() -> Router<Arc<Application>> {
     Router::new()
         .route("/api/sessions/events", get(session_events))

@@ -82,6 +82,11 @@ enum NavigationAction {
     },
 }
 
+#[cfg(test)]
+pub(super) fn parse_navigation_sample(body: &str) -> serde_json::Result<()> {
+    serde_json::from_str::<NavigationAction>(body).map(drop)
+}
+
 async fn update_navigation(
     State(app): State<Arc<Application>>,
     Json(action): Json<NavigationAction>,
