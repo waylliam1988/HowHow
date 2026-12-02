@@ -531,14 +531,12 @@ async fn untracked(checkout: &Checkout, with_patch: bool) -> anyhow::Result<(Vec
                 .and_then(|bytes| std::str::from_utf8(bytes).ok())
                 .filter(|text| !text.contains('\0'))
             {
-                let diff = similar::TextDiff::from_lines("", text);
                 change.kind = "untracked";
                 change.added = text.lines().count() as u64;
                 if with_patch {
-                    change.patch = diff
-                        .unified_diff()
-                        .header("/dev/null", &format!("b/{path}"))
-                        .to_string();
+                    let patch = crate::text_diff::compare(path, None, Some(text));
+                    change.added = patch.added as u64;
+                    change.patch = patch.text;
                     remaining = remaining.saturating_sub(change.patch.len());
                 }
             }

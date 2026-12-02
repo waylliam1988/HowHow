@@ -307,40 +307,25 @@ pub fn diff(data: &Path, run: &RunId, change: &FileChange) -> anyhow::Result<Fil
             diff: String::new(),
         });
     }
-    let before = load_snapshot(data, run, &change.before)?.unwrap_or_default();
+    let before = load_snapshot(data, run, &change.before)?;
     let after = change
         .after
         .as_ref()
         .map(|after| load_snapshot(data, run, after))
         .transpose()?
-        .flatten()
-        .unwrap_or_default();
-    let before_text = std::str::from_utf8(&before)?;
-    let after_text = std::str::from_utf8(&after)?;
-    let difference = similar::TextDiff::from_lines(before_text, after_text);
-    let mut added = 0;
-    let mut removed = 0;
-    for line in difference.iter_all_changes() {
-        match line.tag() {
-            similar::ChangeTag::Insert => added += 1,
-            similar::ChangeTag::Delete => removed += 1,
-            similar::ChangeTag::Equal => {}
-        }
-    }
-    let diff = difference
-        .unified_diff()
-        .context_radius(3)
-        .header(&format!("a/{}", change.path), &format!("b/{}", change.path))
-        .to_string();
+        .flatten();
+    let before = before.as_deref().map(std::str::from_utf8).transpose()?;
+    let after = after.as_deref().map(std::str::from_utf8).transpose()?;
+    let patch = crate::text_diff::compare(&change.path, before, after);
     Ok(FileDiff {
         path: change.path.clone(),
         eligibility: change.eligibility.clone(),
         confirmation: change.confirmation.clone(),
         before_version: change.before.version().cloned(),
         after_version: change.after.as_ref().and_then(BackupFile::version).cloned(),
-        added,
-        removed,
-        diff,
+        added: patch.added,
+        removed: patch.removed,
+        diff: patch.text,
     })
 }
 

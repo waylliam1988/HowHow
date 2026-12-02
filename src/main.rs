@@ -22,6 +22,7 @@ mod session;
 mod shell;
 mod store;
 mod terminal;
+mod text_diff;
 mod trajectory;
 
 use clap::Parser;
