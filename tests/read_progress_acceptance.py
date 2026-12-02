@@ -65,6 +65,8 @@ def reads():
         f = MutationFixture(mode=mode, model_handler=ReadModel, port=47845)
         try:
             (f.project/'src').mkdir()
+            (f.project/'src/.git').mkdir()
+            (f.project/'src/picture.bin').write_bytes(b'\0\xff')
             source = ''.join('pub fn measure_request() { /* target */ }\r\n' if i == 92 else f'// line {i}\r\n'
                 for i in range(1, 181))
             (f.project/'src/context.rs').write_bytes(source.encode())
@@ -77,6 +79,10 @@ def reads():
             if mode == 'position':
                 assert snapshot['runs'][-1]['state']['outcome'] == 'completed'
                 assert tools[0]['result']['matches'][0]['line'] == 92
+                assert tools[0]['result']['complete'] is True
+                assert tools[0]['result']['skipped'] == {
+                    'excluded_directory': 1, 'binary_or_non_utf8': 1,
+                }
                 result = tools[1]['result']
                 assert result['content'].startswith('pub fn measure_request') and len(result['content'].splitlines()) == 80
                 assert result['range']['end_line'] == 171 and result['next']['offset'] == 172

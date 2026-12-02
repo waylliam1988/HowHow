@@ -2,7 +2,24 @@
 use super::*;
 use crate::errors::ErrorCode;
 pub fn glob_paths(root: &Path, request: &GlobRequest) -> anyhow::Result<Value> {
-    list_paths(root, request, true, &[], None, false)
+    validate_pattern_length(&request.pattern)?;
+    let pattern = request.pattern.replace('\\', "/");
+    let pattern = pattern.strip_prefix("./").unwrap_or(&pattern);
+    let pattern = pattern.strip_suffix('/').unwrap_or(pattern);
+    let normalized = GlobRequest {
+        pattern: pattern.into(),
+        path: request.path.clone(),
+        limit: request.limit,
+    };
+    list_paths(root, &normalized, true, &[], None, false)
+}
+
+fn validate_pattern_length(pattern: &str) -> anyhow::Result<()> {
+    crate::errors::require(
+        !pattern.trim().is_empty() && pattern.len() <= 4096,
+        ErrorCode::InvalidPattern,
+        "pattern 应为 1..4096 bytes；列目录示例：{\"path\":\"src\",\"pattern\":\"*\"}",
+    )
 }
 
 pub fn list_paths(
@@ -21,11 +38,7 @@ pub fn list_paths(
         ErrorCode::InvalidLimit,
         "limit 应为 1..200",
     )?;
-    crate::errors::require(
-        !request.pattern.trim().is_empty() && request.pattern.len() <= 4096,
-        ErrorCode::InvalidPattern,
-        "pattern 应为 1..4096 bytes；列目录示例：{\"path\":\"src\",\"pattern\":\"*\"}".to_string(),
-    )?;
+    validate_pattern_length(&request.pattern)?;
     let base = resolve_path(root, &request.path)?;
     crate::errors::require(base.is_dir(), ErrorCode::WrongType, "path 必须是目录")?;
     let pattern = request.pattern.replace('\\', "/");
@@ -398,7 +411,7 @@ pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Valu
     let started = Instant::now();
     let mut matches = Vec::new();
     let mut errors = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = std::collections::BTreeMap::new();
     let mut count = 0;
     let mut scanned = 0;
     let mut scanned_bytes = 0;
@@ -444,10 +457,12 @@ pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Valu
             if entry.file_type().is_dir() {
                 walker.skip_current_dir();
             }
-            if skipped.len() < 100 {
-                skipped.push(json!({"path":relative,"reason":
-                if excluded_directory { "excluded_directory" } else { "link" }}));
-            }
+            let reason = if excluded_directory {
+                "excluded_directory"
+            } else {
+                "link"
+            };
+            *skipped.entry(reason).or_insert(0usize) += 1;
             continue;
         }
         if !metadata.is_file() {
@@ -465,9 +480,7 @@ pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Valu
         let text = match std::str::from_utf8(&bytes) {
             Ok(text) if !bytes.contains(&0) => text,
             _ => {
-                if skipped.len() < 100 {
-                    skipped.push(json!({"path":relative,"reason":"binary_or_non_utf8"}));
-                }
+                *skipped.entry("binary_or_non_utf8").or_insert(0) += 1;
                 continue;
             }
         };
@@ -495,15 +508,20 @@ pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Valu
             break;
         }
     }
-    Ok(
-        json!({"path":request.path,"pattern":request.pattern,"regex":request.regex,
-        "matches":matches,"errors":errors,"skipped":skipped,"scanned_files":scanned,
-        "complete":stopped.is_none() && errors.is_empty() && skipped.is_empty(),
-        "truncation":stopped,"next":(stopped == Some("page_limit")).then(|| json!({
+    let mut result = json!({"path":request.path,"pattern":request.pattern,"regex":request.regex,
+        "matches":matches,"errors":errors,"scanned_files":scanned,
+        "complete":stopped.is_none() && errors.is_empty(),
+        "truncation":stopped,
+        "instructions":instructions_for(root, &request.path)?});
+    if stopped == Some("page_limit") {
+        result["next"] = json!({
             "path":request.path,"pattern":request.pattern,"regex":request.regex,
-            "offset":request.offset+matches.len(),"limit":request.limit})),
-        "instructions":instructions_for(root, &request.path)?}),
-    )
+            "offset":request.offset+matches.len(),"limit":request.limit});
+    }
+    if !skipped.is_empty() {
+        result["skipped"] = json!(skipped);
+    }
+    Ok(result)
 }
 
 pub fn instructions_for(root: &Path, relative: &str) -> anyhow::Result<Value> {
@@ -611,7 +629,7 @@ pub fn tool_schemas() -> Value {
         ),
         (
             "glob",
-            "查找文件和目录。pattern 相对于 path，返回项目相对路径。* 只匹配当前层，** 可递归。模式用 /，大小写精确，省略开头的 ./ 和末尾的 /。列某目录的子项时将该目录设为 path。截断时缩小范围。",
+            "查找文件和目录。pattern 相对于 path，返回项目相对路径。* 只匹配当前层，** 可递归。模式用 /，大小写精确。列某目录的子项时将该目录设为 path。截断时缩小范围。",
             json!({"path":{"type":"string","default":"."},
                 "pattern":{"type":"string","default":"*","minLength":1,"maxLength":4096},
                 "limit":{"type":"integer","default":100,"minimum":1,"maximum":200}}),

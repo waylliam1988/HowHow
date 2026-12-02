@@ -271,13 +271,25 @@ fn glob_rejects_invalid_arguments_and_removes_old_protocol() -> anyhow::Result<(
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
     std::fs::write(root.join("file.txt"), "")?;
+    std::fs::create_dir(root.join("src"))?;
+    for (alias, pattern) in [
+        ("./**/*.txt", "**/*.txt"),
+        ("src/", "src"),
+        ("./src/", "src"),
+    ] {
+        assert_eq!(
+            glob_result(&root, json!({"pattern":alias}))?,
+            glob_result(&root, json!({"pattern":pattern}))?
+        );
+    }
     for pattern in [
         "",
         " ",
         "[",
         "../*.rs",
-        "./**/*.rs",
-        "src/",
+        "./",
+        "src//",
+        "././src",
         "src//*.rs",
         "/src/*",
         "C:\\src\\*",
@@ -704,6 +716,42 @@ async fn create_delete_and_backup_failure_have_truthful_outcomes() -> anyhow::Re
 fn mutation_aliases_are_finite_and_conflicts_are_rejected() {
     let request = r#"{"filePath":"a","edits":{"oldText":"x","newText":"y"}}"#;
     assert!(decode_tool_args("edit", request).is_ok());
+    let (ToolRequest::Mutation(MutationRequest::Edit(edit)), repairs) =
+        decode_tool_args("edit", r#"{"path":"a","old_string":"x","new_string":""}"#).unwrap()
+    else {
+        panic!("expected edit")
+    };
+    let replacements = edit.replacements.unwrap();
+    assert_eq!(replacements[0].old_string, "x");
+    assert_eq!(replacements[0].new_string, "");
+    assert!(matches!(
+        repairs.as_slice(),
+        [ArgumentRepair::SingleReplacement]
+    ));
+    for (request, code) in [
+        (r#"{"path":"a","old_string":"x"}"#, "InvalidReplacement"),
+        (
+            r#"{"path":"a","old_string":"x","new_string":7}"#,
+            "InvalidReplacement",
+        ),
+        (
+            r#"{"path":"a","old_string":"x","new_string":"y","content":"z"}"#,
+            "ArgumentConflict",
+        ),
+        (
+            r#"{"path":"a","old_string":"x","new_string":"y","edits":[]}"#,
+            "ArgumentConflict",
+        ),
+        (
+            r#"{"path":"a","old_string":"x","new_string":"y","replacements":[]}"#,
+            "ArgumentConflict",
+        ),
+    ] {
+        assert_eq!(
+            error_result(&decode_tool_args("edit", request).unwrap_err())["error"]["code"],
+            code
+        );
+    }
     let request = r#"{"path":"a","replacements":"[{\"old_string\":\"x\",\"new_string\":\"y\"}]"}"#;
     assert!(decode_tool_args("edit", request).is_ok());
     assert!(decode_tool_args("edit", r#"{"path":"a","edits":[],"replacements":[]}"#).is_err());
@@ -779,6 +827,40 @@ fn decode_is_finite_and_search_does_not_hide_errors() -> anyhow::Result<()> {
         },
     )?;
     assert_eq!(literal["matches"][0]["line"], 1);
+    Ok(())
+}
+
+#[test]
+fn search_distinguishes_filtered_entries_pagination_and_read_errors() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    std::fs::create_dir(root.join(".git"))?;
+    std::fs::write(root.join(".git/ignored"), "hit")?;
+    for index in 0..105 {
+        std::fs::write(root.join(format!("image-{index}.bin")), b"\0\xff")?;
+    }
+    std::fs::write(root.join("sample"), "hit\nhit\n")?;
+    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?);
+    let complete = search(json!({"pattern":"hit"}))?;
+    assert_eq!(complete["complete"], true);
+    assert_eq!(complete["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        complete["skipped"],
+        json!({"excluded_directory":1,"binary_or_non_utf8":105})
+    );
+    assert_eq!(search(json!({"pattern":"absent"}))?["complete"], true);
+    let page = search(json!({"pattern":"hit","limit":1}))?;
+    assert_eq!(page["complete"], false);
+    assert_eq!(page["truncation"], "page_limit");
+    let last = search(page["next"].clone())?;
+    assert_eq!(last["matches"][0]["line"], 2);
+    assert_eq!(last["complete"], true);
+    assert!(last.get("next").is_none());
+    let large = std::fs::File::create(root.join("too-large"))?;
+    large.set_len(MAX_FILE_BYTES as u64 + 1)?;
+    let incomplete = search(json!({"pattern":"hit","path":"too-large"}))?;
+    assert_eq!(incomplete["complete"], false);
+    assert_eq!(incomplete["errors"].as_array().unwrap().len(), 1);
     Ok(())
 }
 

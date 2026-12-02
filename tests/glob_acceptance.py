@@ -10,12 +10,12 @@ from mutation_acceptance import MutationFixture
 CALLS = [
     ('root', 'glob', {}),
     ('children', 'glob', {'path': 'src'}),
-    ('recursive', 'glob', {'pattern': '**/*.rs'}),
-    ('directory', 'glob', {'pattern': 'src'}),
+    ('recursive', 'glob', {'pattern': './**/*.rs'}),
+    ('directory', 'glob', {'pattern': 'src/'}),
     ('descendants', 'glob', {'pattern': 'src/**'}),
     ('limited', 'glob', {'path': 'src', 'pattern': '**', 'limit': 1}),
     ('empty', 'glob', {'pattern': '**/*.missing'}),
-    ('invalid', 'glob', {'pattern': './**/*.rs'}),
+    ('invalid', 'glob', {'pattern': '../*.rs'}),
     ('removed', 'list_dir', {}),
 ]
 
@@ -82,7 +82,7 @@ def verify_http(fixture):
     assert results['limited']['truncation'] == ['result_limit']
     assert results['empty']['entries'] == [] and results['empty']['complete'] is True
     assert results['invalid']['error']['code'] == 'InvalidPattern'
-    assert '前导 ./' in results['invalid']['error']['message']
+    assert '../' in results['invalid']['error']['message']
     assert results['removed']['error']['code'] == 'UnknownTool'
     assert results['read-discovered']['content'] == '// 中文结果\n'
     assert len(snapshot['read_references']) == 1

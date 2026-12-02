@@ -201,6 +201,27 @@ pub fn decode_tool_args(
             repairs.push(ArgumentRepair::DecimalInteger { field: key.into() });
         }
     }
+    if name == "edit" && (map.contains_key("old_string") || map.contains_key("new_string")) {
+        crate::errors::require(
+            !["content", "replacements", "edits"]
+                .iter()
+                .any(|key| map.contains_key(*key)),
+            ErrorCode::ArgumentConflict,
+            "顶层 old_string/new_string 不能与 content、replacements 或 edits 同时提供",
+        )?;
+        let (old, new) = (map.remove("old_string"), map.remove("new_string"));
+        let (Some(Value::String(old)), Some(Value::String(new))) = (old, new) else {
+            return Err(crate::errors::error(
+                ErrorCode::InvalidReplacement,
+                "顶层 old_string 和 new_string 必须同时提供，且均为字符串",
+            ));
+        };
+        map.insert(
+            "replacements".into(),
+            json!([{"old_string":old,"new_string":new}]),
+        );
+        repairs.push(ArgumentRepair::SingleReplacement);
+    }
     if let Some(edits) = map.remove("edits") {
         crate::errors::require(
             !map.contains_key("replacements"),
