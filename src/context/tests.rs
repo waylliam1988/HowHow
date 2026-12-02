@@ -203,6 +203,192 @@ fn summary(text: &str, finish: &str) -> provider::Generation {
     }
 }
 
+fn mutation_message(
+    run: &session::RunId,
+    tool: &str,
+    status: &str,
+    path: &str,
+) -> session::Message {
+    let mut message =
+        session::Message::user(session::MessageId::new(), run.clone(), "".into(), false);
+    message.role = session::Role::Assistant;
+    message.finish_reason = Some("tool_calls".into());
+    message.blocks_mut()[0].content = session::BlockContent::Tool {
+        call_id: message.id.0.clone(),
+        name: tool.into(),
+        arguments: json!({"path": path}).to_string(),
+        state: session::ToolState::Ok,
+        output_id: None,
+        timing: None,
+        result: Some(json!({"status": status, "path": path})),
+    };
+    message
+}
+
+fn checkpoint(
+    data: &mut session::Session,
+    run: &session::RunId,
+    source_ids: Vec<session::MessageId>,
+) {
+    let mut message = session::Message::user(
+        session::MessageId::new(),
+        run.clone(),
+        "saved summary".into(),
+        false,
+    );
+    message.role = session::Role::Summary;
+    data.projection.checkpoints.push(ContextCheckpoint {
+        summary_id: message.id.clone(),
+        source_ids,
+    });
+    data.messages.push(message);
+}
+
+fn projected_checkpoint(data: &session::Session, run: &session::RunId) -> String {
+    let wire = build_messages(data, run, "", "", true);
+    let span = closed_spans(data)
+        .into_iter()
+        .find(|span| span.checkpoint.is_some())
+        .expect("checkpoint");
+    assert!(wire.contains(&span.wire[0]));
+    span.wire[0]["content"].as_str().expect("text").to_owned()
+}
+
+#[test]
+fn merged_checkpoint_projects_successful_mutations_once() -> anyhow::Result<()> {
+    let (mut data, run, _) = fixture();
+    let mut failed = mutation_message(&run, "write_file", "created", "failed.txt");
+    if let session::BlockContent::Tool { state, .. } = &mut failed.blocks_mut()[0].content {
+        *state = session::ToolState::Error;
+    }
+    data.messages = vec![
+        mutation_message(&run, "write_file", "created", "a.txt"),
+        mutation_message(&run, "edit", "modified", "a.txt"),
+        mutation_message(&run, "write_file", "created", "b.txt"),
+        mutation_message(&run, "delete_file", "deleted", "b.txt"),
+        mutation_message(&run, "edit", "unchanged", "unchanged.txt"),
+        mutation_message(&run, "run", "modified", "shell.txt"),
+        failed,
+    ];
+    let all_ids: Vec<_> = data
+        .messages
+        .iter()
+        .map(|message| message.id.clone())
+        .collect();
+    checkpoint(&mut data, &run, all_ids[..2].to_vec());
+    checkpoint(&mut data, &run, all_ids[2..].to_vec());
+    data.messages.push(session::Message::user(
+        session::MessageId::new(),
+        run.clone(),
+        "Keep going".into(),
+        false,
+    ));
+    let selection = select_range(&data, &closed_spans(&data), 2, true).expect("merge");
+    assert_eq!(selection.replaced_summaries.len(), 2);
+    assert_eq!(selection.source, "saved summary\n\nsaved summary");
+    stage_summary(
+        &mut data,
+        &run,
+        &selection,
+        &summary("merged notes", "stop"),
+    )?;
+    let text = projected_checkpoint(&data, &run);
+    assert_eq!(text.matches("已压缩历史中的文件操作").count(), 1);
+    assert!(text.ends_with("\na.txt：修改\nb.txt：删除"), "{text}");
+    assert_eq!(
+        data.messages.last().expect("summary").text(),
+        "merged notes"
+    );
+    Ok(())
+}
+
+#[test]
+fn checkpoint_ledger_reflects_undo_after_compaction_and_later_edits() {
+    let (mut data, older, _) = fixture();
+    let mut newer = data.runs[0].clone();
+    newer.id = session::RunId::new();
+    let newer_id = newer.id.clone();
+    data.runs.push(newer);
+    data.messages = vec![
+        mutation_message(&older, "edit", "modified", "a.txt"),
+        mutation_message(&newer_id, "edit", "modified", "a.txt"),
+        mutation_message(&newer_id, "edit", "modified", "b.txt"),
+        mutation_message(&newer_id, "delete_file", "deleted", "c.txt"),
+    ];
+    let ids = data
+        .messages
+        .iter()
+        .map(|message| message.id.clone())
+        .collect();
+    checkpoint(&mut data, &newer_id, ids);
+    assert!(
+        projected_checkpoint(&data, &newer_id).ends_with("\na.txt：修改\nb.txt：修改\nc.txt：删除")
+    );
+    data.runs[1].undo = Some(crate::run_backup::UndoReport {
+        outcome: crate::run_backup::UndoOutcome::Partial,
+        restored: vec!["a.txt".into(), "b.txt".into()],
+        conflicts: Vec::new(),
+        failed: vec![crate::run_backup::UndoProblem {
+            path: "c.txt".into(),
+            reason: "I/O".into(),
+        }],
+    });
+    let updated = projected_checkpoint(&data, &newer_id);
+    assert!(
+        updated.ends_with("\na.txt：曾修改（较晚操作已撤回）\nb.txt：修改已撤回\nc.txt：删除"),
+        "{updated}"
+    );
+
+    let later = mutation_message(&session::RunId::new(), "edit", "modified", "b.txt");
+    data.projection.checkpoints[0]
+        .source_ids
+        .push(later.id.clone());
+    data.messages.push(later);
+    let updated = projected_checkpoint(&data, &newer_id);
+    assert!(
+        updated.ends_with("\na.txt：曾修改（较晚操作已撤回）\nb.txt：修改\nc.txt：删除"),
+        "{updated}"
+    );
+}
+
+#[test]
+fn checkpoint_ledger_prioritizes_recent_files_and_bounds_utf8_size() {
+    let (mut data, run, _) = fixture();
+    let oversized = "测".repeat(400);
+    data.messages = (0..20)
+        .map(|index| mutation_message(&run, "write_file", "created", &format!("a-{index:02}.txt")))
+        .chain([
+            mutation_message(&run, "write_file", "created", "z-new.txt"),
+            mutation_message(&run, "write_file", "created", &oversized),
+        ])
+        .collect();
+    let ids = data
+        .messages
+        .iter()
+        .map(|message| message.id.clone())
+        .collect();
+    let boundary = data.messages[20].id.clone();
+    checkpoint(&mut data, &run, ids);
+    data.experience.origin = Some(crate::experience::Origin {
+        session_id: session::SessionId::new(),
+        message_id: boundary.clone(),
+        title: "parent".into(),
+        inherited_through: Some(boundary),
+    });
+    let text = projected_checkpoint(&data, &run);
+    let ledger = text
+        .strip_prefix("Current project state:\nsaved summary")
+        .expect("prefix");
+    assert!(ledger.len() <= 1024);
+    assert!(!ledger.contains("a-00.txt"));
+    assert!(!ledger.contains(&oversized));
+    assert!(
+        ledger.ends_with("\nz-new.txt：曾创建（继承回执）\n其余 6 项省略"),
+        "{ledger}"
+    );
+    assert_eq!(text, projected_checkpoint(&data, &run));
+}
+
 #[test]
 fn forced_compaction_keeps_current_input_and_accepts_a_smaller_context() -> anyhow::Result<()> {
     let (mut data, run, connection) = fixture();
