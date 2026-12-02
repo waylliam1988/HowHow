@@ -275,7 +275,15 @@ export function createHistory({ onOpen, getSessionId, canRead, onAddProject, onN
       root.dataset.status = archived(next) ? 'idle' : status.dot; root.ariaDescription = archived(next) ? archivedHint : status.label;
       root.style.setProperty('--howhow-workspace-indent', `${depth * 16}px`); root.draggable = !next.blank && !archived(next) && search.kind === 'closed';
       setText(titleText, next.title); actions.hidden = next.blank;
-      slot.replaceChildren(); if (!next.blank && !archived(next) && status.dot !== 'idle') slot.append(stateDot(status.dot));
+      const nextDot = next.blank || archived(next) ? 'idle' : status.dot;
+      const currentDot = slot.firstElementChild?.getAttribute('data-state') ?? 'idle';
+      if (currentDot !== nextDot) {
+        if (nextDot === 'idle') {
+          slot.replaceChildren();
+        } else {
+          slot.replaceChildren(stateDot(nextDot));
+        }
+      }
       setText(time, status.trailing ?? (next.blank || !next.updated_ms ? '' : timeLabel(next.updated_ms, now))); time.hidden = next.blank;
       time.classList.toggle('workspace-timestamp', !status.trailing);
       resting.querySelector('.workspace-pinIndicator')?.remove();

@@ -79,6 +79,8 @@ def main():
             page.wait_for_function("() => document.querySelector('#draft').innerText === ''")
             snapshot = client.snapshot(sid)
             run = snapshot["runs"][-1]["id"]
+            running_icon = page.locator(f'.workspace-sessionRow[data-session-id="{sid}"] .command-state-ring')
+            initial_icon = running_icon.element_handle()
             scroller = page.locator("#scroller")
             scroller.evaluate("e=>{e.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true}));e.scrollTop=100;e.dispatchEvent(new Event('scroll'));}")
             page.wait_for_timeout(100)
@@ -100,6 +102,7 @@ def main():
             withdrawn = str(uuid.uuid4())
             client.call(f"/api/runs/{run}/steering", {"client_message_id": withdrawn, "text": "待撤回的原文"})
             page.wait_for_selector(".pending-caption button")
+            assert initial_icon.evaluate("node => node.isConnected"), "session updates must keep the running icon mounted"
             assert draft.inner_text() == original_draft
             assert selection == page.evaluate("() => ({offset:getSelection().focusOffset,text:getSelection().focusNode?.textContent})")
             checks.append({"check": "SSE 更新保留草稿 DOM、焦点与选区"})
@@ -144,6 +147,8 @@ def main():
             MockModel.release.set()
             final = client.wait_finished(sid)
             page.wait_for_selector(".row-root[data-state='ok']")
+            expect(running_icon).to_have_count(0)
+            checks.append({"check": "生成中保留同一个侧栏旋转图标，结束后移除"})
             assert next(message for message in final["messages"] if message["id"] == withdrawn)["delivery"]["kind"] == "withdrawn"
             assert next(message for message in final["messages"] if message["id"] == included)["delivery"] == {"kind": "included", "step": 2}, final['runs'][-1]
             assert "这条补充应带入下一步" in json.dumps(MockModel.requests[-1], ensure_ascii=False)
