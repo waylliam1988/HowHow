@@ -65,7 +65,6 @@ export function createAttachments({getSession,notify,changed}){
   /** @type {string | null | undefined} */ let session;
   /** @type {Session | null | undefined} */ let snapshot;
   const rail=element('div','howhow-attachment-rail');rail.ariaLabel='待发送附件';requiredElement('.input-card').prepend(rail);
-  const input=element('input');input.type='file';input.multiple=true;input.hidden=true;requiredElement('.input-tools').append(input);
   /** @param {string} id @param {string[]} ids */
   function persist(id,ids){localStorage.setItem(draftKey(id),JSON.stringify([...new Set(ids)]));}
   function draw(){rail.replaceChildren();if(!session){rail.hidden=true;return;}const ids=draft(session);const records=ids.map(id=>snapshot?.experience?.attachments?.find(file=>file.id===id)).filter(record => record !== undefined);
@@ -98,7 +97,6 @@ export function createAttachments({getSession,notify,changed}){
       const record={id:crypto.randomUUID(),sessionId:own,name:file.name,blob:file,state:'pending'};uploads.set(record.id,record);try{await stored('put',record);void upload(record);}catch(error){record.state='failed';record.error=`附件缓存失败：${errorMessage(error)}`;draw();}
     }
   }
-  input.addEventListener('change',()=>{void add([...(input.files ?? [])]);input.value='';});
   const card=requiredElement('.input-card');let depth=0;const drop=element('div','howhow-attachment-drop','拖放文件或图片到此处');drop.hidden=true;card.append(drop);
   card.addEventListener('dragenter',event=>{if(!event.dataTransfer?.types.includes('Files'))return;event.preventDefault();depth++;drop.hidden=false;});card.addEventListener('dragover',event=>{if(event.dataTransfer?.types.includes('Files'))event.preventDefault();});card.addEventListener('dragleave',()=>{depth=Math.max(0,depth-1);if(!depth)drop.hidden=true;});card.addEventListener('drop',event=>{depth=0;drop.hidden=true;if(event.dataTransfer?.files.length){event.preventDefault();void add([...event.dataTransfer.files]);}});
   requiredElement('#draft').addEventListener('paste',event=>{const images=[...(event.clipboardData?.items ?? [])].filter(item=>item.kind==='file').map(item=>item.getAsFile()).filter(file => file !== null);if(images.length){event.preventDefault();event.stopImmediatePropagation();void add(images);}},true);
@@ -110,14 +108,14 @@ export function createAttachments({getSession,notify,changed}){
       void upload(row);
     }
   }).catch(/** @param {unknown} error */ (error)=>notify(`附件缓存不可用：${errorMessage(error)}`));
-  return {pickFiles:()=>input.click(),ids:()=>session?draft(session):[],ready:()=>![...uploads.values()].some(file=>file.sessionId===session&&!['uploaded','removed'].includes(file.state)),
+  return {ids:()=>session?draft(session):[],ready:()=>![...uploads.values()].some(file=>file.sessionId===session&&!['uploaded','removed'].includes(file.state)),
     close(){session=null;snapshot=null;draw();},
     /** @param {Session} next */
     update(next){session=next.id;snapshot=next;for(const row of uploads.values())if(row.meta&&row.sessionId===session&&!snapshot.experience?.attachments?.some(file=>file.id===row.id))snapshot={...snapshot,experience:{...snapshot.experience,attachments:[...(snapshot.experience?.attachments??[]),row.meta]}};draw();},
     /** @param {string} id @param {string[]} ids */
     accepted(id,ids){persist(id,draft(id).filter(value=>!ids.includes(value)));for(const key of ids)uploads.delete(key);if(session===id)draw();},
     /** @param {string} id @param {string} message */
-    async restore(id,message){const data=await request(wire.session, `/api/sessions/${id}`);persist(id,[...draft(id),...(data.experience?.message_attachments?.[message]??[])]);if(session===id){snapshot=data;draw();}},add,
+    async restore(id,message){const data=await request(wire.session, `/api/sessions/${id}`);persist(id,[...draft(id),...(data.experience?.message_attachments?.[message]??[])]);if(session===id){snapshot=data;draw();}},
   };
 }
 

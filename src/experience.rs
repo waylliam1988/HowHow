@@ -62,8 +62,6 @@ pub struct Origin {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Conversation {
-    #[serde(default)]
-    pub message_references: HashMap<String, Vec<crate::references::Reference>>,
     pub origin: Option<Origin>,
     pub profile_id: Option<String>,
     pub permission: Option<PermissionPreset>,

@@ -472,7 +472,7 @@ class Sessions(ExperienceCase):
             browser.close()
 
     def test_edge_integrated_experience(self):
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import expect, sync_playwright
         # Real mutation supplies tracked diffs and tool timing records.
         self.f.mode='mutation';self.start();self.c.wait_finished(self.sid)
         trajectory = self.c.call(f'/api/sessions/{self.sid}/trajectory')
@@ -510,10 +510,10 @@ class Sessions(ExperienceCase):
             handle=page.locator('[data-width-handle="right"]');handle.focus();handle.press('ArrowRight');self.assertIsNotNone(page.evaluate('JSON.parse(localStorage.getItem("howhow.preferences")).width'))
 
             page.locator('#collapse-history').click();page.wait_for_timeout(250)
-            # @ candidates insert a reference chip, F5 preserves the original token.
-            draft=page.locator('#draft');draft.fill('@data');page.wait_for_selector('.howhow-input-assist');page.locator('.howhow-input-assist button').filter(has_text='folder/data.txt').first.click()
-            self.assertEqual(draft.locator('[data-reference-token]').count(),1)
-            page.reload();page.wait_for_selector('#draft [data-reference-token]')
+            draft = page.locator('#draft')
+            draft.fill('Look at folder/data.txt')
+            page.reload()
+            expect(draft).to_have_text('Look at folder/data.txt')
             # File previews go through actual authenticated sandboxed resource endpoints.
             def open_file(path,line=None):
                 page.evaluate('detail=>document.dispatchEvent(new CustomEvent("howhow-open-file",{detail}))',{'path':path,'line':line})

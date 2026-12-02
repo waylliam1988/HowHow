@@ -40,7 +40,7 @@
 ## 2. 核心设计底线（改动时不要破坏）
 
 1. **持久化先于副作用**：文件工具写项目前，必须先原子落盘 `.before` 备份并将 `Confirmation::Unknown` 写入 SQLite；崩溃重启绝不猜测或重放未确认操作。
-2. **人看 ≠ 模型授权**：文件预览、`@` 引用、历史 `read_output` 绝不注册模型 `read_reference`，不能绕过本轮读取与版本校验直接修改文件。
+2. 模型修改文件前须在本轮通过 `read_file` 取得 `read_reference` 并通过版本校验。文件预览和历史 `read_output` 不授予该权限。
 3. **命令精确许可仅存内存**：本会话允许的精确命令绑定项目、会话、脚本原文、规范 `cwd` 与解释器版本，不写入数据库，服务重启即失效。
 4. **严格本地边界**：HTTP 中间件校验 `127.0.0.1` / `localhost` 的 `Host`、`Origin`、`Sec-Fetch-Site` 与随机 `X-HowHow-Token`；默认 CSP 限制 `img-src 'self' data: blob:`；HTML 预览走独立 `sandbox allow-scripts` 响应头；模型连接默认仅允许本机或局域网私有 IP。
 5. **外部修改绝不硬覆盖**：单轮 Undo 前必须预检全部受影响路径；检测到外部改动即标记 `externally_modified` 并拒绝自动覆盖。

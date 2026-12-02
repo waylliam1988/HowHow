@@ -4,13 +4,15 @@ from .support import ExperienceCase, identity, wait_for
 
 
 class QuestionsAndQueue(ExperienceCase):
-    def test_queue_edit_stop_restart_and_pending_reference_edit(self):
+    def test_queue_edit_stop_restart_and_pending_steering_edit(self):
         self.f.mode='hold';run=self.start();self.assertTrue(self.f.at_final.wait(5))
         sid=self.sid;queued=identity();steering=identity()
         self.c.call(f'/api/sessions/{sid}/queue',{'id':queued,'text':'before','attachments':[]})
         self.c.call(f'/api/sessions/{sid}/queue/{queued}',{'action':'edit','text':'after'},'PUT')
         self.c.call(f'/api/runs/{run}/steering',{'client_message_id':steering,'text':'old'})
-        self.c.call(f'/api/runs/{run}/steering/{steering}/edit',{'id':steering,'text':'look @file("folder/data.txt")','attachments':[]},'PUT')
+        edited = self.c.call(f'/api/runs/{run}/steering/{steering}/edit',
+                             {'id': steering, 'text': 'look at folder/data.txt', 'attachments': []}, 'PUT')
+        self.assertEqual(edited['blocks'][0]['text'], 'look at folder/data.txt')
         self.c.call(f'/api/runs/{run}/steering/{steering}/withdraw',{})
         self.error(f'/api/runs/{run}/steering/{steering}/edit',{'id':steering,'text':'cannot','attachments':[]},'PUT','AlreadyIncluded')
         self.c.call(f'/api/runs/{run}/stop',{})
@@ -30,6 +32,9 @@ class QuestionsAndQueue(ExperienceCase):
         self.c.wait_finished(self.sid)
         expected = {'glob', 'grep', 'read_file', 'read_output', 'write_file', 'edit', 'delete_file', 'run', 'ask_user_question'}
         self.assertEqual({row['function']['name'] for row in self.f.requests[-1]['tools']}, expected)
+        full_system = self.f.requests[-1]['messages'][0]['content']
+        self.assertIn('按当前权限策略自动放行或请求审批', full_system)
+        self.assertIn('文件变化后重读', full_system)
         self.c.call(f'/api/sessions/{self.sid}/permission', 'read_only', 'PUT')
         self.f.mode = 'readonly-guard'
         self.start()
@@ -38,9 +43,14 @@ class QuestionsAndQueue(ExperienceCase):
         self.assertEqual({row['function']['name'] for row in request['tools']},
                          expected - {'run', 'write_file', 'edit', 'delete_file'})
         system = next(message['content'] for message in request['messages'] if message['role'] == 'system')
-        self.assertIn('只读', system)
-        for forbidden in ('PowerShell', 'write_file', 'delete_file', 'timeout_seconds'):
+        self.assertIn('只读权限，可读取、分析和向用户提问', system)
+        self.assertEqual(system, system.strip())
+        self.assertNotIn('\n\n', system)
+        for forbidden in ('PowerShell', 'write_file', 'delete_file', 'timeout_seconds', '编辑用原文'):
             self.assertNotIn(forbidden, system)
+        descriptions = {row['function']['name']: row['function']['description'] for row in request['tools']}
+        self.assertIn('UTF-8 字节', descriptions['read_output'])
+        self.assertIn('按行', descriptions['read_file'])
         errors = [block['result']['error']['code'] for message in done['messages']
                   for block in message['blocks'] if block['kind'] == 'tool']
         self.assertEqual(errors, ['ReadOnly', 'ReadOnly', 'UnknownTool'])
@@ -266,17 +276,19 @@ class QuestionsAndQueue(ExperienceCase):
         self.error(f'/api/sessions/{self.sid}/questions/{question["id"]}',{'answers': [{'selected': [], 'custom': 'late'}]},'PUT','QuestionClosed')
         self.assertEqual(len(self.f.requests),count)
 
-    def test_reference_retry_is_immutable(self):
-        self.f.mode='hold';mid=identity();text='read @file("folder/data.txt")'
+    def test_mention_syntax_is_plain_message_text_on_retry(self):
+        self.f.mode='hold';mid=identity()
+        text = '@file("missing.txt") @folder("missing-folder") @session("missing-session")'
         run=self.c.call(f'/api/sessions/{self.sid}/runs',{'client_message_id':mid,'text':text})['run_id']
         self.assertTrue(self.f.at_final.wait(5))
-        (self.f.project/'folder'/'data.txt').unlink()
+        user = next(message for message in self.f.requests[-1]['messages'] if message['role'] == 'user')
+        self.assertEqual(user['content'], text)
         self.assertEqual(self.c.call(f'/api/sessions/{self.sid}/runs',{'client_message_id':mid,'text':text})['run_id'],run)
         self.c.call(f'/api/runs/{run}/stop',{})
         self.assertEqual(self.c.wait_finished(self.sid)['runs'][-1]['state']['outcome'],'cancelled')
         self.assertFalse(self.c.snapshot(self.sid)['read_references'])
 
-    def test_slash_completion_and_inline_queue(self):
+    def test_plain_composer_text_and_inline_queue(self):
         from playwright.sync_api import expect, sync_playwright
 
         png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCZkAAAAASUVORK5CYII='
@@ -289,7 +301,7 @@ class QuestionsAndQueue(ExperienceCase):
                 'id': attachment_id, 'name': name, 'data': encoded,
             })
         self.f.mode = 'hold'
-        self.start('Hold while testing the queue')
+        run = self.start('Hold while testing the queue')
         self.assertTrue(self.f.at_final.wait(5))
 
         with sync_playwright() as playwright:
@@ -299,30 +311,16 @@ class QuestionsAndQueue(ExperienceCase):
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.goto(self.c.url)
             draft = page.locator('#draft[contenteditable=true]')
-            commands = page.get_by_role('listbox', name='命令候选')
-            page.get_by_role('button', name='添加文件或调用指令').click()
-            expect(commands.get_by_role('option', name='添加文件或图片')).to_be_visible()
-            page.keyboard.press('Escape')
-            expect(commands).to_be_hidden()
-            for key in ('Shift+Tab', 'Escape'):
-                draft.fill('/files')
-                expect(commands).to_be_visible()
-                draft.press(key)
-                expect(commands).to_be_hidden()
-                expect(draft).to_be_focused()
-                expect(draft).to_have_text('/files')
-            for key in ('Tab', 'Enter'):
-                draft.fill('/files')
-                expect(commands.get_by_role('option')).to_have_count(1)
-                draft.press(key)
-                expect(commands).to_be_hidden()
-                expect(draft).to_have_text('')
-                expect(page.locator('.howhow-file-browser')).to_be_visible()
-            draft.fill('/no-such-command')
-            expect(commands).to_be_visible()
-            draft.press('Tab')
-            expect(commands).to_be_hidden()
-            expect(draft).not_to_be_focused()
+            expect(page.get_by_role('button', name='添加文件或调用指令')).to_have_count(0)
+            for text in ('/files', '@data'):
+                draft.fill(text)
+                expect(draft).to_have_text(text)
+                expect(page.get_by_role('listbox', name='命令候选')).to_have_count(0)
+                expect(page.get_by_role('listbox', name='引用候选')).to_have_count(0)
+                with page.expect_response(lambda response: response.url.endswith(f'/api/runs/{run}/steering')) as sent:
+                    page.get_by_role('button', name='插话发送').click()
+                self.assertTrue(sent.value.ok)
+                self.assertEqual(sent.value.request.post_data_json['text'], text)
 
             queue = f'/api/sessions/{self.sid}/queue'
             queued = self.c.call(queue, {

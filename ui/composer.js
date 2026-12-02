@@ -434,13 +434,6 @@ export function createComposer({ getSession, onSubmitted, onRunState, onDraftRes
     insert(value) {
       if (!currentSessionId) return; capture();const record=load(currentSessionId);record.text+=(record.text?'\n':'')+value;showText(record.text);persist(currentSessionId);updateControls();void save(currentSessionId).catch(/** @param {unknown} error */ (error) =>notify(errorMessage(error)));draft.focus();
     },
-    /** @param {string} marker @param {string} value */
-    complete(marker, value) {
-      if (!currentSessionId) return;
-      const before=beforeCaret(draft);if(before===null||!before.endsWith(marker))return;
-      const all=text();const start=before.length-marker.length;const next=all.slice(0,start)+value+all.slice(before.length);
-      renderReferenceText(draft,next);placeCaret(draft,start+value.length);capture();updateControls();void save(currentSessionId).catch(/** @param {unknown} error */ (error) =>notify(errorMessage(error)));
-    },
     stop: stopRun,
     restore: restoreSteeringToDraft,
     focus() { draft.focus(); },

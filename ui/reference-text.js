@@ -6,13 +6,10 @@ function quoteToken(encoded, token) {
   const value = storedValue(encoded, string);
   return value === undefined ? token : value.split('\n').map(line => '> ' + line).join('\n');
 }
-const pattern = /@(file|folder|session|quote)\(("(?:[^"\\]|\\.)*")\)/g;
+const pattern = /@quote\(("(?:[^"\\]|\\.)*")\)/g;
 /** @param {string} text */
 export function textForSubmission(text) {
-  return text.replaceAll(pattern, (token, /** @type {unknown} */ kind, /** @type {unknown} */ value) => {
-    if (kind === 'quote' && typeof value === 'string') return quoteToken(value, token);
-    return token;
-  });
+  return text.replaceAll(pattern, (token, /** @type {string} */ value) => quoteToken(value, token));
 }
 /** @param {HTMLElement} host */
 export function referenceText(host) {
@@ -28,12 +25,15 @@ export function renderReferenceText(host,text) {
   host.replaceChildren();let end=0;
   for(const match of text.matchAll(pattern)){
     host.append(document.createTextNode(text.slice(end,match.index)));
-    const chip=element('span','howhow-reference-chip');chip.contentEditable='false';chip.dataset.referenceToken=match[0];chip.dataset.referenceKind=match[1];
-    const name = storedValue(match[2] ?? null, string);
+    const name = storedValue(match[1] ?? null, string);
     if (name === undefined) {
       host.append(match[0]); end = match.index + match[0].length; continue;
     }
-    chip.textContent=match[1]==='session'?'对话引用':match[1]==='quote'?`引用 · ${(name.trim().split(/\s*\n\s*/)[0] ?? '').slice(0,48)}`:name;
+    const chip = element('span', 'howhow-reference-chip');
+    chip.contentEditable = 'false';
+    chip.dataset.referenceToken = match[0];
+    chip.dataset.referenceKind = 'quote';
+    chip.textContent = `引用 · ${(name.trim().split(/\s*\n\s*/)[0] ?? '').slice(0,48)}`;
     chip.title=name;host.append(chip);end=match.index+match[0].length;
   }
   host.append(document.createTextNode(text.slice(end)));

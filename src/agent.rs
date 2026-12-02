@@ -37,7 +37,6 @@ async fn start_run_inner(
     text: String,
     retry: Option<session::RunId>,
 ) -> anyhow::Result<session::RunId> {
-    let references = crate::references::prepare(&app, &handle, &id.0, &text).await?;
     let owner = handle.owner.lock().await;
     anyhow::ensure!(
         !app.shutdown.is_cancelled(),
@@ -123,11 +122,6 @@ async fn start_run_inner(
     }
     let run_id = session::RunId::new();
     let mut next = owner.clone();
-    if !references.is_empty() {
-        next.experience
-            .message_references
-            .insert(id.0.clone(), references);
-    }
     if next.experience.permission.is_none() {
         next.experience.permission = Some(settings.permission);
     }

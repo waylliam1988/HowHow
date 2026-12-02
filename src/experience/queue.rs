@@ -86,22 +86,6 @@ async fn update_queue(
     Json(action): Json<QueueAction>,
 ) -> ApiResult {
     let handle = app.session(&id).await?;
-    let prepared = if matches!(action, QueueAction::Steer { .. }) {
-        let text = handle
-            .owner
-            .lock()
-            .await
-            .experience
-            .queue
-            .iter()
-            .find(|item| item.id == message)
-            .map(|item| item.text.clone())
-            .ok_or_else(|| anyhow::anyhow!("MessageNotFound: 排队消息不存在"))?;
-        let references = crate::references::prepare(&app, &handle, &message, &text).await?;
-        Some((text, references))
-    } else {
-        None
-    };
     let mut owner = handle.owner.lock().await;
     let mut next = owner.clone();
     let item = next
@@ -131,8 +115,7 @@ async fn update_queue(
         QueueAction::Remove => item.state = QueueState::Removed,
         QueueAction::Resume => item.state = QueueState::Pending,
         QueueAction::Steer { run_id } => {
-            let (text, references) = prepared.expect("steering references");
-            crate::errors::require(item.text == text, "Conflict: 排队消息已经编辑，请重试")?;
+            let text = item.text.clone();
             let attachments = item.attachments.clone();
             item.state = QueueState::Included {
                 run_id: run_id.clone(),
@@ -141,10 +124,7 @@ async fn update_queue(
             next.submit_steering(&run_id, session::MessageId(message.clone()), text)?;
             next.experience
                 .message_attachments
-                .insert(message.clone(), attachments);
-            next.experience
-                .message_references
-                .insert(message, references);
+                .insert(message, attachments);
             app.publish(&handle, &next).await?;
             *owner = next;
             return Ok(Json(result));

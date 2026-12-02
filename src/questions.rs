@@ -69,7 +69,7 @@ pub fn decode(arguments: &str) -> anyhow::Result<Vec<Item>> {
 pub fn schema() -> Value {
     json!({"type":"function","function":{
         "name":TOOL_NAME,
-        "description":"用清楚的话询问会影响目标、改动范围或交付物的决定。一次可问多个彼此独立的问题。有推荐方案时放在首位并简短注明理由。提交前会等待用户处理；跳过表示用户未作决定。单独调用此工具。",
+        "description":"等待用户处理所提问题。可一次问多个独立的问题。有推荐方案时放在首位并简述理由。",
         "parameters":{"type":"object","required":["questions"],"additionalProperties":false,
             "properties":{"questions":{"type":"array","minItems":1,"maxItems":MAX_QUESTIONS,"items":{
                 "type":"object","required":["question"],"additionalProperties":false,

@@ -387,20 +387,16 @@ async fn office_preview(
 }
 
 pub fn wire_user(owner: &session::Session, message: &session::Message) -> Value {
-    let ids = owner
+    let Some(ids) = owner
         .experience
         .message_attachments
         .get(&message.id.0)
-        .filter(|ids| !ids.is_empty());
-    let references = owner.experience.message_references.get(&message.id.0);
-    if ids.is_none() && references.is_none() {
+        .filter(|ids| !ids.is_empty())
+    else {
         return json!({"role":"user","content":message.text()});
-    }
+    };
     let mut content = vec![json!({"type":"text","text":message.text()})];
-    for reference in references.into_iter().flatten() {
-        content.push(json!({"type":"text","text":crate::references::context_text(reference)}));
-    }
-    for id in ids.into_iter().flatten() {
+    for id in ids {
         let Some(file) = owner
             .experience
             .attachments

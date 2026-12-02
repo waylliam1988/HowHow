@@ -17,7 +17,6 @@ mod models;
 mod navigation;
 mod provider;
 mod questions;
-mod references;
 mod run_backup;
 mod session;
 mod shell;

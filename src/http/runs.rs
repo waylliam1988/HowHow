@@ -147,16 +147,8 @@ async fn steer(
 ) -> ApiResult {
     validate_submission(&request)?;
     let handle = run_handle(&app, &id).await?;
-    let references =
-        crate::references::prepare(&app, &handle, &request.client_message_id, &request.text)
-            .await?;
     let mut owner = handle.owner.lock().await;
     let mut next = owner.clone();
-    if !references.is_empty() {
-        next.experience
-            .message_references
-            .insert(request.client_message_id.clone(), references);
-    }
     if next
         .messages
         .iter()
@@ -308,7 +300,6 @@ async fn edit_steering(
 ) -> ApiResult {
     validate_text(&request.text)?;
     let handle = app.run_session(&id).await?;
-    let references = crate::references::prepare(&app, &handle, &message, &request.text).await?;
     let mut owner = handle.owner.lock().await;
     let mut next = owner.clone();
     let item = next
@@ -325,9 +316,6 @@ async fn edit_steering(
         content: session::BlockContent::Text { text: request.text },
     }];
     let result = json!(item);
-    next.experience
-        .message_references
-        .insert(message, references);
     app.publish(&handle, &next).await?;
     *owner = next;
     Ok(Json(result))

@@ -249,7 +249,7 @@ class ModelsAndTrajectory(ExperienceCase):
             self.assertLess(rows.count(), 50)
             browser.close()
 
-    def test_profiles_context_fork_references_attachments_restart(self):
+    def test_profiles_context_fork_attachments_restart(self):
         connection=self.c.call('/api/bootstrap')['connection']
         profile={'id':identity(),'name':'Alternate local backend','connection':connection,'capability':{'kind':'levels','control':'open_ai','template_hash':'operator','levels':['low','medium','high']},'images':False}
         self.c.call('/api/settings',{'profiles':[profile],'permission':'remember_exact'},'PUT')
@@ -259,14 +259,15 @@ class ModelsAndTrajectory(ExperienceCase):
         first=self.c.call(f'/api/sessions/{self.sid}/attachments',upload)
         self.assertEqual(self.c.call(f'/api/sessions/{self.sid}/attachments',upload),first)
         self.error(f'/api/sessions/{self.sid}/attachments',{**upload,'data':base64.b64encode(b'changed').decode()},code='AttachmentIdConflict')
-        mid=identity();run=self.c.call(f'/api/sessions/{self.sid}/runs',{'client_message_id':mid,'text':'Inspect @file("folder/data.txt") and @folder("folder")','attachments':[aid]})['run_id']
+        text = 'Inspect folder/data.txt'
+        self.c.call(f'/api/sessions/{self.sid}/runs', {'client_message_id': identity(), 'text': text, 'attachments': [aid]})
         snapshot=self.c.wait_finished(self.sid)
         self.assertEqual(snapshot['runs'][-1]['state']['outcome'],'completed')
         wire=json.dumps(self.f.requests[-1],ensure_ascii=False)
-        self.assertIn('immutable reference body',wire);self.assertIn('attached plain text',wire)
+        self.assertIn(text, wire)
+        self.assertIn('attached plain text', wire)
         self.assertEqual(self.f.requests[-1]['reasoning_effort'],'high')
         self.assertNotIn('stored_path',json.dumps(snapshot['experience']))
-        self.assertNotIn('message_references',snapshot['experience'])
         context=self.c.call(f'/api/sessions/{self.sid}/context');self.assertGreater(context['messages'],0)
         child=self.c.call(f'/api/sessions/{self.sid}/fork',{})
         self.assertEqual(child['experience']['origin']['session_id'],self.sid)
@@ -277,7 +278,7 @@ class ModelsAndTrajectory(ExperienceCase):
         inherited_input = next(record for record in child_trajectory['standalone'] if record['role'] == 'user')
         self.assertEqual(inherited_input['attachments'][0]['id'], aid)
         inherited = self.c.call(f'/api/sessions/{child["id"]}/trajectory-record/{inherited_input["id"]}')
-        self.assertIn('Inspect @file', inherited['text'])
+        self.assertEqual(inherited['text'], text)
         self.assertTrue(set(m['id'] for m in snapshot['messages']).isdisjoint(m['id'] for m in child['messages']))
         self.assertEqual(child['read_references'],[])
         self.assertTrue(all(not r['files'] and r['undo'] is None for r in child['runs']))

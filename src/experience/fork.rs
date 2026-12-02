@@ -106,16 +106,6 @@ async fn fork(
                 .map(|next| (next.0.clone(), items.clone()))
         })
         .collect();
-    child.experience.message_references = source
-        .experience
-        .message_references
-        .iter()
-        .filter_map(|(id, items)| {
-            message_ids
-                .get(id)
-                .map(|next| (next.0.clone(), items.clone()))
-        })
-        .collect();
     child.projection = source.projection.clone();
     child.projection.covered_through = child
         .projection

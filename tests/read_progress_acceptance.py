@@ -245,8 +245,8 @@ def checkpoint_merge():
         raw = [message('assistant', f'ORIGINAL_{name} ' + 'Archived raw observation. ' * 2800)
                for name in ('A', 'B')]
         summaries = [message('summary', f'Checkpoint {name}. ' * 100) for name in ('A', 'B')]
-        # Leave enough room for the merged checkpoint with the current tool catalog.
-        latest = message('assistant', 'x' * 81600)
+        # Cross the input limit with two checkpoints and leave room for the merged one.
+        latest = message('assistant', 'x' * 86600)
         latest['blocks'][0]['kind'] = 'reasoning'
         latest['finish_reason'] = 'tool_calls'
         latest['blocks'].append({

@@ -6,15 +6,11 @@ use std::sync::Arc;
 pub(crate) fn session_view(session: &session::Session) -> Value {
     // Never serialize large private context bodies just to discard them afterward.
     let mut public = session.clone();
-    public.experience.message_references.clear();
     for file in &mut public.experience.attachments {
         file.text = Arc::from("");
         file.stored_path.clear();
     }
     let mut value = json!(public);
-    value["experience"]
-        .as_object_mut()
-        .map(|experience| experience.remove("message_references"));
     if let Some(items) = value["experience"]["attachments"].as_array_mut() {
         for item in items {
             if let Some(fields) = item.as_object_mut() {

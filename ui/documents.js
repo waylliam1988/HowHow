@@ -1,7 +1,7 @@
 /** @typedef {import('../types/contracts.js').Session} Session */
 /** @typedef {import('./rightbar.js').FileNavigator} FileNavigator */
 /** @typedef {{path:string,line:number}|{path:string,offset:number,limit?:number}} PageRequest */
-/** @typedef {{openFile:(path:string)=>void,reference:(path:string,kind:'file'|'directory')=>void,navigatorFor:()=>FileNavigator}} FileDocumentOptions */
+/** @typedef {{openFile:(path:string)=>void,navigatorFor:()=>FileNavigator}} FileDocumentOptions */
 import { errorMessage } from './validation.js';
 import * as wire from './contracts.js';
 import { element, setText } from './dom.js';
@@ -14,7 +14,7 @@ import { createFileBrowser, fileApplicationActions } from './file-browser.js';
 
 // A read-only project document. UI reads never become the model's edit authorization.
 /** @param {import('./dock.js').DockTab} tab @param {Session} initial @param {()=>void} ready @param {FileDocumentOptions} options */
-export function createFileDocument(tab, initial, ready, { openFile, reference, navigatorFor }) {
+export function createFileDocument(tab, initial, ready, { openFile, navigatorFor }) {
   const root = element('div', 'file-document');
   const toolbar = element('div', 'file-document-toolbar');
   const path = element('span', 'preview-path', tab.reference.replaceAll('/', ' / '));
@@ -163,7 +163,6 @@ export function createFileDocument(tab, initial, ready, { openFile, reference, n
       const entry = navigator;
       const browser = createFileBrowser(initial, {
         current: tab.reference,
-        reference,
         folders: entry.folders,
         onFolders: () => entry.save(),
         openFile: file => browser.root.dispatchEvent(new CustomEvent('howhow-preview-file', { bubbles: true, detail: file })),

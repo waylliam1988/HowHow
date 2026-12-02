@@ -98,10 +98,8 @@ pub async fn resolve_powershell(explicit: Option<&Path>) -> anyhow::Result<Shell
 
 pub fn guidance(shell: &ShellSpec) -> String {
     format!(
-        "命令工具使用 PowerShell {}：{}。默认非交互，stdin 关闭。需要用户在终端内直接输入时才用 mode: interactive。\n\
-        run 接受 command 原文、项目内相对 cwd 和 timeout_seconds（1..600）。命令必须获用户审批，不能把 steering 或摘要当作批准。\n\
-        示例：{{\"command\":\"python -m unittest discover -s tests\",\"cwd\":\".\",\"timeout_seconds\":120}}。\n\
-        不使用 Bash heredoc，不重写脚本或追加 exit 0；报告 shell 的真实退出码。读取旧日志用 read_output，不重新执行。",
+        "PowerShell {}（{}），默认非交互且 stdin 关闭。系统按当前权限策略自动放行或请求审批。对话补充和摘要不能作为批准依据。\n\
+        不使用 Bash heredoc，不重写脚本或追加 exit 0。如实报告退出码。",
         shell.version,
         shell.executable.display()
     )
@@ -333,7 +331,7 @@ pub async fn execute(
     } else {
         Some(
             json!({"code":"CommandFailed", "message":format!("命令结果：{:?}", command.state),
-        "next_action":"检查真实退出码和保存日志；不自动重跑。修改脚本需要新审批。"}),
+        "next_action":"检查实际退出状态和日志。需要重试时，按当前权限策略重新调用 run。"}),
         )
     };
     let result = json!({"command_id":command.id,"output_id":command.output_id,"state":command.state,

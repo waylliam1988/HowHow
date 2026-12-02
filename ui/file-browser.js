@@ -1,6 +1,6 @@
 /** @typedef {import('../types/contracts.js').FileEntry} FileEntry */
 /** @typedef {FileEntry & {children?:TreeEntry[]}} TreeEntry */
-/** @typedef {{openFile:(path:string)=>void,reference?:(path:string,kind:FileEntry['kind'])=>void,
+/** @typedef {{openFile:(path:string)=>void,
  * current?:string,folders?:Set<string>,onFolders?:()=>void}} FileBrowserOptions */
 import * as wire from './contracts.js';
 import { array, boolean, errorMessage, optional, shape, storedValue, string } from './validation.js';
@@ -17,7 +17,7 @@ const defaultExclusions = [
 ];
 
 /** @param {{project:string,id:string}} session @param {FileBrowserOptions} options */
-export function createFileBrowser(session, {openFile,reference,current,folders = new Set([]),onFolders}, initialPath='.') {
+export function createFileBrowser(session, {openFile,current,folders = new Set([]),onFolders}, initialPath='.') {
   const root=element('div','howhow-file-browser');const header=element('div','preview-header');const search=element('input','field-input');search.placeholder='搜索文件与文件夹';search.ariaLabel='搜索项目文件';
   const refresh=iconButton('refresh-outline','刷新文件树','right-iconButton');header.append(icon('folder-open',16),element('span','preview-path',displayPath(session.project)),refresh);
   const controls = element('div', 'howhow-file-search');
@@ -229,7 +229,6 @@ export function createFileBrowser(session, {openFile,reference,current,folders =
         if (!row.isConnected || row.closest('[hidden], [inert]')) return;
         menu(row, [
           { label: directory ? (children.hidden ? '展开目录' : '收起目录') : '打开文件', run: activate },
-          { label: '添加到对话', run: () => reference?.(entry.path, entry.kind) },
           { label: '复制相对路径', run: () => navigator.clipboard.writeText(entry.path) },
           { separator: true }, ...actions,
         ], { point: { x: event.clientX, y: event.clientY } });

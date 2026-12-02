@@ -83,7 +83,6 @@ export function createSessionPanel(views) {
       session = next;
       layout();
     },
-    toggle: () => toggle.click(),
     dismissOverlay() { overlay = false; layout(); },
   };
 }

@@ -119,7 +119,7 @@
 
 .input-row[data-model-compact] { --howhow-composer-model-text-display: none; }
 
-:is(.input-tools, .input-trailing, .input-standardControls) {
+:is(.input-trailing, .input-standardControls) {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -129,10 +129,10 @@
 .input-trailing { flex: none; margin-inline-start: auto; }
 
 @container (max-width: 560px) {
-  :is(.input-tools, .input-trailing) { gap: 8px; }
+  .input-trailing { gap: 8px; }
 }
 
-:is(.input-add, .input-primary) {
+.input-primary {
   display: grid;
   place-items: center;
   flex: none;
@@ -144,27 +144,16 @@
   background-color: var(--composer-control-fill);
   color: var(--composer-control-ink);
   cursor: pointer;
-}
-
-.input-add {
-  --composer-control-fill: var(--howhow-selector);
-  --composer-control-ink: var(--howhow-label-primary);
-  --composer-control-hover: var(--howhow-interactive-bg-hover-solid);
-}
-
-.input-primary {
   --composer-control-fill: var(--howhow-button-info-fill);
   --composer-control-ink: var(--howhow-label-on-color);
   --composer-control-hover: var(--howhow-button-info-hover);
   transition: background-color 100ms ease;
 }
 
-:is(.input-add, .input-primary):disabled { cursor: default; }
-.input-add:disabled { opacity: .5; }
-.input-primary:disabled { opacity: .4; }
+.input-primary:disabled { cursor: default; opacity: .4; }
 
 @media (hover: hover) {
-  :is(.input-add, .input-primary):hover:not(:disabled) {
+  .input-primary:hover:not(:disabled) {
     background-color: var(--composer-control-hover);
   }
 }

@@ -4,7 +4,6 @@
 /** @typedef {import('../types/contracts.js').ToolBlock} ToolBlock */
 import * as wire from './contracts.js';
 import { errorMessage } from './validation.js';
-import { installInputAssist } from './input-assist.js';
 import { matchesShortcut } from './preferences.js';
 import { request, requestResource, subscribe, subscribeSessions, httpCode } from './api.js';
 import { element, icon, setText, displayPath, requiredElement } from './dom.js';
@@ -146,9 +145,7 @@ rightbar = createRightbar({ notify, openProjectFile: () => openProjectFile(), on
   newTerminal,
   renderContent(tab, initial, navigatorFor) {
     let data = initial;
-    /** @param {string} path @param {string} kind */
-    const reference = (path, kind) => composer.insert(`@${kind === 'directory' ? 'folder' : 'file'}(${JSON.stringify(path)}) `);
-    if (tab.kind === 'files') return createFileBrowser(initial, { openFile: path => rightbar.openFile(path), reference }, tab.reference || '.');
+    if (tab.kind === 'files') return createFileBrowser(initial, { openFile: path => rightbar.openFile(path) }, tab.reference || '.');
     if (tab.kind === 'terminal') return createTerminalDocument(tab, {
       onTitle: (title, agent) => rightbar.terminalTitle(initial.id, tab.id, agent ? 'Agent · ' + title : title),
       onAgentExit: () => rightbar.agentTerminalExit(initial.id, tab.id),
@@ -156,7 +153,7 @@ rightbar = createRightbar({ notify, openProjectFile: () => openProjectFile(), on
     });
     if (tab.kind === 'info') return sessionViews.info(initial);
     if (tab.kind === 'file') return createFileDocument(tab, initial, () => rightbar.contentReady(tab.id, initial.id), {
-      openFile: path => rightbar.replaceFile(tab.id, path), reference, navigatorFor,
+      openFile: path => rightbar.replaceFile(tab.id, path), navigatorFor,
     });
     if (tab.kind === 'git') return createGitDocument(initial, {
       openFile: path => rightbar.openFile(path),
@@ -234,11 +231,6 @@ const sessionViews = createSessionViews({
 const sessionPanel = createSessionPanel(sessionViews);
 attachments=createAttachments({getSession:()=>current,notify,changed:()=>composer.update()});
 queuedInput=createQueuedInput({getSession:()=>current,onSession:renderSnapshot,notify,onModeChange:()=>composer.update()});
-const inputAssist = installInputAssist({getSession:()=>current,composer,notify,pickFiles:()=>attachments.pickFiles(),commands:{
- new:{label:'新对话',run:()=>newChat()},files:{label:'项目文件',run:()=>rightbar.searchFiles()},terminal:{label:'新建终端',run:()=>document.dispatchEvent(new Event('howhow-new-terminal'))},
- settings:{label:'设置',run:()=>settingsUI.show()},plan:{label:'会话信息',run:()=>sessionPanel.toggle()},stop:{label:'停止当前运行',run:()=>composer.stop()},
- fork:{label:'从当前对话分支',run:async()=>{if (!current) return; const child=await request(wire.session, `/api/sessions/${current.id}/fork`,{method:'POST',body:{}});await openSession(child.id);}},model:{label:'模型连接',run:()=>settingsUI.show('models')}
-}});
 
 
 new ResizeObserver(entries => {
@@ -275,7 +267,6 @@ function clearSession() {
   tip(requiredElement('#hero-project', HTMLButtonElement), '选择工作区');
   composer.close();
   questionComposer.update(null);
-  inputAssist.close();
   attachments.close();
   timeline.clear();
   turnNavigation.update(null);
@@ -455,7 +446,6 @@ document.addEventListener('howhow-open-file', event => {
   catch (error) { notify(errorMessage(error)); }
 });
 window.addEventListener('howhow-profiles-changed',()=>{profileKey=undefined;if(current)renderSnapshot(current);});
-document.addEventListener('howhow-new-terminal', () => void newTerminal());
 document.addEventListener('howhow-fork',async event=>{const source=current?.id;if(!source)return;try{const child=await request(wire.session, `/api/sessions/${source}/fork`,{method:'POST',body:{message_id:event.detail.message_id}});await refreshSessions();await openSession(child.id);}catch(error){notify(errorMessage(error));}});
 installTextActions({ quote: text => composer.quote(text), notify });
 document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog')?.close()));

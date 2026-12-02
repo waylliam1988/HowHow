@@ -36,11 +36,29 @@ class FilesAndArchive(ExperienceCase):
             def lost_upload(route):
                 route.fetch();route.abort()
             page.route('**/attachments',lost_upload)
-            page.locator('.input-tools input[type=file]').set_input_files({'name':'lost.txt','mimeType':'text/plain','buffer':b'lost upload proof'})
+            card = page.locator('.input-card')
+
+            def drop_text(name, text):
+                card.evaluate("""(node, [name, text]) => {
+                    const dataTransfer = new DataTransfer();
+                    dataTransfer.items.add(new File([text], name, {type: 'text/plain'}));
+                    node.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer}));
+                }""", [name, text])
+
+            drop_text('lost.txt', 'lost upload proof')
             page.get_by_role('button',name='重试',exact=True).wait_for();page.unroute('**/attachments',lost_upload);page.reload();page.wait_for_function('() => [...document.querySelectorAll(".howhow-attachment-card")].some(card=>card.textContent.includes("lost.txt")&&card.textContent.includes("KiB"))')
             self.assertEqual(sum(file['name']=='lost.txt' for file in self.c.snapshot(self.sid)['experience']['attachments']),1)
-            file_input=page.locator('.input-tools input[type=file]');file_input.set_input_files({'name':'first.txt','mimeType':'text/plain','buffer':b'upload recovery proof'})
-            page.wait_for_function('() => document.querySelector(".howhow-attachment-card")?.textContent.includes("KiB")')
+            drop_text('first.txt', 'upload recovery proof')
+            attachments = page.locator('.howhow-attachment-rail .howhow-attachment-card')
+            expect(attachments.filter(has_text='first.txt')).to_contain_text('KiB')
+            png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCZkAAAAASUVORK5CYII='
+            page.locator('#draft').evaluate("""(node, png) => {
+                const clipboardData = new DataTransfer();
+                const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0));
+                clipboardData.items.add(new File([bytes], 'screenshot.png', {type: 'image/png'}));
+                node.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData}));
+            }""", png)
+            expect(attachments.filter(has_text='screenshot.png')).to_contain_text('KiB')
             page.locator('#draft').fill('unsent draft');page.reload();page.wait_for_selector('.howhow-attachment-card');self.assertEqual(page.locator('#draft').inner_text(),'unsent draft')
             self.f.mode='hold';page.get_by_role('button',name='发送',exact=True).click();self.assertTrue(self.f.at_final.wait(5))
             page.locator('#settings').click()
@@ -54,6 +72,9 @@ class FilesAndArchive(ExperienceCase):
             page.get_by_role('button',name='停止',exact=True).click();page.wait_for_selector('#send[aria-label="发送"]');self.assertIn('已保留',page.locator('.queue-dock').inner_text());self.f.release.set();self.f.mode='simple'
             # Attachments sent through the real browser appear in provider multimodal content.
             self.assertIn('upload recovery proof',json.dumps(self.f.requests[0],ensure_ascii=False))
+            user = next(message for message in self.f.requests[0]['messages'] if message['role'] == 'user')
+            images = [part['image_url']['url'] for part in user['content'] if part['type'] == 'image_url']
+            self.assertEqual(images, [f'data:image/png;base64,{png}'])
             def open_file(path):
                 page.evaluate('path=>document.dispatchEvent(new CustomEvent("howhow-open-file",{detail:{path}}))',path)
             open_file('document.pdf')
@@ -83,7 +104,10 @@ class FilesAndArchive(ExperienceCase):
             self.assertFalse(page.locator('.howhow-sheet:visible [data-row="3"][data-col="0"]').is_visible())
             page.get_by_role('tab',name='第二页').click()
             self.assertIn('other sheet',page.locator('.howhow-sheet:visible').inner_text())
-            page.evaluate('document.dispatchEvent(new Event("howhow-new-terminal"))');page.wait_for_selector('.xterm-screen');page.wait_for_timeout(800)
+            page.get_by_role('button', name='新标签页', exact=True).click()
+            page.get_by_role('button', name='新建终端', exact=True).click()
+            page.wait_for_selector('.xterm-screen')
+            page.wait_for_timeout(800)
             page.locator('.xterm-helper-textarea').fill('');page.locator('.xterm-helper-textarea').focus();page.keyboard.type("Write-Output ('BROWSER_'+'TERMINAL_OK')");page.keyboard.press('Enter')
             page.wait_for_function('() => [...document.querySelectorAll(".xterm-rows>div")].some(row=>row.textContent.trim()==="BROWSER_TERMINAL_OK")',timeout=20000)
             terminals_url = f'/api/sessions/{self.sid}/terminals'
