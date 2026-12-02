@@ -291,7 +291,7 @@ class QuestionsAndQueue(ExperienceCase):
     def test_plain_composer_text_and_inline_queue(self):
         from playwright.sync_api import expect, sync_playwright
 
-        png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCZkAAAAASUVORK5CYII='
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'
         image_id, file_id = identity(), identity()
         for attachment_id, name, encoded in (
             (image_id, 'proof.png', png),

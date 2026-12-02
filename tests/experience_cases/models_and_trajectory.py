@@ -154,7 +154,7 @@ class ModelsAndTrajectory(ExperienceCase):
             self.assertFalse(custom_settings.evaluate('(node) => node.open'))
             page.get_by_text('自定义设置', exact=True).click()
             expect(page.get_by_role('checkbox', name='传输失败')).to_be_visible()
-            expect(page.get_by_role('checkbox', name='模型接受图片')).to_be_visible()
+            expect(page.get_by_role('checkbox', name='未探测到视觉能力时允许图片')).to_be_visible()
             custom_code = page.get_by_role('textbox', name='自定义 HTTP 错误码')
             add_code = page.locator('.howhow-retry-code-entry').get_by_role('button', name='添加', exact=True)
             expect(add_code).to_be_disabled()

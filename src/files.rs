@@ -284,6 +284,8 @@ pub struct ToolMetadata {
     pub shell: Option<crate::shell::ShellSpec>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub instruction_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<crate::image_resize::ModelImage>,
 }
 
 impl ToolMetadata {
@@ -292,6 +294,7 @@ impl ToolMetadata {
             && self.command_id.is_none()
             && self.shell.is_none()
             && self.instruction_paths.is_empty()
+            && self.image.is_none()
     }
 
     pub(crate) fn take_instructions(&mut self, result: &mut serde_json::Map<String, Value>) {
@@ -320,11 +323,30 @@ impl ToolExecution {
     }
 }
 
-pub fn execute(root: &Path, run_id: &RunId, request: ToolRequest) -> anyhow::Result<ToolExecution> {
+pub fn execute(
+    root: &Path,
+    run_id: &RunId,
+    request: ToolRequest,
+    image_directory: Option<&Path>,
+) -> anyhow::Result<ToolExecution> {
     let (mut result, reference) = match request {
         ToolRequest::Glob(request) => (glob_paths(root, &request)?, None),
         ToolRequest::ReadFile(request) => {
-            let (result, reference) = read_file(root, run_id, &request)?;
+            let bytes = read_bytes(&resolve_path(root, &request.path)?)?;
+            if let Some(format) = crate::image_resize::supported_format(&bytes) {
+                let directory = image_directory.ok_or_else(|| {
+                    crate::errors::error(ErrorCode::UnsupportedImage, "当前模型未启用视觉能力")
+                })?;
+                let image = crate::image_resize::prepare(&bytes, format)?;
+                let mut execution = ToolExecution::new(json!({
+                    "kind":"image", "path":request.path, "mime":image.mime(),
+                    "width":image.width, "height":image.height,
+                    "original_width":image.original_width, "original_height":image.original_height,
+                }));
+                execution.metadata.image = Some(image.save(directory)?);
+                return Ok(execution);
+            }
+            let (result, reference) = tools::read_lines_from_bytes(root, run_id, &request, &bytes)?;
             (result, Some(reference))
         }
         ToolRequest::Search(request) => (search_files(root, &request)?, None),

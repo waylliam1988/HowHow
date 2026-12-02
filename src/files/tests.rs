@@ -133,7 +133,7 @@ fn model_read_caps_keep_whole_lines_and_never_authorize_a_clipped_line() -> anyh
 
 fn glob_result(root: &Path, arguments: Value) -> anyhow::Result<Value> {
     let (request, _) = decode_tool_args("glob", &arguments.to_string())?;
-    let execution = execute(root, &RunId::new(), request)?;
+    let execution = execute(root, &RunId::new(), request, None)?;
     assert!(
         execution.reference.is_none(),
         "discovery grants no read authority"
@@ -478,6 +478,7 @@ impl MutationFixture {
                 context_capacity_detected: false,
                 model_output_limit: None,
                 service_version: None,
+                vision: None,
                 reasoning: Default::default(),
                 protocol: Default::default(),
                 retry: Default::default(),
@@ -485,6 +486,7 @@ impl MutationFixture {
             },
             error: None,
             provider_failure: None,
+            vision_enabled: false,
             budget: None,
             files: Vec::new(),
             undo: None,

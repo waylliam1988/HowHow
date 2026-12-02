@@ -180,6 +180,11 @@ fn file_limit() -> usize {
 async fn context_info(State(app): State<Arc<Application>>, Path(id): Path<String>) -> ApiResult {
     let owner = app.session(&id).await?.owner.lock().await.clone();
     let instructions = crate::agent::instructions(app.session(&id).await?.as_ref()).await?;
+    let image_directory = crate::image_resize::directory(&app.data_dir);
+    let vision = owner
+        .runs
+        .last()
+        .and_then(|run| run.image_directory(&image_directory));
     let messages = context::build_messages(
         &owner,
         &owner
@@ -190,11 +195,12 @@ async fn context_info(State(app): State<Arc<Application>>, Path(id): Path<String
         &instructions,
         &crate::shell::guidance(&app.shell),
         false,
+        vision,
     );
     let system = context::estimate_value(&messages.first().cloned().unwrap_or(Value::Null));
-    let tools = context::estimate_value(&provider::tool_schemas(provider::ToolSet::for_session(
-        &owner,
-    )));
+    let tools = context::estimate_value(&provider::tool_schemas(
+        provider::ToolSet::for_session(&owner).with_vision(vision.is_some()),
+    ));
     let conversation = context::estimate_value(&json!(&messages[1..]));
     Ok(Json(
         json!({"system":system,"tools":tools,"messages":conversation,"counting":"estimated","notice":"组成按同一 UTF-8 估算器计算，不冒充服务端逐项 tokenizer 结果"}),

@@ -12,6 +12,7 @@ mod experience;
 mod files;
 mod git_changes;
 mod http;
+mod image_resize;
 mod managed_process;
 mod models;
 mod navigation;

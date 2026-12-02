@@ -9,6 +9,7 @@ pub(crate) fn session_view(session: &session::Session) -> Value {
     for file in &mut public.experience.attachments {
         file.text = Arc::from("");
         file.stored_path.clear();
+        file.model_image = None;
     }
     let mut value = json!(public);
     if let Some(items) = value["experience"]["attachments"].as_array_mut() {

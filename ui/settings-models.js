@@ -273,7 +273,7 @@ export function renderModelSettings(host, current, { getSession, getConnection, 
     images.checked = values.images ?? false;
     images.addEventListener('change', () => { values.images = images.checked; });
     const imageOption = element('label', 'howhow-model-checkbox');
-    imageOption.append(modelCheck(images), element('span', '', '模型接受图片'));
+    imageOption.append(modelCheck(images), element('span', '', '未探测到视觉能力时允许图片'));
     customBody.append(modelField('思考能力', capabilityMode), efforts, imageOption);
     const actions = element('div', 'howhow-provider-actions');
     const saveButton = element('button', 'button-button button-primary button-md', '保存连接');

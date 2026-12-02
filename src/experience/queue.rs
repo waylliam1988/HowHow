@@ -122,6 +122,9 @@ async fn update_queue(
         QueueAction::Steer { run_id } => {
             let text = item.text.clone();
             let attachments = item.attachments.clone();
+            if let Some(run) = owner.active_run().filter(|run| run.id == run_id) {
+                crate::attachments::validate_vision(&owner, &attachments, run.vision_enabled)?;
+            }
             item.state = QueueState::Included {
                 run_id: run_id.clone(),
             };

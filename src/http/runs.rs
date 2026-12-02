@@ -165,6 +165,9 @@ async fn steer(
         request.check_attachment_match(existing)?;
     }
     crate::attachments::validate_ids(&next, &request.attachments)?;
+    if let Some(run) = next.active_run().filter(|run| run.id.0 == id) {
+        crate::attachments::validate_vision(&next, &request.attachments, run.vision_enabled)?;
+    }
     if let Some(existing) = next
         .experience
         .message_attachments

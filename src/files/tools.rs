@@ -196,6 +196,16 @@ pub fn read_file(
     run_id: &RunId,
     request: &ReadRequest,
 ) -> anyhow::Result<(Value, ReadReference)> {
+    let bytes = read_bytes(&resolve_path(root, &request.path)?)?;
+    read_lines_from_bytes(root, run_id, request, &bytes)
+}
+
+pub(super) fn read_lines_from_bytes(
+    root: &Path,
+    run_id: &RunId,
+    request: &ReadRequest,
+    bytes: &[u8],
+) -> anyhow::Result<(Value, ReadReference)> {
     crate::errors::require(
         request.offset >= 1,
         ErrorCode::InvalidOffset,
@@ -206,7 +216,7 @@ pub fn read_file(
         ErrorCode::InvalidLimit,
         "limit 为 1..2000 行，每次最多 50 KiB",
     )?;
-    let bytes = read_text_bytes(root, &request.path)?;
+    validate_text_bytes(bytes)?;
     let mut starts = vec![0];
     for (index, byte) in bytes.iter().enumerate() {
         if *byte == b'\n' && index + 1 < bytes.len() {
@@ -243,7 +253,7 @@ pub fn read_file(
             request.offset
         ),
     )?;
-    let (mut result, reference) = read_window(root, run_id, &request.path, &bytes, start, end)?;
+    let (mut result, reference) = read_window(root, run_id, &request.path, bytes, start, end)?;
     result["unit"] = json!("lines");
     result["range"]["start_line"] = json!(request.offset);
     result["range"]["end_line"] = json!(last);
@@ -269,18 +279,23 @@ pub fn read_file(
 
 fn read_text_bytes(root: &Path, relative: &str) -> anyhow::Result<Vec<u8>> {
     let bytes = read_bytes(&resolve_path(root, relative)?)?;
+    validate_text_bytes(&bytes)?;
+    Ok(bytes)
+}
+
+fn validate_text_bytes(bytes: &[u8]) -> anyhow::Result<()> {
     crate::errors::require(
         !bytes.contains(&0),
         ErrorCode::BinaryFile,
         "不按文本读取二进制文件",
     )?;
-    std::str::from_utf8(&bytes).map_err(|_| {
+    std::str::from_utf8(bytes).map_err(|_| {
         crate::errors::error(
             ErrorCode::UnsupportedEncoding,
             "文件不是有效 UTF-8，未做有损转换",
         )
     })?;
-    Ok(bytes)
+    Ok(())
 }
 
 pub fn read_file_bytes(

@@ -59,19 +59,23 @@ impl RequestBudget {
     }
 }
 
-pub(crate) fn estimate_value(value: &Value) -> usize {
-    fn images(value: &Value) -> usize {
-        match value {
-            Value::Object(fields)
-                if fields.get("type").and_then(Value::as_str) == Some("image_url") =>
-            {
-                1
-            }
-            Value::Object(fields) => fields.values().map(images).sum(),
-            Value::Array(items) => items.iter().map(images).sum(),
-            _ => 0,
+fn image_count(value: &Value) -> usize {
+    match value {
+        Value::Object(fields)
+            if fields.get("type").and_then(Value::as_str) == Some("image_url") =>
+        {
+            1
         }
+        Value::Object(fields) => fields.values().map(image_count).sum(),
+        Value::Array(items) => items.iter().map(image_count).sum(),
+        _ => 0,
     }
+}
+pub(crate) fn has_images(value: &Value) -> bool {
+    image_count(value) > 0
+}
+
+pub(crate) fn estimate_value(value: &Value) -> usize {
     fn remove_image_data(value: &mut Value) {
         match value {
             Value::Object(fields)
@@ -84,7 +88,7 @@ pub(crate) fn estimate_value(value: &Value) -> usize {
             _ => {}
         }
     }
-    let count = images(value);
+    let count = image_count(value);
     let projection = (count > 0).then(|| {
         let mut copy = value.clone();
         remove_image_data(&mut copy);

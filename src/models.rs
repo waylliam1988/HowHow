@@ -76,6 +76,7 @@ pub struct Descriptor {
     pub name: String,
     pub capability: Capability,
     pub context_capacity: Option<usize>,
+    pub vision: Option<bool>,
     pub output_limit: Option<usize>,
     #[serde(skip)]
     pub service_version: Option<String>,
@@ -147,6 +148,29 @@ pub fn from_metadata(id: &str, version: &Value, props: &Value) -> Capability {
             control: Control::Kobold,
         }
     }
+}
+
+fn vision_capability(
+    row: &Value,
+    version: &Value,
+    props: &Value,
+    single_model: bool,
+) -> Option<bool> {
+    let projector = version["vision"].as_bool();
+    let runtime = props["modalities"]["vision"].as_bool();
+    if version["result"] == "KoboldCpp" {
+        // These flags describe the actual loaded projector, including a disabled one.
+        return match (projector, runtime) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            _ => projector.or(runtime),
+        };
+    }
+    (if single_model { runtime } else { None }).or_else(|| {
+        row["architecture"]["input_modalities"]
+            .as_array()
+            .filter(|modalities| !modalities.is_empty() && modalities.iter().all(Value::is_string))
+            .map(|modalities| modalities.iter().any(|value| value == "image"))
+    })
 }
 
 pub async fn inspect(
@@ -274,6 +298,7 @@ pub async fn inspect(
                 name: short_name(id),
                 capability,
                 context_capacity,
+                vision: vision_capability(row, &version, &props, rows.len() == 1),
                 output_limit: row["max_output_tokens"]
                     .as_u64()
                     .or_else(|| studio.and_then(|model| model["max_output_tokens"].as_u64()))
@@ -427,6 +452,42 @@ pub fn apply(body: &mut Value, connection: &Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vision_metadata_distinguishes_disabled_from_unknown() {
+        let props = json!({"modalities":{"vision":true}});
+        assert_eq!(
+            vision_capability(
+                &Value::Null,
+                &json!({"result":"KoboldCpp","vision":true}),
+                &props,
+                true
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            vision_capability(
+                &Value::Null,
+                &json!({"result":"KoboldCpp","vision":false}),
+                &props,
+                true
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            vision_capability(&Value::Null, &Value::Null, &Value::Null, true),
+            None
+        );
+        assert_eq!(
+            vision_capability(
+                &json!({"architecture":{"input_modalities":["text","image"]}}),
+                &Value::Null,
+                &Value::Null,
+                false
+            ),
+            Some(true)
+        );
+    }
     #[test]
     fn qwen_native_template_maps_high_to_xhigh_and_rejects_minimal() {
         let capability = from_metadata(
@@ -445,6 +506,7 @@ mod tests {
             context_capacity_detected: false,
             model_output_limit: None,
             service_version: None,
+            vision: None,
             reasoning: Reasoning::High,
             protocol: Default::default(),
             retry: Default::default(),
@@ -499,6 +561,7 @@ mod tests {
             context_capacity_detected: false,
             model_output_limit: None,
             service_version: None,
+            vision: None,
             reasoning: Reasoning::Default,
             protocol: Default::default(),
             retry: Default::default(),

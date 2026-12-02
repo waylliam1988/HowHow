@@ -417,6 +417,7 @@ mod tests {
                 mime: "text/plain".into(),
                 bytes: 19,
                 stored_path: old_file,
+                model_image: None,
                 text: "original attachment".into(),
                 sha256: String::new(),
             });

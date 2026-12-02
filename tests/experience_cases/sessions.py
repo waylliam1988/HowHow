@@ -483,7 +483,7 @@ class Sessions(ExperienceCase):
             self.assertGreaterEqual(event['elapsed_ms'], 0)
         (self.f.project/'preview.md').write_text('# Preview heading\n\n```diff\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n```\n',encoding='utf-8')
         (self.f.project/'table.csv').write_text('Name,Value\n中文,42\n',encoding='utf-8-sig')
-        (self.f.project/'image.png').write_bytes(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCZkAAAAASUVORK5CYII='))
+        (self.f.project/'image.png').write_bytes(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'))
         with sync_playwright() as p:
             browser=p.chromium.launch(channel='msedge',headless=True)
             context=browser.new_context(viewport={'width':1600,'height':1000},permissions=['clipboard-read','clipboard-write'])

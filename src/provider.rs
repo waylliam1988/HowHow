@@ -28,6 +28,8 @@ pub struct Connection {
     pub model_output_limit: Option<usize>,
     #[serde(default)]
     pub service_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
     #[serde(default)]
     pub reasoning: crate::models::Reasoning,
     #[serde(default)]
@@ -276,6 +278,7 @@ pub async fn capture_connection(
         .find(|model| model.id == connection.model)
         .ok_or_else(|| crate::errors::error(ErrorCode::ModelNotFound, "服务未列出所选模型"))?;
     connection.service_version = descriptor.service_version;
+    connection.vision = descriptor.vision;
     connection.reasoning_capability = descriptor.capability;
     connection.model_output_limit = descriptor.output_limit;
     connection.context_capacity_detected = descriptor.context_capacity.is_some();
@@ -841,9 +844,19 @@ pub enum ToolSet {
     None,
     Full,
     ReadOnly,
+    FullVision,
+    ReadOnlyVision,
 }
 
 impl ToolSet {
+    pub fn with_vision(self, enabled: bool) -> Self {
+        match (self, enabled) {
+            (Self::Full, true) => Self::FullVision,
+            (Self::ReadOnly, true) => Self::ReadOnlyVision,
+            _ => self,
+        }
+    }
+
     pub fn for_session(session: &crate::session::Session) -> Self {
         if session.experience.permission == Some(crate::experience::PermissionPreset::ReadOnly) {
             Self::ReadOnly
@@ -853,7 +866,31 @@ impl ToolSet {
     }
 }
 
+fn merge_adjacent_users(messages: Vec<Value>) -> Vec<Value> {
+    let mut merged: Vec<Value> = Vec::with_capacity(messages.len());
+    let parts = |content: Value| match content {
+        Value::Array(parts) => parts,
+        Value::String(text) => vec![json!({"type":"text","text":text})],
+        _ => Vec::new(),
+    };
+    for mut message in messages {
+        if let Some(previous) = merged.last_mut()
+            && previous["role"] == "user"
+            && message["role"] == "user"
+            && (crate::context::has_images(previous) || crate::context::has_images(&message))
+        {
+            let mut content = parts(previous["content"].take());
+            content.extend(parts(message["content"].take()));
+            previous["content"] = Value::Array(content);
+        } else {
+            merged.push(message);
+        }
+    }
+    merged
+}
+
 pub fn request(connection: &Connection, messages: Vec<Value>, tools: ToolSet) -> Value {
+    let messages = merge_adjacent_users(messages);
     let mut body = json!({"model": connection.model, "messages": messages,
         "max_tokens": connection.max_output_tokens, "stream": true,
         "stream_options":{"include_usage":true}, "temperature": 0.2});
@@ -874,13 +911,23 @@ pub fn tool_schemas(set: ToolSet) -> Value {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    if set == ToolSet::ReadOnly {
+    if matches!(set, ToolSet::ReadOnly | ToolSet::ReadOnlyVision) {
         tools.retain(|tool| {
             matches!(
                 tool["function"]["name"].as_str(),
                 Some("glob" | "grep" | "read_file" | "read_output")
             )
         });
+    }
+    if matches!(set, ToolSet::FullVision | ToolSet::ReadOnlyVision)
+        && let Some(read) = tools
+            .iter_mut()
+            .find(|tool| tool["function"]["name"] == "read_file")
+    {
+        let description = read["function"]["description"].as_str().unwrap_or_default();
+        read["function"]["description"] = json!(format!(
+            "{description} 也可查看项目内图片，传入 path 即可。"
+        ));
     }
     tools.push(crate::questions::schema());
     json!(tools)

@@ -1,7 +1,7 @@
 import json
 import re
 import zipfile
-from .support import ExperienceCase, wait_for
+from .support import ExperienceCase, identity, wait_for
 
 
 class FilesAndArchive(ExperienceCase):
@@ -9,6 +9,12 @@ class FilesAndArchive(ExperienceCase):
         from playwright.sync_api import expect, sync_playwright
         from openpyxl import Workbook
         from openpyxl.styles import Border, Side
+        connection = self.c.call('/api/bootstrap')['connection']
+        profile_id = identity()
+        self.c.call('/api/settings', {'profiles': [
+            {'id': profile_id, 'name': 'Vision fixture', 'connection': connection, 'images': True}
+        ], 'permission': 'ask_every_command'}, 'PUT')
+        self.c.call(f'/api/sessions/{self.sid}/profile', {'id': profile_id}, 'PUT')
         workbook=Workbook();workbook.active.append(['value','text']);workbook.active.append([42,'中文表格'])
         workbook.active['C2'] = '=A2*2'
         workbook.active.merge_cells('A3:B3')
@@ -51,7 +57,7 @@ class FilesAndArchive(ExperienceCase):
             drop_text('first.txt', 'upload recovery proof')
             attachments = page.locator('.howhow-attachment-rail .howhow-attachment-card')
             expect(attachments.filter(has_text='first.txt')).to_contain_text('KiB')
-            png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCZkAAAAASUVORK5CYII='
+            png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'
             page.locator('#draft').evaluate("""(node, png) => {
                 const clipboardData = new DataTransfer();
                 const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0));

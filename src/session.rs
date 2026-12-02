@@ -192,6 +192,8 @@ pub struct Run {
     pub id: RunId,
     pub state: RunState,
     pub connection: crate::provider::Connection,
+    #[serde(default)]
+    pub vision_enabled: bool,
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_failure: Option<crate::provider::ProviderFailure>,
@@ -207,6 +209,13 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn image_directory<'a>(
+        &self,
+        directory: &'a std::path::Path,
+    ) -> Option<&'a std::path::Path> {
+        self.vision_enabled.then_some(directory)
+    }
+
     pub fn can_retry(&self) -> bool {
         matches!(
             self.state,
@@ -584,6 +593,7 @@ mod tests {
                 context_capacity_detected: false,
                 model_output_limit: None,
                 service_version: None,
+                vision: None,
                 reasoning: Default::default(),
                 protocol: Default::default(),
                 retry: Default::default(),
@@ -591,6 +601,7 @@ mod tests {
             },
             error: None,
             provider_failure: None,
+            vision_enabled: false,
             budget: None,
             files: Vec::new(),
             undo: None,

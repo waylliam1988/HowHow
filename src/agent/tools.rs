@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 pub(super) struct ToolBatch {
+    pub image_directory: Option<std::path::PathBuf>,
     pub(super) message_id: session::MessageId,
     pub(super) reads: Arc<[files::ReadReference]>,
 }
@@ -204,8 +205,11 @@ pub(super) async fn execute_tool_batch(
                         let root = handle.owner.lock().await.project.clone();
                         let run_id = run_id.clone();
                         // Await blocking work even after Stop, retaining the project gate until it settles.
-                        tokio::task::spawn_blocking(move || files::execute(&root, &run_id, request))
-                            .await?
+                        let image_directory = batch.image_directory.clone();
+                        tokio::task::spawn_blocking(move || {
+                            files::execute(&root, &run_id, request, image_directory.as_deref())
+                        })
+                        .await?
                     }
                 }
             }

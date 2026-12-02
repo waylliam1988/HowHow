@@ -15,6 +15,94 @@ fn vision_transport_size_does_not_masquerade_as_text_tokens() {
 }
 
 #[test]
+fn tool_image_is_paired_reducible_and_uses_no_file_read_authority() -> anyhow::Result<()> {
+    use crate::files::{self, ReadRequest, ToolRequest};
+    let (mut data, run, connection) = fixture();
+    data.messages.clear();
+    let folder = tempfile::tempdir()?;
+    let root = folder.path().canonicalize()?;
+    let images = root.join("model-images");
+    let screenshot = folder.path().join("shot.png");
+    image::RgbImage::new(1920, 1080).save(&screenshot)?;
+    assert!(crate::image_resize::supported_format(b"BMP notes\n").is_none());
+    let request = || {
+        ToolRequest::ReadFile(ReadRequest {
+            path: "shot.png".into(),
+            offset: 1,
+            limit: 2000,
+        })
+    };
+    let error = files::execute(&root, &run, request(), None)
+        .err()
+        .expect("vision disabled");
+    assert_eq!(
+        files::error_result(&error)["error"]["code"],
+        "UnsupportedImage"
+    );
+    let result = files::execute(&root, &run, request(), Some(&images))?;
+    assert!(result.reference.is_none());
+    assert_eq!(result.result["width"], 1568);
+    assert_eq!(result.result["height"], 882);
+    assert_eq!(result.result["original_width"], 1920);
+
+    let mut message = mutation_message(&run, "read_file", "ok", "shot.png");
+    if let session::BlockContent::Tool {
+        result: receipt,
+        metadata,
+        output_id,
+        ..
+    } = &mut message.blocks_mut()[0].content
+    {
+        *receipt = Some(result.result);
+        *metadata = Some(Box::new(result.metadata));
+        *output_id = Some("shot-output".into());
+    }
+    data.messages.push(message);
+    data.messages.push(session::Message::user(
+        session::MessageId::new(),
+        run.clone(),
+        "Look at the button".into(),
+        false,
+    ));
+    data.messages
+        .push(mutation_message(&run, "read_file", "ok", "sample.rs"));
+    data.messages.push(session::Message::user(
+        session::MessageId::new(),
+        run.clone(),
+        "Same task".into(),
+        false,
+    ));
+    let projected = project_messages(&data, &run, "", "", true, Some(&images));
+    let (latest, index) = projected.latest_user.expect("latest real user");
+    assert_eq!(latest, data.messages[3].id);
+    assert_eq!(projected.messages[index]["content"], "Same task");
+    let body = provider::request(
+        &connection,
+        projected.messages,
+        provider::ToolSet::FullVision,
+    );
+    let rows = body["messages"].as_array().expect("messages");
+    assert_eq!(rows[2]["role"], "tool");
+    assert!(has_images(&rows[3]));
+    assert_eq!(rows[3]["content"][2]["text"], "Look at the button");
+    assert!(!has_images(&json!(build_messages(
+        &data, &run, "", "", true, None
+    ))));
+    assert!(reduce_old_outputs(&mut data, 1, Some(&images)));
+    let wire = build_messages(&data, &run, "", "", true, Some(&images));
+    assert!(!has_images(&json!(wire)));
+    assert!(
+        wire[2]["content"]
+            .as_str()
+            .expect("receipt")
+            .contains("需要重看")
+    );
+    let serialized = serde_json::to_string(&data)?;
+    assert!(!serialized.contains(";base64,"));
+    Ok(())
+}
+
+#[test]
 fn summary_records_actual_read_progress_even_if_model_repeats_its_previous_plan()
 -> anyhow::Result<()> {
     let (mut data, run, connection) = fixture();
@@ -34,7 +122,7 @@ fn summary_records_actual_read_progress_even_if_model_repeats_its_previous_plan(
     }
     let request = provider::request(
         &connection,
-        build_messages(&data, &run, "", "", true),
+        build_messages(&data, &run, "", "", true, None),
         provider::ToolSet::Full,
     );
     let budget = measure_request(&connection, &request);
@@ -68,7 +156,7 @@ fn validate_and_commit(
         connection,
         &provider::request(
             connection,
-            build_messages(session, run_id, instructions, "", true),
+            build_messages(session, run_id, instructions, "", true, None),
             provider::ToolSet::Full,
         ),
     );
@@ -76,7 +164,7 @@ fn validate_and_commit(
         connection,
         &provider::request(
             connection,
-            build_messages(&candidate, run_id, instructions, "", true),
+            build_messages(&candidate, run_id, instructions, "", true, None),
             provider::ToolSet::Full,
         ),
     );
@@ -95,6 +183,7 @@ fn fixture() -> (session::Session, session::RunId, provider::Connection) {
         context_capacity_detected: false,
         model_output_limit: None,
         service_version: None,
+        vision: None,
         reasoning: Default::default(),
         protocol: Default::default(),
         retry: Default::default(),
@@ -108,6 +197,7 @@ fn fixture() -> (session::Session, session::RunId, provider::Connection) {
         connection: connection.clone(),
         error: None,
         provider_failure: None,
+        vision_enabled: false,
         budget: None,
         files: Vec::new(),
         undo: None,
@@ -211,8 +301,8 @@ fn checkpoint(
 }
 
 fn projected_checkpoint(data: &session::Session, run: &session::RunId) -> String {
-    let wire = build_messages(data, run, "", "", true);
-    let span = closed_spans(data)
+    let wire = build_messages(data, run, "", "", true, None);
+    let span = closed_spans(data, None)
         .into_iter()
         .find(|span| span.checkpoint.is_some())
         .expect("checkpoint");
@@ -249,7 +339,7 @@ fn merged_checkpoint_projects_successful_mutations_once() -> anyhow::Result<()> 
         "Keep going".into(),
         false,
     ));
-    let selection = select_range(&data, &closed_spans(&data), 2, true).expect("merge");
+    let selection = select_range(&data, &closed_spans(&data, None), 2, true).expect("merge");
     assert_eq!(selection.replaced_summaries.len(), 2);
     assert_eq!(selection.source, "saved summary\n\nsaved summary");
     stage_summary(
@@ -360,7 +450,7 @@ fn forced_compaction_keeps_current_input_and_accepts_a_smaller_context() -> anyh
     let (mut data, run, connection) = fixture();
     let request = provider::request(
         &connection,
-        build_messages(&data, &run, "", "", true),
+        build_messages(&data, &run, "", "", true, None),
         provider::ToolSet::Full,
     );
     let mut budget = measure_request(&connection, &request);
@@ -376,7 +466,7 @@ fn forced_compaction_keeps_current_input_and_accepts_a_smaller_context() -> anyh
     )?;
     let request = provider::request(
         &connection,
-        build_messages(&data, &run, "", "", true),
+        build_messages(&data, &run, "", "", true, None),
         provider::ToolSet::Full,
     );
     let next = measure_request(&connection, &request);
@@ -406,7 +496,7 @@ fn automatic_budget_keeps_recent_results_and_reopens_old_bodies() -> anyhow::Res
     assert_eq!(budget.recent_tokens(0), 32_000);
 
     connection.context_capacity = 16_384;
-    assert!(reduce_old_outputs(&mut session, 2));
+    assert!(reduce_old_outputs(&mut session, 2, None));
     assert!(
         session
             .projection
@@ -419,7 +509,7 @@ fn automatic_budget_keeps_recent_results_and_reopens_old_bodies() -> anyhow::Res
             .reduced_output_ids
             .contains(&"output-6".into())
     );
-    let messages = build_messages(&session, &run, "", "", true);
+    let messages = build_messages(&session, &run, "", "", true, None);
     let receipt: Value = serde_json::from_str(
         messages
             .iter()
@@ -468,7 +558,7 @@ fn budget_range_merging_and_encoding_cases() {
         message.role = role;
         data.messages.push(message);
     }
-    let spans = closed_spans(&data);
+    let spans = closed_spans(&data, None);
     let selection = select_range(&data, &spans, 4, false).expect("largest closed range");
     assert_eq!(
         selection.ids,
@@ -495,7 +585,7 @@ fn budget_range_merging_and_encoding_cases() {
         });
         data.messages.push(summary);
     }
-    let spans = closed_spans(&data);
+    let spans = closed_spans(&data, None);
     assert!(select_range(&data, &spans, 2, false).is_none());
     let selection = select_range(&data, &spans, 2, true).expect("hard-budget merge");
     assert_eq!(selection.ids, original_ids);
@@ -511,7 +601,7 @@ fn server_counts_decide_summary_fit_even_when_estimates_disagree() -> anyhow::Re
     let (mut data, run, connection) = fixture();
     let request = provider::request(
         &connection,
-        build_messages(&data, &run, "", "", true),
+        build_messages(&data, &run, "", "", true, None),
         provider::ToolSet::Full,
     );
     let mut before = measure_request(&connection, &request);
@@ -524,7 +614,7 @@ fn server_counts_decide_summary_fit_even_when_estimates_disagree() -> anyhow::Re
     )?;
     let request = provider::request(
         &connection,
-        build_messages(&data, &run, "", "", true),
+        build_messages(&data, &run, "", "", true, None),
         provider::ToolSet::Full,
     );
     let mut after = measure_request(&connection, &request);
@@ -552,7 +642,7 @@ fn projection_preserves_raw_history_task_and_tool_pairing_without_consuming_stee
     let original = serde_json::to_value(&data.messages)?;
     let request = provider::request(
         &connection,
-        build_messages(&data, &run, "", "", true),
+        build_messages(&data, &run, "", "", true, None),
         provider::ToolSet::Full,
     );
     let budget = measure_request(&connection, &request);
@@ -575,7 +665,7 @@ fn projection_preserves_raw_history_task_and_tool_pairing_without_consuming_stee
         original
     );
     assert_eq!(data.pending(&run).len(), 1);
-    let messages = build_messages(&data, &run, "", "", true);
+    let messages = build_messages(&data, &run, "", "", true, None);
     assert_eq!(
         messages
             .iter()
@@ -614,7 +704,7 @@ fn rejects_empty_truncated_oversized_and_changed_source_summaries() -> anyhow::R
             &connection,
             &provider::request(
                 &connection,
-                build_messages(&data, &run, "", "", true),
+                build_messages(&data, &run, "", "", true, None),
                 provider::ToolSet::Full,
             ),
         );
@@ -634,7 +724,7 @@ fn rejects_empty_truncated_oversized_and_changed_source_summaries() -> anyhow::R
         &connection,
         &provider::request(
             &connection,
-            build_messages(&data, &run, "", "", true),
+            build_messages(&data, &run, "", "", true, None),
             provider::ToolSet::Full,
         ),
     );
@@ -679,7 +769,7 @@ fn recent_history_does_not_round_up_to_an_extra_large_tool_group() -> anyhow::Re
         &connection,
         &provider::request(
             &connection,
-            build_messages(&data, &run, "", "", true),
+            build_messages(&data, &run, "", "", true, None),
             provider::ToolSet::Full,
         ),
     );
@@ -705,7 +795,7 @@ fn compacted_small_window_fits_another_complete_tool_group() -> anyhow::Result<(
         &connection,
         &provider::request(
             &connection,
-            build_messages(&data, &run, "", "", true),
+            build_messages(&data, &run, "", "", true, None),
             provider::ToolSet::Full,
         ),
     );
@@ -740,7 +830,7 @@ fn compacted_small_window_fits_another_complete_tool_group() -> anyhow::Result<(
         &connection,
         &provider::request(
             &connection,
-            build_messages(&data, &run, "", "", true),
+            build_messages(&data, &run, "", "", true, None),
             provider::ToolSet::Full,
         ),
     );
@@ -768,7 +858,7 @@ fn select_old_groups(
     session: &session::Session,
     budget: &RequestBudget,
 ) -> Option<CompactionSelection> {
-    let spans = closed_spans(session);
+    let spans = closed_spans(session, None);
     select_range(
         session,
         &spans,

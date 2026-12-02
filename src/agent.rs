@@ -64,31 +64,11 @@ async fn start_run_inner(
     )?;
     let settings = crate::experience::settings(&app).await?;
     let (mut connection, mut capability) = crate::experience::connection(&app, &owner).await?;
-    if let Some(profile) = settings
+    let profile_images = settings
         .profiles
         .iter()
         .find(|profile| Some(&profile.id) == owner.experience.profile_id.as_ref())
-        && !profile.images
-    {
-        let has_images = owner
-            .experience
-            .message_attachments
-            .get(&id.0)
-            .into_iter()
-            .flatten()
-            .any(|id| {
-                owner
-                    .experience
-                    .attachments
-                    .iter()
-                    .any(|file| &file.id == id && file.mime.starts_with("image/"))
-            });
-        crate::errors::require(
-            !has_images,
-            ErrorCode::UnsupportedImage,
-            "此模型连接未启用图片输入，请在模型设置中确认能力或改用文本附件",
-        )?;
-    }
+        .is_some_and(|profile| profile.images);
 
     if let Some(selection) = &owner.model_selection {
         if connection.model != selection.model {
@@ -99,6 +79,7 @@ async fn start_run_inner(
     }
     // Verify once at admission; all later requests keep this captured selection.
     connection = crate::experience::capture(&app, connection, capability).await?;
+    let vision_enabled = connection.vision.unwrap_or(profile_images);
     drop(owner);
     let mut projects = app.projects.lock().await;
     let mut owner = handle.owner.lock().await;
@@ -115,6 +96,9 @@ async fn start_run_inner(
         ErrorCode::RunActive,
         "此对话已有运行，请提交 steering",
     )?;
+    if let Some(ids) = owner.experience.message_attachments.get(&id.0) {
+        crate::attachments::validate_vision(&owner, ids, vision_enabled)?;
+    }
     if let Some(previous) = retry {
         crate::errors::require(
             owner
@@ -146,6 +130,7 @@ async fn start_run_inner(
         id: run_id.clone(),
         state: session::RunState::Preparing { step: 1 },
         connection,
+        vision_enabled,
         error: None,
         provider_failure: None,
         budget: None,
@@ -267,14 +252,14 @@ async fn drive_run(
     run_id: &session::RunId,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
-    let (session_id, connection) = {
+    let (session_id, connection, vision_enabled) = {
         let mut owner = handle.owner.lock().await;
-        (
-            owner.id.clone(),
-            owner.active_run_mut(run_id)?.connection.clone(),
-        )
+        let session_id = owner.id.clone();
+        let run = owner.active_run_mut(run_id)?;
+        (session_id, run.connection.clone(), run.vision_enabled)
     };
     let shell_guidance = shell::guidance(&app.shell);
+    let image_directory = vision_enabled.then(|| crate::image_resize::directory(&app.data_dir));
     let mut step = 0;
     let mut previous_failure = FailureStreak::None;
     let mut read_progress = ReadProgress::Advancing;
@@ -294,6 +279,7 @@ async fn drive_run(
             session_id: &session_id,
             instructions: &instructions,
             shell_guidance: &shell_guidance,
+            image_directory: image_directory.as_deref(),
             cancel,
         };
         prepare_request_context(&maintenance, handle, step).await?;
@@ -304,8 +290,15 @@ async fn drive_run(
             let source = handle.owner.lock().await.clone();
             let request = provider::request(
                 &connection,
-                context::build_messages(&source, run_id, &instructions, &shell_guidance, true),
-                provider::ToolSet::for_session(&source),
+                context::build_messages(
+                    &source,
+                    run_id,
+                    &instructions,
+                    &shell_guidance,
+                    true,
+                    image_directory.as_deref(),
+                ),
+                provider::ToolSet::for_session(&source).with_vision(vision_enabled),
             );
             let budget = measured_budget(app, &connection, &request, cancel).await?;
             let mut owner = handle.owner.lock().await;
@@ -345,7 +338,15 @@ async fn drive_run(
                 .into_iter()
                 .filter(|read| read.run_id == *run_id)
                 .collect();
-            break (request, ToolBatch { message_id, reads }, input_tokens);
+            break (
+                request,
+                ToolBatch {
+                    message_id,
+                    reads,
+                    image_directory: image_directory.clone(),
+                },
+                input_tokens,
+            );
         };
         let trace = crate::trajectory::Request::new(
             session_id.clone(),

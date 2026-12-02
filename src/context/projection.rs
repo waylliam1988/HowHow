@@ -1,12 +1,16 @@
 use super::ContextCheckpoint;
 use crate::session;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 fn system_prompt(
     project: &str,
     instructions: &str,
     shell_guidance: &str,
     read_only: bool,
+    vision_enabled: bool,
 ) -> String {
     let identity = format!("你是 HowHow，本地编码助手。\n项目根目录：{project}");
     let mut sections = vec![
@@ -28,13 +32,23 @@ fn system_prompt(
             sections.push(shell_guidance);
         }
     }
+    if vision_enabled {
+        sections.push("可以用 read_file 查看项目内图片。根据实际可见内容判断页面状态。");
+        if !read_only {
+            sections.push("验证网页布局时，可用 run 调用项目已有的浏览器自动化，将截图暂存到项目内，再用 read_file 查看。检查完成后用 run 清理自己生成的临时截图。");
+        }
+    }
     if !instructions.trim().is_empty() {
         sections.push(instructions);
     }
     sections.join("\n")
 }
 
-pub(super) fn wire_message(message: &session::Message, reduced: &[String]) -> Vec<Value> {
+pub(super) fn wire_message(
+    message: &session::Message,
+    reduced: &[String],
+    image_directory: Option<&Path>,
+) -> Vec<Value> {
     match message.role {
         session::Role::User => vec![json!({"role":"user","content":message.text()})],
         session::Role::Summary => Vec::new(),
@@ -43,6 +57,7 @@ pub(super) fn wire_message(message: &session::Message, reduced: &[String]) -> Ve
             let mut reasoning = String::new();
             let mut calls = Vec::new();
             let mut results = Vec::new();
+            let mut images = Vec::new();
             for block in message.blocks.iter() {
                 match &block.content {
                     session::BlockContent::Text { text: body } => text.push_str(body),
@@ -54,6 +69,7 @@ pub(super) fn wire_message(message: &session::Message, reduced: &[String]) -> Ve
                         state,
                         result,
                         output_id,
+                        metadata,
                         ..
                     } => {
                         if call_id.is_empty() || name.is_empty() {
@@ -63,7 +79,32 @@ pub(super) fn wire_message(message: &session::Message, reduced: &[String]) -> Ve
                             "function":{"name":name,"arguments":arguments}}));
                         let result = result.clone().unwrap_or_else(|| json!({"error":{
                             "code":"Interrupted","message":"此工具未执行完成，不得重放或推断成功。"}}));
-                        let result = if output_id.as_ref().is_some_and(|id| reduced.contains(id)) {
+                        let is_reduced = output_id.as_ref().is_some_and(|id| reduced.contains(id));
+                        let image = metadata.as_ref().and_then(|meta| meta.image.as_ref());
+                        let result = if let Some(image) = image {
+                            let mut result = result;
+                            if is_reduced {
+                                result["notice"] = json!(
+                                    "这张历史图片已从上下文移出，需要重看时请调用 read_file。"
+                                );
+                            } else if let Some(directory) = image_directory {
+                                match image.wire_part(directory) {
+                                    Ok(part) => {
+                                        images.push(json!({"type":"text","text":format!(
+                                            "read_file 读取的项目图片 {}（工具回执 {}）：", result["path"], call_id
+                                        )}));
+                                        images.push(part);
+                                    }
+                                    Err(_) => {
+                                        result["notice"] =
+                                            json!("图片副本已不可用，需要重看时请调用 read_file。")
+                                    }
+                                }
+                            } else {
+                                result["notice"] = json!("当前连接以文本模式处理这张历史图片。");
+                            }
+                            result
+                        } else if is_reduced {
                             reduce_result(&result, output_id.as_deref().unwrap_or(""), state)
                         } else {
                             result
@@ -82,6 +123,9 @@ pub(super) fn wire_message(message: &session::Message, reduced: &[String]) -> Ve
             }
             let mut messages = vec![assistant];
             messages.extend(results);
+            if !images.is_empty() {
+                messages.push(json!({"role":"user","content":images}));
+            }
             messages
         }
     }
@@ -102,11 +146,16 @@ fn wire_context_message(
     owner: &session::Session,
     message: &session::Message,
     reduced: &[String],
+    image_directory: Option<&Path>,
 ) -> Vec<Value> {
     if message.role == session::Role::User {
-        vec![crate::attachments::wire_user(owner, message)]
+        vec![crate::attachments::wire_user(
+            owner,
+            message,
+            image_directory,
+        )]
     } else {
-        wire_message(message, reduced)
+        wire_message(message, reduced, image_directory)
     }
 }
 
@@ -116,11 +165,37 @@ pub fn build_messages(
     instructions: &str,
     shell_guidance: &str,
     include_pending: bool,
+    image_directory: Option<&Path>,
 ) -> Vec<Value> {
+    project_messages(
+        session,
+        run_id,
+        instructions,
+        shell_guidance,
+        include_pending,
+        image_directory,
+    )
+    .messages
+}
+
+pub struct MessageProjection {
+    pub messages: Vec<Value>,
+    pub latest_user: Option<(session::MessageId, usize)>,
+}
+
+pub fn project_messages(
+    session: &session::Session,
+    run_id: &session::RunId,
+    instructions: &str,
+    shell_guidance: &str,
+    include_pending: bool,
+    image_directory: Option<&Path>,
+) -> MessageProjection {
     let read_only =
         crate::provider::ToolSet::for_session(session) == crate::provider::ToolSet::ReadOnly;
     let mut messages = vec![json!({"role":"system", "content":system_prompt(
-        &session.project.display().to_string(), instructions, shell_guidance, read_only)})];
+        &session.project.display().to_string(), instructions, shell_guidance, read_only, image_directory.is_some())})];
+    let mut latest_user = None;
     let covered_index = session.projection.covered_through.as_ref().and_then(|id| {
         session
             .messages
@@ -157,15 +232,19 @@ pub fn build_messages(
             continue;
         }
         if message.role == session::Role::User {
-            messages.push(crate::attachments::wire_user(session, message));
-        } else {
-            messages.extend(wire_message(
-                message,
-                &session.projection.reduced_output_ids,
-            ));
+            latest_user = Some((message.id.clone(), messages.len()));
         }
+        messages.extend(wire_context_message(
+            session,
+            message,
+            &session.projection.reduced_output_ids,
+            image_directory,
+        ));
     }
-    messages
+    MessageProjection {
+        messages,
+        latest_user,
+    }
 }
 
 fn wire_checkpoint(
@@ -330,8 +409,13 @@ fn file_ledger(checkpoint: &ContextCheckpoint, index: &CheckpointIndex<'_>) -> S
     ledger
 }
 
-pub fn reduce_old_outputs(session: &mut session::Session, minimum: usize) -> bool {
-    let spans = closed_spans(session);
+pub fn reduce_old_outputs(
+    session: &mut session::Session,
+    minimum: usize,
+    image_directory: Option<&Path>,
+) -> bool {
+    // Looking for candidates only needs the persisted receipts.
+    let spans = closed_spans(session, None);
     let latest_tool = spans.iter().rposition(|span| span.has_tools);
     let mut outputs = Vec::new();
     for (index, span) in spans.iter().enumerate().take(spans.len().saturating_sub(2)) {
@@ -343,14 +427,17 @@ pub fn reduce_old_outputs(session: &mut session::Session, minimum: usize) -> boo
                 output_id: Some(id),
                 result: Some(result),
                 state,
+                metadata,
                 ..
             } = &block.content
                 && matches!(state, session::ToolState::Ok | session::ToolState::Error)
-                && {
-                    let size = result.to_string().chars().count();
-                    size >= 2400
-                        && reduce_result(result, id, state).to_string().chars().count() < size
-                }
+                && ((image_directory.is_some()
+                    && metadata.as_ref().is_some_and(|meta| meta.image.is_some()))
+                    || {
+                        let size = result.to_string().chars().count();
+                        size >= 2400
+                            && reduce_result(result, id, state).to_string().chars().count() < size
+                    })
                 && !session.projection.reduced_output_ids.contains(id)
             {
                 outputs.push(id.clone());
@@ -379,13 +466,16 @@ fn covered_start(session: &session::Session) -> usize {
 
 #[derive(Clone)]
 pub struct ClosedSpan<'a> {
-    pub(super) message: &'a session::Message,
+    pub(crate) message: &'a session::Message,
     pub(super) checkpoint: Option<&'a ContextCheckpoint>,
     pub wire: Vec<Value>,
     pub(super) has_tools: bool,
 }
 
-pub fn closed_spans(session: &session::Session) -> Vec<ClosedSpan<'_>> {
+pub fn closed_spans<'a>(
+    session: &'a session::Session,
+    image_directory: Option<&Path>,
+) -> Vec<ClosedSpan<'a>> {
     let checkpoints = CheckpointIndex::new(session);
     session.messages[covered_start(session)..]
         .iter()
@@ -433,6 +523,7 @@ pub fn closed_spans(session: &session::Session) -> Vec<ClosedSpan<'_>> {
                     session,
                     message,
                     &session.projection.reduced_output_ids,
+                    image_directory,
                 ),
                 has_tools,
             })

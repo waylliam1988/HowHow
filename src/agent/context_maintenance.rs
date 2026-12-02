@@ -11,6 +11,10 @@ pub(super) async fn measured_budget(
     cancel: &CancellationToken,
 ) -> anyhow::Result<context::RequestBudget> {
     let mut budget = context::measure_request(connection, request);
+    if context::has_images(request) {
+        check_cancel(cancel).await?;
+        return Ok(budget);
+    }
     let count = tokio::select! {_=cancel.cancelled()=>{check_cancel(cancel).await?;None},count=provider::count_request(&app.client,connection,request)=>count?};
     if let Some(count) = count {
         budget.input_tokens = count;
@@ -29,6 +33,7 @@ pub(super) struct ContextMaintenance<'a> {
     pub(super) run_id: &'a session::RunId,
     pub(super) session_id: &'a session::SessionId,
     pub(super) instructions: &'a str,
+    pub(super) image_directory: Option<&'a std::path::Path>,
     pub(super) shell_guidance: &'a str,
     pub(super) cancel: &'a CancellationToken,
 }
@@ -43,8 +48,9 @@ impl ContextMaintenance<'_> {
                 self.instructions,
                 self.shell_guidance,
                 true,
+                self.image_directory,
             ),
-            provider::ToolSet::for_session(session),
+            provider::ToolSet::for_session(session).with_vision(self.image_directory.is_some()),
         );
         measured_budget(self.app, self.connection, &request, self.cancel).await
     }
@@ -54,19 +60,17 @@ impl ContextMaintenance<'_> {
         session: &session::Session,
         budget: &context::RequestBudget,
         fixed: &[Value],
+        latest_user_id: Option<&session::MessageId>,
         fixed_input_tokens: usize,
     ) -> anyhow::Result<Option<context::CompactionSelection>> {
-        let spans = context::closed_spans(session);
+        let spans = context::closed_spans(session, self.image_directory);
         let input_target = fixed_input_tokens + budget.recent_tokens(fixed_input_tokens);
         let (latest_user, system) = match fixed.split_last() {
             Some((user, system)) if user["role"] == "user" => (Some(user), system),
             _ => (None, fixed),
         };
-        let user_span = latest_user.and_then(|user| {
-            spans
-                .iter()
-                .rposition(|span| span.wire.first() == Some(user))
-        });
+        let user_span =
+            latest_user_id.and_then(|id| spans.iter().position(|span| span.message.id == *id));
         let (mut low, mut high) = (0, spans.len());
         while low < high {
             let middle = (low + high) / 2;
@@ -87,7 +91,7 @@ impl ContextMaintenance<'_> {
             let request = provider::request(
                 self.connection,
                 messages,
-                provider::ToolSet::for_session(session),
+                provider::ToolSet::for_session(session).with_vision(self.image_directory.is_some()),
             );
             let count = measured_budget(self.app, self.connection, &request, self.cancel).await?;
             if count.input_tokens <= input_target {
@@ -238,6 +242,7 @@ impl ContextMaintenance<'_> {
         source: &session::Session,
         mut budget: context::RequestBudget,
         fixed: &[Value],
+        latest_user_id: Option<&session::MessageId>,
         fixed_input_tokens: usize,
     ) -> anyhow::Result<ContextWork> {
         let mut next = source.clone();
@@ -246,7 +251,7 @@ impl ContextMaintenance<'_> {
             summaries: Vec::new(),
         };
         while budget.input_tokens > budget.hard_input_limit {
-            if context::reduce_old_outputs(&mut next, 1) {
+            if context::reduce_old_outputs(&mut next, 1, self.image_directory) {
                 let reduced = self.budget(&next).await?;
                 if reduced.input_tokens < budget.input_tokens {
                     budget = reduced;
@@ -263,7 +268,7 @@ impl ContextMaintenance<'_> {
                     });
             }
             let selection = self
-                .select(&next, &budget, fixed, fixed_input_tokens)
+                .select(&next, &budget, fixed, latest_user_id, fixed_input_tokens)
                 .await?
                 .ok_or_else(|| {
                     crate::errors::error(
@@ -343,7 +348,7 @@ pub(super) async fn prepare_request_context(
     if budget.input_tokens <= budget.hard_input_limit {
         if budget.input_tokens >= budget.output_reduction_trigger() {
             let mut candidate = source.clone();
-            if context::reduce_old_outputs(&mut candidate, 2) {
+            if context::reduce_old_outputs(&mut candidate, 2, maintenance.image_directory) {
                 let work = ContextWork {
                     reduced_outputs: candidate.projection.reduced_output_ids,
                     summaries: Vec::new(),
@@ -353,15 +358,17 @@ pub(super) async fn prepare_request_context(
         }
         return Ok(());
     }
-    let mut fixed = context::build_messages(
+    let projection = context::project_messages(
         &source,
         maintenance.run_id,
         maintenance.instructions,
         maintenance.shell_guidance,
         true,
+        maintenance.image_directory,
     );
-    let latest_user = fixed.iter().rposition(|message| message["role"] == "user");
-    fixed = fixed
+    let (latest_user_id, latest_user) = projection.latest_user.unzip();
+    let fixed: Vec<_> = projection
+        .messages
         .into_iter()
         .enumerate()
         .filter_map(|(index, message)| {
@@ -371,7 +378,7 @@ pub(super) async fn prepare_request_context(
     let minimum = provider::request(
         maintenance.connection,
         fixed.clone(),
-        provider::ToolSet::for_session(&source),
+        provider::ToolSet::for_session(&source).with_vision(maintenance.image_directory.is_some()),
     );
     let minimum = measured_budget(
         maintenance.app,
@@ -398,7 +405,13 @@ pub(super) async fn prepare_request_context(
     }
     let result = async {
         let work = maintenance
-            .prepare(&source, budget, &fixed, minimum.input_tokens)
+            .prepare(
+                &source,
+                budget,
+                &fixed,
+                latest_user_id.as_ref(),
+                minimum.input_tokens,
+            )
             .await?;
         maintenance.install(handle, &work).await
     }
