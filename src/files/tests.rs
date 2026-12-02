@@ -872,3 +872,87 @@ fn reparse_tags_distinguish_redirects_from_cloud_and_deduplication() {
     assert!(!super::sandbox::is_redirecting_tag(0x9000101A));
     assert!(!super::sandbox::is_redirecting_tag(0x80000013));
 }
+
+#[test]
+fn edit_diagnostics_locate_the_failed_replacement_with_bounded_context() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let run = RunId::new();
+    let mut source = format!("\u{feff}first\r\n{}", "padding\r\n".repeat(448));
+    source.push_str("let actual_name = 1;\r\nrepeat_here\r\nrepeat_here\r\nend\r\n");
+    std::fs::write(root.join("sample"), &source)?;
+    let (_, reference) = read_file(
+        &root,
+        &run,
+        &serde_json::from_value(json!({"path":"sample"}))?,
+    )?;
+    let failure = |replacements| -> anyhow::Result<Value> {
+        let request = MutationRequest::Edit(serde_json::from_value(
+            json!({"path":"sample","replacements":replacements}),
+        )?);
+        let error = prepare_mutation(
+            &root,
+            &run,
+            std::slice::from_ref(&reference),
+            request,
+            Some(source.as_bytes().to_vec()),
+        )
+        .unwrap_err();
+        Ok(error_result(&error)["error"].clone())
+    };
+    let missing = failure(json!([
+        {"old_string":"first","new_string":"first changed"},
+        {"old_string":"let actual_name = 2;","new_string":"replacement"},
+    ]))?;
+    assert_eq!(missing["code"], "NotFound");
+    assert_eq!(missing["replacement_index"], 1);
+    assert_eq!(
+        missing["next_action"]["arguments"],
+        json!({"path":"sample","offset":448,"limit":5})
+    );
+    let context = missing["context"][0]["content"].as_str().unwrap();
+    assert!(context.contains("let actual_name = 1;") && !context.contains("first"));
+    let ambiguous = failure(json!([{"old_string":"repeat_here","new_string":"replacement"}]))?;
+    assert_eq!(ambiguous["code"], "Ambiguous");
+    assert_eq!(ambiguous["candidate_lines"], json!([451, 452]));
+    assert_eq!(ambiguous["context"].as_array().unwrap().len(), 1);
+    let absent =
+        failure(json!([{"old_string":"nothing remotely similar","new_string":"replacement"}]))?;
+    assert_eq!(absent["code"], "NotFound");
+    assert!(absent.get("context").is_none() && absent.get("next_action").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_hints_at_the_first_missing_parent_without_touching_disk() -> anyhow::Result<()> {
+    let fixture = MutationFixture::new().await?;
+    let project = fixture.project.path();
+    std::fs::create_dir_all(project.join("src/components"))?;
+    std::fs::write(project.join("src/blocker"), "file")?;
+    for (path, hint) in [
+        ("src/componets/ui/a.rs", "相近的现有目录：src/components"),
+        ("src/blocker/ui/a.rs", "src/blocker 是文件"),
+        ("src/unique-name/a.rs", "父目录 src/unique-name 不存在"),
+    ] {
+        let result = execute_mutation(
+            &fixture.app,
+            &fixture.handle,
+            &fixture.run,
+            Vec::new().into(),
+            MutationRequest::Create(WriteRequest {
+                path: path.into(),
+                content: "a".into(),
+            }),
+        )
+        .await;
+        let error = error_result(&result.err().expect("missing parent"));
+        assert_eq!(error["error"]["code"], "ParentMissing", "{error}");
+        assert!(
+            error["error"]["message"].as_str().unwrap().contains(hint),
+            "{error}"
+        );
+        assert!(!project.join(path).exists());
+    }
+    assert!(!project.join("src/componets").exists());
+    Ok(())
+}

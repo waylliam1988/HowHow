@@ -100,7 +100,224 @@ pub struct PreparedMutation {
 pub(super) struct EditDiagnostic {
     pub(super) error: crate::edit::EditError,
     pub(super) path: String,
-    pub(super) context: String,
+    pub(super) candidate_lines: Vec<usize>,
+    pub(super) context: Vec<Value>,
+    pub(super) read_window: Option<(usize, usize)>,
+}
+
+impl EditDiagnostic {
+    fn new(
+        error: crate::edit::EditError,
+        path: String,
+        bytes: &[u8],
+        replacements: &[crate::edit::Replacement],
+    ) -> Self {
+        let mut candidate_lines: Vec<_> = error
+            .candidate_offsets
+            .iter()
+            .map(|&offset| {
+                bytes[..offset]
+                    .iter()
+                    .filter(|&&byte| byte == b'\n')
+                    .count()
+                    + 1
+            })
+            .collect();
+        candidate_lines.sort_unstable();
+        candidate_lines.dedup();
+
+        let mut context = Vec::new();
+        let mut read_window = None;
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            let anchors = if error.code == ErrorCode::NotFound {
+                error
+                    .replacement_index
+                    .and_then(|index| closest_edit_line(text, &replacements[index].old_string))
+                    .into_iter()
+                    .collect()
+            } else {
+                candidate_lines.clone()
+            };
+            let mut windows: Vec<Range<usize>> = Vec::new();
+            for line in anchors {
+                let start = line.saturating_sub(2).max(1);
+                let end = line + 3;
+                if let Some(previous) = windows.last_mut().filter(|window| start <= window.end) {
+                    previous.end = previous.end.max(end);
+                } else {
+                    windows.push(start..end);
+                }
+            }
+            read_window = windows.first().map(|window| (window.start, window.len()));
+            if error.code != ErrorCode::OutOfReadRange {
+                let mut budget = 1200usize;
+                let mut lines = text.lines().enumerate();
+                let mut consumed = 0;
+                for window in windows {
+                    let mut content = String::new();
+                    let mut last = window.start;
+                    for (index, text) in lines
+                        .by_ref()
+                        .skip(window.start - 1 - consumed)
+                        .take(window.len())
+                    {
+                        consumed = index + 1;
+                        last = consumed;
+                        if consumed > window.start {
+                            content.push('\n');
+                            budget -= 1;
+                        }
+                        let line_budget = budget.min(160);
+                        let mut chars = text.char_indices();
+                        if let Some((end, _)) = chars
+                            .nth(line_budget - 1)
+                            .filter(|(end, ch)| end + ch.len_utf8() < text.len())
+                        {
+                            content.push_str(&text[..end]);
+                            content.push('…');
+                            budget -= line_budget;
+                        } else {
+                            content.push_str(text);
+                            budget -= text.chars().count();
+                        }
+                        if budget <= 1 {
+                            break;
+                        }
+                    }
+                    context
+                        .push(json!({"start_line":window.start,"end_line":last,"content":content}));
+                    if budget <= 1 {
+                        break;
+                    }
+                }
+            }
+        }
+        Self {
+            error,
+            path,
+            candidate_lines,
+            context,
+            read_window,
+        }
+    }
+}
+
+fn closest_edit_line(text: &str, old: &str) -> Option<usize> {
+    let wanted = old.lines().map(str::trim).find(|line| !line.is_empty())?;
+    if wanted.len() > 320 {
+        return None;
+    }
+    let mut best = None;
+    let mut tied = false;
+    for (index, line) in text.lines().take(32_768).enumerate() {
+        if line.len() > 320 {
+            continue;
+        }
+        let line = line.trim().trim_start_matches('\u{feff}');
+        let score = if wanted == line {
+            0
+        } else if wanted.len() >= 8 && line.contains(wanted) {
+            1
+        } else if let Some(distance) = similar_text(wanted, line) {
+            1 + distance
+        } else {
+            continue;
+        };
+        match best {
+            Some((best_score, _)) if score > best_score => {}
+            Some((best_score, _)) if score == best_score => tied = true,
+            _ => {
+                best = Some((score, index + 1));
+                tied = false;
+            }
+        }
+    }
+    best.filter(|_| !tied).map(|(_, line)| line)
+}
+
+// Compare one small differing region between common prefixes and suffixes.
+fn similar_text(wanted: &str, actual: &str) -> Option<usize> {
+    if wanted.len() > 320 || actual.len() > 320 {
+        return None;
+    }
+    let wanted_len = wanted.chars().count();
+    if wanted_len < 4 {
+        return None;
+    }
+    let shortest = wanted_len.min(actual.chars().count());
+    let longest = wanted_len.max(actual.chars().count());
+    let prefix = wanted
+        .chars()
+        .zip(actual.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = wanted
+        .chars()
+        .rev()
+        .zip(actual.chars().rev())
+        .take(shortest - prefix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let distance = longest - prefix - suffix;
+    (distance <= (wanted_len / 4).clamp(1, 8)).then_some(distance)
+}
+
+fn missing_parent_hint(root: &Path, relative: &str) -> anyhow::Result<Option<String>> {
+    let checked = resolve_path(root, relative)?;
+    let Some(parent) = checked.parent() else {
+        return Ok(None);
+    };
+    let display = |path: &Path| -> anyhow::Result<String> {
+        Ok(path
+            .strip_prefix(root)?
+            .to_string_lossy()
+            .replace('\\', "/"))
+    };
+    let mut ancestor = root.to_owned();
+    for component in parent.strip_prefix(root)?.components() {
+        let child = ancestor.join(component);
+        match std::fs::symlink_metadata(&child) {
+            Ok(metadata) if is_link(&child, &metadata)? => return Ok(None),
+            Ok(metadata) if metadata.is_dir() => ancestor = child,
+            Ok(_) => {
+                return Ok(Some(format!(
+                    "{} 是文件或特殊条目，需要目录。",
+                    display(&child)?
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let missing = component.as_os_str().to_string_lossy();
+                let mut suggestions = Vec::new();
+                for entry in std::fs::read_dir(&ancestor)?.take(512).flatten() {
+                    let name = entry.file_name();
+                    if let Some(distance) =
+                        name.to_str().and_then(|name| similar_text(&missing, name))
+                        && let Ok(metadata) = std::fs::symlink_metadata(entry.path())
+                        && metadata.is_dir()
+                        && !is_link(&entry.path(), &metadata).unwrap_or(true)
+                    {
+                        suggestions.push((distance, display(&entry.path())?));
+                    }
+                }
+                suggestions.sort_unstable();
+                let names = suggestions
+                    .into_iter()
+                    .take(3)
+                    .map(|(_, path)| path)
+                    .collect::<Vec<_>>();
+                let mut message = format!("父目录 {} 不存在，不会自动建树。", display(&child)?);
+                if !names.is_empty() {
+                    message.push_str(&format!(
+                        "相近的现有目录：{}。请核对路径。",
+                        names.join("、")
+                    ));
+                }
+                return Ok(Some(message));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(None)
 }
 
 impl std::fmt::Display for EditDiagnostic {
@@ -153,14 +370,7 @@ pub fn prepare_mutation(
                 (None, Some(replacements)) => {
                     let edit =
                         crate::edit::prepare(bytes, &replacements, &ranges).map_err(|error| {
-                            EditDiagnostic {
-                                error,
-                                path: path.clone(),
-                                context: String::from_utf8_lossy(bytes)
-                                    .chars()
-                                    .take(2000)
-                                    .collect(),
-                            }
+                            EditDiagnostic::new(error, path.clone(), bytes, &replacements)
                         })?;
                     (
                         Some(edit.bytes),
@@ -229,7 +439,17 @@ pub async fn execute_mutation(
     let (path, before, request) = {
         let root = root.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-            let path = canonical_relative(&root, request.path())?;
+            let path = canonical_relative(&root, request.path()).map_err(|error| {
+                if matches!(request, MutationRequest::Create(_))
+                    && error
+                        .downcast_ref::<crate::errors::OperatorError>()
+                        .is_some_and(|error| error.code == ErrorCode::ParentMissing)
+                    && let Ok(Some(hint)) = missing_parent_hint(&root, request.path())
+                {
+                    return crate::errors::error(ErrorCode::ParentMissing, hint);
+                }
+                error
+            })?;
             let before = crate::run_backup::current_bytes(&root, &path)?;
             Ok((path, before, request))
         })

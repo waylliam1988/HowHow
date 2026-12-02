@@ -90,6 +90,9 @@ def verify_http(fixture):
     forwarded = {message['tool_call_id']: json.loads(message['content'])
                  for message in fixture.requests[-1]['messages'] if message['role'] == 'tool'}
     assert forwarded['recursive']['entries'] == results['recursive']['entries']
+    assert {'notice', 'truncation', 'excluded_directories', 'next_action'}.isdisjoint(forwarded['recursive'])
+    assert forwarded['limited']['truncation'] == ['result_limit']
+    assert forwarded['limited']['excluded_directories'] == results['limited']['excluded_directories']
     return {'outcome': 'passed', 'tools': list(schemas),
             'results': {identity: {'state': block['state'],
                         'entry_count': len(block['result'].get('entries', [])),

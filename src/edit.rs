@@ -39,7 +39,8 @@ pub struct PreparedEdit {
 pub struct EditError {
     pub code: ErrorCode,
     pub message: String,
-    pub candidate_lines: Vec<usize>,
+    pub candidate_offsets: Vec<usize>,
+    pub replacement_index: Option<usize>,
 }
 
 impl std::fmt::Display for EditError {
@@ -54,7 +55,8 @@ fn error(code: ErrorCode, message: &str) -> EditError {
     EditError {
         code,
         message: message.into(),
-        candidate_lines: Vec::new(),
+        candidate_offsets: Vec::new(),
+        replacement_index: None,
     }
 }
 
@@ -133,27 +135,19 @@ fn lines(text: &str) -> Vec<Line<'_>> {
         .collect()
 }
 
-fn unique(
-    candidates: Vec<(usize, usize)>,
-    source: &str,
-) -> Result<Option<(usize, usize)>, EditError> {
+fn unique(candidates: Vec<(usize, usize)>) -> Result<Option<(usize, usize)>, EditError> {
     match candidates.len() {
         0 => Ok(None),
         1 => Ok(candidates.into_iter().next()),
         _ => Err(EditError {
             code: ErrorCode::Ambiguous,
             message: "当前完整文件中存在多个候选；请重新读取更明确的完整片段。".into(),
-            candidate_lines: candidates
-                .iter()
+            candidate_offsets: candidates
+                .into_iter()
                 .take(8)
-                .map(|(start, _)| {
-                    source[..*start]
-                        .bytes()
-                        .filter(|byte| *byte == b'\n')
-                        .count()
-                        + 1
-                })
+                .map(|(start, _)| start)
                 .collect(),
+            replacement_index: None,
         }),
     }
 }
@@ -225,21 +219,21 @@ fn find_unique_match(source: &str, old: &str) -> Result<MatchSpan, EditError> {
         candidates.push((start, start + old.len()));
         offset = start + source[start..].chars().next().map_or(1, char::len_utf8);
     }
-    if let Some((start, end)) = unique(candidates, source)? {
+    if let Some((start, end)) = unique(candidates)? {
         return Ok(MatchSpan {
             start,
             end,
             kind: EditMatchKind::Exact,
         });
     }
-    if let Some((start, end)) = unique(whitespace_candidates(source, old, false), source)? {
+    if let Some((start, end)) = unique(whitespace_candidates(source, old, false))? {
         return Ok(MatchSpan {
             start,
             end,
             kind: EditMatchKind::LineEndWhitespace,
         });
     }
-    if let Some((start, end)) = unique(whitespace_candidates(source, old, true), source)? {
+    if let Some((start, end)) = unique(whitespace_candidates(source, old, true))? {
         let delta = uniform_delta(&source[start..end], old)?;
         return Ok(MatchSpan {
             start,
@@ -345,19 +339,27 @@ pub fn prepare(
     let view = NormalizedView::for_matching(source)?;
     let mut planned = Vec::new();
     let mut matches = Vec::new();
-    for replacement in replacements {
+    for (index, replacement) in replacements.iter().enumerate() {
         let old = NormalizedView::for_matching(replacement.old_string.as_bytes())?;
-        let span = find_unique_match(&view.text, &old.text)?;
+        let span = find_unique_match(&view.text, &old.text).map_err(|mut error| {
+            error.replacement_index = Some(index);
+            for offset in &mut error.candidate_offsets {
+                *offset = view.raw_offsets[*offset];
+            }
+            error
+        })?;
         let start = view.raw_offsets[span.start];
         let end = view.raw_offsets[span.end];
         if !authorized
             .iter()
             .any(|range| start >= range.start && end <= range.end)
         {
-            return Err(error(
-                ErrorCode::OutOfReadRange,
-                "唯一命中超出已读范围，请读取目标位置后再修改。",
-            ));
+            return Err(EditError {
+                code: ErrorCode::OutOfReadRange,
+                message: "唯一命中超出已读范围，请读取目标位置后再修改。".into(),
+                candidate_offsets: vec![start],
+                replacement_index: Some(index),
+            });
         }
         let new_bytes = replacement.new_string.as_bytes();
         let new = if start == 3 && source.starts_with(b"\xef\xbb\xbf") {

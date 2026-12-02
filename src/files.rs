@@ -409,13 +409,24 @@ pub fn present_error(error: &anyhow::Error) -> (crate::errors::ErrorKind, Value)
         )
     } else if let Some(diagnostic) = error.downcast_ref::<EditDiagnostic>() {
         let code = diagnostic.error.code;
-        (
-            code,
-            json!({"code":code,"message":diagnostic.error.message,
-            "candidate_lines":diagnostic.error.candidate_lines,
-            "context":diagnostic.context,"next_action":{"tool":"read_file","arguments":{
-                "path":diagnostic.path}}}),
-        )
+        let mut body = json!({"code":code,"message":diagnostic.error.message});
+        if let Some(index) = diagnostic.error.replacement_index {
+            body["replacement_index"] = json!(index);
+        }
+        if !diagnostic.candidate_lines.is_empty() {
+            body["candidate_lines"] = json!(diagnostic.candidate_lines);
+        }
+        if !diagnostic.context.is_empty() {
+            body["context"] = json!(diagnostic.context);
+        }
+        if let Some((offset, limit)) = diagnostic.read_window {
+            body["next_action"] = json!({"tool":"read_file","arguments":{
+                "path":diagnostic.path,"offset":offset,"limit":limit}});
+        } else if code == ErrorCode::NotFound {
+            body["message"] =
+                json!("old_string 未命中。请用 grep 搜索稳定的函数名或标识符，再读取命中位置。");
+        }
+        (code, body)
     } else if let Some(problem) = error.downcast_ref::<crate::edit::EditError>() {
         (
             problem.code,

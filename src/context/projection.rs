@@ -81,7 +81,7 @@ pub(super) fn wire_message(
                             "code":"Interrupted","message":"此工具未执行完成，不得重放或推断成功。"}}));
                         let is_reduced = output_id.as_ref().is_some_and(|id| reduced.contains(id));
                         let image = metadata.as_ref().and_then(|meta| meta.image.as_ref());
-                        let result = if let Some(image) = image {
+                        let mut result = if let Some(image) = image {
                             let mut result = result;
                             if is_reduced {
                                 result["notice"] = json!(
@@ -109,6 +109,7 @@ pub(super) fn wire_message(
                         } else {
                             result
                         };
+                        prune_tool_result(name, &mut result);
                         results.push(json!({"role":"tool","tool_call_id":call_id,
                             "content":serde_json::to_string(&result).unwrap_or_default()}));
                     }
@@ -131,15 +132,63 @@ pub(super) fn wire_message(
     }
 }
 
+fn prune_tool_result(name: &str, result: &mut Value) {
+    let Some(body) = result.as_object_mut() else {
+        return;
+    };
+    if body.get("error").is_some_and(|error| !error.is_null()) {
+        return;
+    }
+    let complete = body.get("complete").and_then(Value::as_bool) == Some(true);
+    match name {
+        "read_file" => {
+            body.remove("read_scope");
+            for key in ["next", "truncation"] {
+                if body.get(key).is_some_and(Value::is_null) {
+                    body.remove(key);
+                }
+            }
+            if body.contains_key("content") && !body.contains_key("next") {
+                body.remove("notice");
+            }
+        }
+        "glob" if complete && body.contains_key("entries") => {
+            for key in [
+                "notice",
+                "truncation",
+                "excluded_directories",
+                "next_action",
+            ] {
+                body.remove(key);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn reduce_result(result: &Value, output_id: &str, state: &session::ToolState) -> Value {
     let body = serde_json::to_string(result).unwrap_or_default();
-    json!({"reduced":true,"output_id":output_id,"tool_state":state,
-        "error":result.get("error"),"path":result.get("path"),"status":result.get("status"),"exit_code":result.get("exit_code"),
-        "unit":result.get("unit"),"range":result.get("range"),"next":result.get("next"),
-        "total_lines":result.get("total_lines"),"read_notice":result.get("read_notice"),
+    let mut reduced = json!({"reduced":true,"output_id":output_id,"tool_state":state,
         "original_bytes":body.len(),
         "read_output":{"output_id":output_id,"offset":0,"limit":16384},
-        "notice":"需要原结果时调用 read_output，无需重新执行原工具。"})
+        "notice":"需要原结果时调用 read_output，无需重新执行原工具。"});
+    for key in [
+        "error",
+        "path",
+        "status",
+        "exit_code",
+        "unit",
+        "range",
+        "next",
+        "total_lines",
+        "read_notice",
+        "complete",
+    ] {
+        if let Some(value) = result.get(key).filter(|value| !value.is_null()) {
+            reduced[key] = value.clone();
+        }
+    }
+    reduced
 }
 
 fn wire_context_message(
