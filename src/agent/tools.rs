@@ -150,10 +150,7 @@ pub(super) async fn execute_tool_batch(
                     files::ToolRequest::Question(questions) => {
                         crate::questions::ask(app, handle, run_id, &block.id, questions, cancel)
                             .await
-                            .map(|result| files::ToolExecution {
-                                result,
-                                reference: None,
-                            })
+                            .map(files::ToolExecution::new)
                     }
                     files::ToolRequest::Run(request) => {
                         shell::execute(
@@ -187,16 +184,10 @@ pub(super) async fn execute_tool_batch(
                     }
                     files::ToolRequest::ReadOutput(request) => {
                         match shell::read_output(app, handle, &request).await {
-                            Ok(Some(result)) => Ok(files::ToolExecution {
-                                result,
-                                reference: None,
-                            }),
+                            Ok(Some(result)) => Ok(files::ToolExecution::new(result)),
                             Ok(None) => {
                                 let owner = handle.owner.lock().await;
-                                find_output(&owner, &request).map(|result| files::ToolExecution {
-                                    result,
-                                    reference: None,
-                                })
+                                find_output(&owner, &request).map(files::ToolExecution::new)
                             }
                             Err(error) => Err(error),
                         }
@@ -212,7 +203,7 @@ pub(super) async fn execute_tool_batch(
             }
         };
         let mut owner = handle.owner.lock().await;
-        let (mut result, state) = match execution {
+        let (mut result, metadata, state) = match execution {
             Ok(mut execution) => {
                 let has_read = execution.reference.is_some();
                 if let Some(reference) = execution.reference {
@@ -259,7 +250,7 @@ pub(super) async fn execute_tool_batch(
                     *previous_failure = FailureStreak::None;
                     session::ToolState::Ok
                 };
-                (execution.result, state)
+                (execution.result, execution.metadata, state)
             }
             Err(error) => {
                 let result = files::error_result(&error);
@@ -269,11 +260,13 @@ pub(super) async fn execute_tool_batch(
                         "RepeatedToolError: 相同参数和错误连续三次，停止空转。\n{failure}"
                     ));
                 }
-                (result, session::ToolState::Error)
+                (result, Default::default(), session::ToolState::Error)
             }
         };
         let output_id = block.id.0.clone();
-        result["argument_repairs"] = json!(repairs);
+        if !repairs.is_empty() {
+            result["argument_repairs"] = json!(repairs);
+        }
         result["output_id"] = json!(output_id);
         timing.elapsed_ms = Some(started.elapsed().as_millis() as u64);
         set_tool_result(
@@ -281,7 +274,7 @@ pub(super) async fn execute_tool_batch(
             message_id,
             &block.id,
             state,
-            Some(result),
+            Some((result, metadata)),
             Some(output_id),
             timing,
         )?;
@@ -302,7 +295,7 @@ fn set_tool_result(
     message_id: &session::MessageId,
     block_id: &session::BlockId,
     tool_state: session::ToolState,
-    result_value: Option<Value>,
+    result_value: Option<(Value, files::ToolMetadata)>,
     saved_output: Option<String>,
     tool_timing: session::ToolTiming,
 ) -> anyhow::Result<()> {
@@ -320,13 +313,18 @@ fn set_tool_result(
     if let session::BlockContent::Tool {
         state,
         result,
+        metadata,
         output_id,
         timing,
         ..
     } = &mut block.content
     {
         *state = tool_state;
-        *result = result_value;
+        let (value, meta) = result_value.map_or((None, Default::default()), |(value, meta)| {
+            (Some(value), meta)
+        });
+        *result = value;
+        *metadata = (!meta.is_empty()).then(|| Box::new(meta));
         *output_id = saved_output;
         *timing = Some(tool_timing);
     }

@@ -273,7 +273,7 @@ pub fn restore_run(
     Ok(report)
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileDiff {
     pub path: String,
     pub eligibility: UndoEligibility,

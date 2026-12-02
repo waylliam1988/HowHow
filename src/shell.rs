@@ -334,13 +334,18 @@ pub async fn execute(
         "next_action":"检查实际退出状态和日志。需要重试时，按当前权限策略重新调用 run。"}),
         )
     };
-    let result = json!({"command_id":command.id,"output_id":command.output_id,"state":command.state,
-        "cwd":command.binding.cwd,"shell":command.binding.shell,"output":command.output,"error":error,
+    let result = json!({"output_id":command.output_id,"state":command.state,
+        "cwd":command.binding.cwd,"output":command.output,"error":error,
         "notice":"stdout/stderr 按接收顺序合并；超过 8 MiB 后仅持续排空并保留尾部。"});
     app.publish(handle, &owner).await?;
     Ok(files::ToolExecution {
         result,
         reference: None,
+        metadata: files::ToolMetadata {
+            command_id: Some(command.id.clone()),
+            shell: Some(command.binding.shell.clone()),
+            ..Default::default()
+        },
     })
 }
 

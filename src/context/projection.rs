@@ -59,23 +59,10 @@ pub(super) fn wire_message(message: &session::Message, reduced: &[String]) -> Ve
                         if call_id.is_empty() || name.is_empty() {
                             continue;
                         }
-                        let projected_arguments = if matches!(name.as_str(), "edit" | "delete_file")
-                            && let Ok(Value::Object(mut fields)) = serde_json::from_str(arguments)
-                            && (fields.contains_key("read_reference")
-                                || fields.contains_key("version"))
-                        {
-                            fields.remove("read_reference");
-                            fields.remove("version");
-                            Some(Value::Object(fields).to_string())
-                        } else {
-                            None
-                        };
-                        let arguments = projected_arguments.as_deref().unwrap_or(arguments);
                         calls.push(json!({"id":call_id,"type":"function",
                             "function":{"name":name,"arguments":arguments}}));
-                        let mut result = result.clone().unwrap_or_else(|| json!({"error":{
+                        let result = result.clone().unwrap_or_else(|| json!({"error":{
                             "code":"Interrupted","message":"此工具未执行完成，不得重放或推断成功。"}}));
-                        project_tool_result(name, &mut result);
                         let result = if output_id.as_ref().is_some_and(|id| reduced.contains(id)) {
                             reduce_result(&result, output_id.as_deref().unwrap_or(""), state)
                         } else {
@@ -97,30 +84,6 @@ pub(super) fn wire_message(message: &session::Message, reduced: &[String]) -> Ve
             messages.extend(results);
             messages
         }
-    }
-}
-
-fn project_tool_result(name: &str, result: &mut Value) {
-    if let Some(object) = result.as_object_mut() {
-        // Current scoped instructions are supplied once in the system prompt.
-        object.remove("instructions");
-        if matches!(name, "read_file" | "write_file" | "edit" | "delete_file") {
-            object.remove("read_reference");
-            object.remove("version");
-            if let Some(error) = object.get_mut("error").and_then(Value::as_object_mut) {
-                error.remove("current_version");
-            }
-        }
-    }
-    if name == "read_file" && result["unit"] != "lines" && result["range"].is_object() {
-        result["unit"] = json!("utf8_bytes");
-        if result["next"].is_object() {
-            let line = result["range"]["end_line"].as_u64().unwrap_or(1).max(1);
-            result["next"] = json!({"path":result["path"],"offset":line,"limit":2000});
-        }
-        result["notice"] = json!(
-            "历史结果按字节读取，可能含半行；next 已转换为当前按行协议。需要更多代码时使用 next，不要重放旧的字节参数。"
-        );
     }
 }
 
@@ -377,7 +340,6 @@ pub fn reduce_old_outputs(session: &mut session::Session, minimum: usize) -> boo
         }
         for block in span.message.blocks.iter() {
             if let session::BlockContent::Tool {
-                name,
                 output_id: Some(id),
                 result: Some(result),
                 state,
@@ -385,15 +347,9 @@ pub fn reduce_old_outputs(session: &mut session::Session, minimum: usize) -> boo
             } = &block.content
                 && matches!(state, session::ToolState::Ok | session::ToolState::Error)
                 && {
-                    let mut projected = result.clone();
-                    project_tool_result(name, &mut projected);
-                    let size = projected.to_string().chars().count();
+                    let size = result.to_string().chars().count();
                     size >= 2400
-                        && reduce_result(&projected, id, state)
-                            .to_string()
-                            .chars()
-                            .count()
-                            < size
+                        && reduce_result(result, id, state).to_string().chars().count() < size
                 }
                 && !session.projection.reduced_output_ids.contains(id)
             {

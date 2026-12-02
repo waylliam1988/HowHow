@@ -185,6 +185,18 @@ class MutationAcceptance(unittest.TestCase):
         first_edit = next(block for block in tools if block['call_id'] == 'edit')
         self.assertEqual(first_edit['result']['matches'][0]['kind'], 'uniform_space_indent')
         self.assertEqual(first_edit['result']['matches'][0]['delta'], 2)
+        self.assertIn('return 2', first_edit['metadata']['change']['diff'])
+        self.assertNotIn('change', first_edit['result'])
+        self.assertNotIn('argument_repairs', first_edit['result'])
+        request_results = [json.loads(message['content']) for request in f.requests
+                           for message in request['messages']
+                           if message['role'] == 'tool' and message['tool_call_id'] == 'edit']
+        self.assertTrue(request_results)
+        self.assertTrue(all(result == first_edit['result'] for result in request_results))
+        page = self.client.call(f'/api/sessions/{f.sid}/outputs', {
+            'output_id': first_edit['output_id'], 'offset': 0, 'limit': 16384,
+        })
+        self.assertEqual(json.loads(page['content']), first_edit['result'])
         self.assertFalse((f.project / '.git').exists())
         for _ in range(2):
             report = self.client.call(f'/api/runs/{run}/undo', {}, 'POST')

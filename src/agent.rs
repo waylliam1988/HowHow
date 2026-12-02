@@ -216,14 +216,13 @@ pub(crate) async fn instructions(handle: &session::SessionHandle) -> anyhow::Res
         .iter()
         .flat_map(|message| message.blocks.iter())
         .filter_map(|block| match &block.content {
-            session::BlockContent::Tool {
-                result: Some(result),
-                ..
-            } => result["instructions"].as_array(),
+            session::BlockContent::Tool { metadata, .. } => {
+                metadata.as_ref().map(|meta| &meta.instruction_paths)
+            }
             _ => None,
         })
         .flatten()
-        .filter_map(|item| item["path"].as_str().map(str::to_owned))
+        .cloned()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();

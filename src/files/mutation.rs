@@ -245,6 +245,7 @@ pub async fn execute_mutation(
             result: json!({"status":"unchanged","path":path,
             "matches":plan.matches}),
             reference: None,
+            metadata: Default::default(),
         });
     }
     let changes = handle.owner.lock().await.active_run_mut(run)?.files.clone();
@@ -333,7 +334,11 @@ pub async fn execute_mutation(
     Ok(ToolExecution {
         result: json!({"status":match plan.kind {
         MutationKind::Create => "created", MutationKind::Edit => "modified", MutationKind::Delete => "deleted" },
-        "path":plan.path,"matches":plan.matches,"change":diff}),
+        "path":plan.path,"matches":plan.matches,"added":diff.added,"removed":diff.removed}),
         reference: None,
+        metadata: super::ToolMetadata {
+            change: Some(diff),
+            ..Default::default()
+        },
     })
 }

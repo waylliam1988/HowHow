@@ -1,7 +1,4 @@
-use super::{
-    projection::{ClosedSpan, wire_message},
-    *,
-};
+use super::{projection::ClosedSpan, *};
 use crate::{provider, session};
 use serde_json::{Value, json};
 #[test]
@@ -15,40 +12,6 @@ fn vision_transport_size_does_not_masquerade_as_text_tokens() {
             &json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"small"}}]})
         )
     );
-}
-
-#[test]
-fn legacy_byte_pages_are_projected_to_line_continuations_without_rewriting_history() {
-    let (mut data, _, _) = fixture();
-    let message = data
-        .messages
-        .iter_mut()
-        .find(|message| message.role == session::Role::Assistant)
-        .expect("assistant");
-    let session::BlockContent::Tool {
-        result: Some(result),
-        ..
-    } = &mut message.blocks_mut()[0].content
-    else {
-        panic!("tool")
-    };
-    *result = json!({"path":"src/context.rs","content":"ntent", "version":"v1","read_reference":"legacy-id",
-        "range":{"start_byte":33289,"end_byte":33409,"start_line":870,"end_line":873,"ends_mid_line":true},
-        "next":{"path":"src/context.rs","offset":33409,"limit":120},
-        "instructions":[{"path":"AGENTS.md","content":"不要重复这段指令"}]});
-    let original = message.blocks.clone();
-    let wire = wire_message(message, &[]);
-    let result: Value =
-        serde_json::from_str(wire[1]["content"].as_str().expect("body")).expect("json");
-    assert_eq!(result["unit"], "utf8_bytes");
-    assert_eq!(
-        result["next"],
-        json!({"path":"src/context.rs","offset":873,"limit":2000})
-    );
-    assert!(result.get("instructions").is_none());
-    assert!(result.get("read_reference").is_none());
-    assert!(result.get("version").is_none());
-    assert!(std::sync::Arc::ptr_eq(&original, &message.blocks));
 }
 
 #[test]
@@ -164,6 +127,7 @@ fn fixture() -> (session::Session, session::RunId, provider::Connection) {
             blocks: vec![session::Block {
                 id: session::BlockId::new(),
                 content: session::BlockContent::Tool {
+                    metadata: Default::default(),
                     call_id: format!("call-{index}"),
                     name: "read_file".into(),
                     arguments: "{\"path\":\"sample.rs\"}".into(),
@@ -214,6 +178,7 @@ fn mutation_message(
     message.role = session::Role::Assistant;
     message.finish_reason = Some("tool_calls".into());
     message.blocks_mut()[0].content = session::BlockContent::Tool {
+        metadata: Default::default(),
         call_id: message.id.0.clone(),
         name: tool.into(),
         arguments: json!({"path": path}).to_string(),

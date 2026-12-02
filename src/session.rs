@@ -91,6 +91,8 @@ pub enum BlockContent {
         arguments: String,
         state: ToolState,
         result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<Box<crate::files::ToolMetadata>>,
         output_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timing: Option<ToolTiming>,

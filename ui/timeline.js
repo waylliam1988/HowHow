@@ -202,8 +202,9 @@ function createToolRow(onLayout, openTool, memoryKey) {
       ? state.kind !== 'finished' ? commandLabels[state.kind] : state.outcome.kind === 'exited'
         ? `退出码 ${state.outcome.code ?? '未知'}` : commandTerminalProps(block.command).signal : '';
     setText(suffix, commandSuffix || matchLabels(block.result)); suffix.hidden = !suffix.textContent;
-    totals.replaceChildren(); totals.hidden = !result?.change;
-    if (result?.change) totals.append(element('span', 'row-diffAdded', `+${result.change.added}`), document.createTextNode(' '), element('span', 'row-diffRemoved', `-${result.change.removed}`));
+    const change = block.metadata?.change;
+    totals.replaceChildren(); totals.hidden = !change;
+    if (change) totals.append(element('span', 'row-diffAdded', `+${change.added}`), document.createTextNode(' '), element('span', 'row-diffRemoved', `-${change.removed}`));
     const waiting = block.command?.state.kind === 'awaiting_approval';
     setShimmer(row.animated, !waiting && ['preparing', 'running'].includes(block.state));
     if (block.command) {

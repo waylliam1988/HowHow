@@ -262,13 +262,55 @@ pub fn decode_tool_args(
     Ok((request, repairs))
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<crate::run_backup::FileDiff>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<crate::approval::CommandId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<crate::shell::ShellSpec>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub instruction_paths: Vec<String>,
+}
+
+impl ToolMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.change.is_none()
+            && self.command_id.is_none()
+            && self.shell.is_none()
+            && self.instruction_paths.is_empty()
+    }
+
+    pub(crate) fn take_instructions(&mut self, result: &mut serde_json::Map<String, Value>) {
+        if let Some(Value::Array(rows)) = result.remove("instructions") {
+            self.instruction_paths.extend(
+                rows.iter()
+                    .filter_map(|row| row["path"].as_str().map(str::to_owned)),
+            );
+        }
+    }
+}
+
 pub struct ToolExecution {
     pub result: Value,
     pub reference: Option<ReadReference>,
+    pub metadata: ToolMetadata,
+}
+
+impl ToolExecution {
+    pub fn new(result: Value) -> Self {
+        Self {
+            result,
+            reference: None,
+            metadata: ToolMetadata::default(),
+        }
+    }
 }
 
 pub fn execute(root: &Path, run_id: &RunId, request: ToolRequest) -> anyhow::Result<ToolExecution> {
-    let (result, reference) = match request {
+    let (mut result, reference) = match request {
         ToolRequest::Glob(request) => (glob_paths(root, &request)?, None),
         ToolRequest::ReadFile(request) => {
             let (result, reference) = read_file(root, run_id, &request)?;
@@ -282,7 +324,15 @@ pub fn execute(root: &Path, run_id: &RunId, request: ToolRequest) -> anyhow::Res
             anyhow::bail!("InteractionOwner: 交互工具必须经过会话所有者")
         }
     };
-    Ok(ToolExecution { result, reference })
+    let mut metadata = ToolMetadata::default();
+    if let Some(object) = result.as_object_mut() {
+        metadata.take_instructions(object);
+    }
+    Ok(ToolExecution {
+        result,
+        reference,
+        metadata,
+    })
 }
 
 pub fn error_result(error: &anyhow::Error) -> Value {

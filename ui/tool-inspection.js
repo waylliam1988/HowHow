@@ -158,11 +158,11 @@ export function renderToolInspection(block, readOutput) {
     live.hidden = !progress; if (progress) setText(live, progress.tail ?? '');
     if(value.command){if(!terminal){terminal=createTerminal(commandTerminalProps(value.command),{maxLines:Infinity});preview.replaceChildren(terminal.root);}terminal.update(commandTerminalProps(value.command));}
     else {
-      const signature=JSON.stringify([value.name,value.result]);
+      const signature=JSON.stringify([value.name,value.result,value.metadata?.change]);
       if(signature!==previewSignature){previewSignature=signature;preview.replaceChildren();
         if(value.name === 'read_file' && wire.fileRead(value.result))preview.append(readCard(value.result));
         else if(value.name === 'grep' && search) preview.append(searchCard(search));
-        else if(result?.change)preview.append(renderDiffCard(result.change,{maxLines:80}));
+        else if(value.metadata?.change)preview.append(renderDiffCard(value.metadata.change,{maxLines:80}));
         else if(wire.fileDiff(value.result))preview.append(renderDiffCard(value.result,{maxLines:80}));
         else if(value.name==='edit'){const args = storedValue(value.arguments, wire.toolArguments);for(const replacement of args?.replacements??[]){const section=element('section','details-group');section.append(element('h4','','修改前'),element('pre','output-page',replacement.old_string),element('h4','','修改后'),element('pre','output-page',replacement.new_string));preview.append(section);}}
       }
@@ -188,7 +188,7 @@ export function matchLabels(result) {
 export function toolDetails(block, openTool) {
   const wrap = element('div', 'row-bodyWrap');
   const result = block.result;
-  const toolResult = wire.toolDetails(result) ? result : undefined;
+  const change = block.metadata?.change;
   /** @type {((command: Command, permissions?: Session['permissions']) => void) | undefined} */ let updateCommand;
   const initialCommand = block.command;
   if (initialCommand) {
@@ -213,9 +213,9 @@ export function toolDetails(block, openTool) {
     };
     wrap.append(terminal.root, metadata, revoke); updateCommand(initialCommand, block.permissions);
   }
-  else if (toolResult?.change) {
-    if (toolResult.change.eligibility === 'externally_modified') wrap.append(element('div', 'detail-metadata', '含外部修改，无法自动 Undo；diff 包含中间外部变化。'));
-    wrap.append(renderInlineDiff(toolResult.change, { maxLines: 9 }));
+  else if (change) {
+    if (change.eligibility === 'externally_modified') wrap.append(element('div', 'detail-metadata', '含外部修改，无法自动 Undo；diff 包含中间外部变化。'));
+    wrap.append(renderInlineDiff(change, { maxLines: 9 }));
   }
   else if (block.name === 'read_file' && wire.fileRead(result)) wrap.append(readCard(result));
   else if (block.name === 'grep' && wire.searchResult(result)) wrap.append(searchCard(result));

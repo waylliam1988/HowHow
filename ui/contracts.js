@@ -56,7 +56,13 @@ const usage = shape({
   completion_tokens_details: optional(nullable(shape({ reasoning_tokens: optional(count) }))),
 });
 export const toolTiming = shape({ started_ms: count, elapsed_ms: nullable(count) });
+export const fileDiff = shape({
+  path: string, diff: string, added: count, removed: count, eligibility: choice('tracked', 'externally_modified'),
+  confirmation: choice('unknown', 'confirmed'),
+});
+const toolMetadata = shape({ change: optional(fileDiff) });
 export const toolBlock = shape({
+  metadata: optional(toolMetadata),
   id: string, kind: choice('tool'), name: string, call_id: string, arguments: string,
   state: choice('preparing', 'running', 'ok', 'error', 'stopped'), result: unrestricted,
   output_id: nullable(string), timing: optional(toolTiming),
@@ -221,10 +227,6 @@ export const searchResult = shape({ matches: array(matchItem), complete: boolean
 export const fileApplications = shape({ applications: array(shape({ id: string, label: string })) });
 export const htmlPreview = shape({ url: string });
 export const context = shape({ system: count, tools: count, messages: count });
-export const fileDiff = shape({
-  path: string, diff: string, added: count, removed: count, eligibility: choice('tracked', 'externally_modified'),
-  confirmation: choice('unknown', 'confirmed'),
-});
 export const changes = shape({ run_id: string, files: array(fileDiff), undo: nullable(undoReport), project_busy: boolean, notice: string });
 export const runId = shape({ run_id: string });
 const retryAttempt = shape({ elapsed_ms: count, delay_ms: count, error: string });
@@ -250,7 +252,7 @@ export const toolArguments = shape({
 });
 export const toolDetails = shape({
   range: optional(fileRange), version: optional(string), file_bytes: optional(count), notice: optional(string),
-  error: optional(either(string, userError)), change: optional(fileDiff),
+  error: optional(either(string, userError)),
   answers: optional(array(toolAnswer)),
 });
 export const editMatches = shape({ matches: array(either(

@@ -442,6 +442,7 @@ impl Accumulator {
             self.generation.blocks.push(Block {
                 id: BlockId::new(),
                 content: BlockContent::Tool {
+                    metadata: Default::default(),
                     call_id: String::new(),
                     name: String::new(),
                     arguments: String::new(),

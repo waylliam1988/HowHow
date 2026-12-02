@@ -87,7 +87,7 @@ def reads():
                     for m in request['messages']:
                         if m['role'] == 'tool':
                             assert 'ROOT_RULE' not in m['content'] and 'CHILD_RULE' not in m['content']
-                assert 'ROOT_RULE' in json.dumps(tools[1]['result']['instructions'])
+                assert tools[1]['metadata']['instruction_paths'] == ['AGENTS.md', 'src/AGENTS.md']
                 preview = f.client.call(f'/api/sessions/{f.sid}/file', {'path': 'src/context.rs', 'offset': 0, 'limit': 80})
                 assert len(preview['content'].encode()) == 80 and 'read_reference' not in preview
                 reports.append({'case': mode, 'tools': len(tools), 'lines': [92, 171], 'instructions_once': True})
