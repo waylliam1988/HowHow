@@ -4,7 +4,7 @@ use crate::{application::Application, context, provider, session};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-pub(super) async fn measured_budget(
+async fn measured_budget(
     app: &Application,
     connection: &provider::Connection,
     request: &Value,
@@ -27,6 +27,12 @@ struct ContextWork {
     summaries: Vec<(context::CompactionSelection, provider::Generation)>,
 }
 
+pub(super) struct PreparedRequest {
+    pub(super) source: session::Session,
+    pub(super) request: Value,
+    pub(super) budget: context::RequestBudget,
+}
+
 pub(super) struct ContextMaintenance<'a> {
     pub(super) app: &'a Application,
     pub(super) connection: &'a provider::Connection,
@@ -39,7 +45,23 @@ pub(super) struct ContextMaintenance<'a> {
 }
 
 impl ContextMaintenance<'_> {
-    async fn budget(&self, session: &session::Session) -> anyhow::Result<context::RequestBudget> {
+    pub(super) async fn measure_current(
+        &self,
+        handle: &session::SessionHandle,
+    ) -> anyhow::Result<PreparedRequest> {
+        let source = handle.owner.lock().await.clone();
+        let (request, budget) = self.build_and_measure(&source).await?;
+        Ok(PreparedRequest {
+            source,
+            request,
+            budget,
+        })
+    }
+
+    async fn build_and_measure(
+        &self,
+        session: &session::Session,
+    ) -> anyhow::Result<(Value, context::RequestBudget)> {
         let request = provider::request(
             self.connection,
             context::build_messages(
@@ -52,7 +74,13 @@ impl ContextMaintenance<'_> {
             ),
             provider::ToolSet::for_session(session).with_vision(self.image_directory.is_some()),
         );
-        measured_budget(self.app, self.connection, &request, self.cancel).await
+        let budget = measured_budget(self.app, self.connection, &request, self.cancel).await?;
+        Ok((request, budget))
+    }
+
+    async fn budget(&self, session: &session::Session) -> anyhow::Result<context::RequestBudget> {
+        let (_, budget) = self.build_and_measure(session).await?;
+        Ok(budget)
     }
 
     async fn select(
@@ -342,9 +370,12 @@ pub(super) async fn prepare_request_context(
     maintenance: &ContextMaintenance<'_>,
     handle: &session::SessionHandle,
     step: u32,
-) -> anyhow::Result<()> {
-    let source = handle.owner.lock().await.clone();
-    let budget = maintenance.budget(&source).await?;
+) -> anyhow::Result<Option<PreparedRequest>> {
+    let PreparedRequest {
+        source,
+        request,
+        budget,
+    } = maintenance.measure_current(handle).await?;
     if budget.input_tokens <= budget.hard_input_limit {
         if budget.input_tokens >= budget.output_reduction_trigger() {
             let mut candidate = source.clone();
@@ -353,11 +384,19 @@ pub(super) async fn prepare_request_context(
                     reduced_outputs: candidate.projection.reduced_output_ids,
                     summaries: Vec::new(),
                 };
-                let _ = maintenance.install(handle, &work).await;
+                // A failed best-effort install can also invalidate the provider checks.
+                if !matches!(maintenance.install(handle, &work).await, Ok(false)) {
+                    return Ok(None);
+                }
             }
         }
-        return Ok(());
+        return Ok(Some(PreparedRequest {
+            source,
+            request,
+            budget,
+        }));
     }
+    drop(request);
     let projection = context::project_messages(
         &source,
         maintenance.run_id,
@@ -427,5 +466,5 @@ pub(super) async fn prepare_request_context(
     }
     maintenance.app.publish(handle, &owner).await?;
     result?;
-    Ok(())
+    Ok(None)
 }

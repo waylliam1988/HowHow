@@ -163,7 +163,7 @@ def tokenizer_races():
         assert len(f.requests)==1
         f.count_entered.clear()
         f.count_release.clear()
-        f.count_block_at = f.count_calls + 2
+        f.count_block_at = f.count_calls + 1
         f.start()
         assert f.count_entered.wait(5)
         stale_request = f.count_requests[-1]
@@ -198,7 +198,9 @@ def plain_tokenizer():
         f.count_release.set();f.start();snapshot=f.client.wait_finished(f.sid)
         budget=snapshot['runs'][-1]['budget']
         assert budget['counting']=='koboldcpp_chat_template' and budget['input_tokens']==1234,budget
-        return {'no_thinking_capability':True,'actual_request_count':True}
+        assert f.count_calls == 1, f.count_calls
+        assert f.requests == f.count_requests
+        return {'no_thinking_capability':True,'actual_request_count':True,'counts_per_unchanged_step':f.count_calls}
     finally:f.count_release.set();f.close()
 
 

@@ -1,7 +1,7 @@
 //! A request, then a sequential tool batch, then the next safe request boundary.
 use crate::errors::ErrorCode;
 
-use crate::{application::Application, context, files, provider, session, shell};
+use crate::{application::Application, files, provider, session, shell};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 mod context_maintenance;
 mod tools;
 
-use context_maintenance::{ContextMaintenance, measured_budget, prepare_request_context};
+use context_maintenance::{ContextMaintenance, PreparedRequest, prepare_request_context};
 pub use tools::find_output;
 use tools::{FailureStreak, ReadProgress, ToolBatch, execute_tool_batch};
 pub async fn start_run(
@@ -282,25 +282,19 @@ async fn drive_run(
             image_directory: image_directory.as_deref(),
             cancel,
         };
-        prepare_request_context(&maintenance, handle, step).await?;
+        let mut prepared = prepare_request_context(&maintenance, handle, step).await?;
 
         // Count off-lock. A concurrent Pending/withdraw decision rebuilds the request before
         // admission; no input is marked Included merely because tokenizer I/O started.
         let (request, batch, input_tokens) = loop {
-            let source = handle.owner.lock().await.clone();
-            let request = provider::request(
-                &connection,
-                context::build_messages(
-                    &source,
-                    run_id,
-                    &instructions,
-                    &shell_guidance,
-                    true,
-                    image_directory.as_deref(),
-                ),
-                provider::ToolSet::for_session(&source).with_vision(vision_enabled),
-            );
-            let budget = measured_budget(app, &connection, &request, cancel).await?;
+            let PreparedRequest {
+                source,
+                request,
+                budget,
+            } = match prepared.take() {
+                Some(prepared) => prepared,
+                None => maintenance.measure_current(handle).await?,
+            };
             let mut owner = handle.owner.lock().await;
             check_cancel(cancel).await?;
             if !same_context(&source, &owner) {
@@ -308,7 +302,7 @@ async fn drive_run(
             }
             if budget.input_tokens > budget.hard_input_limit {
                 drop(owner);
-                prepare_request_context(&maintenance, handle, step).await?;
+                prepared = prepare_request_context(&maintenance, handle, step).await?;
                 continue;
             }
             if !owner.pending(run_id).is_empty() {
