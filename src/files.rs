@@ -22,6 +22,14 @@ const MAX_READ_BYTES: usize = 50 * 1024;
 #[serde(transparent)]
 pub struct FileVersion(pub String);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadSource {
+    #[default]
+    Read,
+    Write,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReadReference {
     pub run_id: RunId,
@@ -30,6 +38,8 @@ pub struct ReadReference {
     pub start_byte: usize,
     pub end_byte: usize,
     pub complete: bool,
+    #[serde(default)]
+    pub source: ReadSource,
 }
 
 #[derive(Debug, Deserialize)]
@@ -323,7 +333,7 @@ impl ToolMetadata {
 
 pub struct ToolExecution {
     pub result: Value,
-    pub reference: Option<ReadReference>,
+    pub references: Vec<ReadReference>,
     pub metadata: ToolMetadata,
 }
 
@@ -331,7 +341,7 @@ impl ToolExecution {
     pub fn new(result: Value) -> Self {
         Self {
             result,
-            reference: None,
+            references: Vec::new(),
             metadata: ToolMetadata::default(),
         }
     }
@@ -389,7 +399,7 @@ pub fn execute(
     }
     Ok(ToolExecution {
         result,
-        reference,
+        references: reference.into_iter().collect(),
         metadata,
     })
 }

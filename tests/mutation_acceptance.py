@@ -46,6 +46,35 @@ class EditModel(MockModel):
         elif fixture.mode == 'guards':
             fixture.at_final.set()
             fixture.release.wait(20)
+        elif fixture.mode == 'write-credentials':
+            calls = {
+                1: [('head', 'read_file', {'path': 'sample.py', 'offset': 1, 'limit': 1}),
+                    ('last', 'read_file', {'path': 'sample.py', 'offset': 3, 'limit': 1}),
+                    ('create', 'write_file', {'path': 'nested/fresh.txt', 'content': 'first'}),
+                    ('same-create', 'edit', {'path': 'nested/fresh.txt', 'content': 'forbidden'})],
+                2: [('grow', 'edit', {'path': 'sample.py', 'old_string': 'head', 'new_string': 'header-long\nextra'}),
+                    ('same-edit', 'edit', {'path': 'sample.py', 'old_string': 'header-long', 'new_string': 'forbidden'}),
+                    ('delete-unread', 'delete_file', {'path': 'nested/fresh.txt'})],
+                3: [('tail', 'read_file', {'path': 'sample.py', 'offset': 5, 'limit': 1}),
+                    ('overwrite-created', 'edit', {'path': 'nested/fresh.txt', 'content': 'second'})],
+                4: [('unread-gap', 'edit', {'path': 'sample.py', 'old_string': 'unread', 'new_string': 'forbidden'}),
+                    ('mixed', 'edit', {'path': 'sample.py', 'replacements': [
+                        {'old_string': 'header-long', 'new_string': 'h'},
+                        {'old_string': 'last', 'new_string': 'bottom'},
+                        {'old_string': 'tail', 'new_string': 'end'}]}),
+                    ('after-overwrite', 'edit', {'path': 'nested/fresh.txt', 'old_string': 'second', 'new_string': 'third'})],
+                5: [('after-shrink', 'edit', {'path': 'sample.py', 'old_string': 'bottom', 'new_string': 'bottom-final'}),
+                    ('delete-stale', 'delete_file', {'path': 'sample.py'})],
+            }.get(number, [])
+            if not calls:
+                fixture.at_final.set()
+                fixture.release.wait(20)
+        elif fixture.mode == 'new-run-credentials':
+            if number == 1:
+                calls = [('cross-run', 'edit', {'path': 'nested/fresh.txt', 'content': 'forbidden'})]
+            else:
+                fixture.at_final.set()
+                fixture.release.wait(20)
         elif number == 1:
             calls = [('read', 'read_file', {'path': 'sample.py'}),
                      ('read-delete', 'read_file', {'path': 'delete.txt'})]
@@ -267,6 +296,43 @@ class MutationAcceptance(unittest.TestCase):
         self.assertEqual((f.project / 'sample.py').read_bytes(), ORIGINAL)
         self.assertEqual((f.project / 'delete.txt').read_bytes(), DELETED)
         self.assertFalse((f.project / 'created.txt').exists())
+
+    def test_confirmed_writes_only_authorize_next_batch_edits_in_the_same_run(self):
+        f = self.fixture
+        f.mode = 'write-credentials'
+        original = b'\xef\xbb\xbfhead\r\nunread\r\nlast\r\ntail\r\n'
+        (f.project / 'sample.py').write_bytes(original)
+        (f.project / 'nested').mkdir()
+        nested_rule = 'NESTED_RULE_AFTER_READ'
+        (f.project / 'nested/AGENTS.md').write_text(nested_rule, encoding='utf-8')
+        run = f.start()
+        snapshot = f.finish()
+        self.assertTrue(all(nested_rule not in request['messages'][0]['content'] for request in f.requests))
+        self.assertEqual(snapshot['runs'][-1]['state']['outcome'], 'completed')
+        tools = {block['call_id']: block for message in snapshot['messages']
+                 for block in message['blocks'] if block['kind'] == 'tool'}
+        for identity in ('grow', 'mixed', 'after-shrink', 'overwrite-created', 'after-overwrite'):
+            self.assertEqual(tools[identity]['state'], 'ok', tools[identity]['result'])
+        for identity, code in [('same-create', 'ReadRequired'), ('same-edit', 'StaleRead'),
+                               ('delete-unread', 'ReadRequired'), ('unread-gap', 'OutOfReadRange'),
+                               ('delete-stale', 'StaleRead')]:
+            self.assertEqual(tools[identity]['result']['error']['code'], code, identity)
+        self.assertNotIn('read_notice', tools['tail']['result'])
+        self.assertEqual((f.project / 'sample.py').read_bytes(),
+                         b'\xef\xbb\xbfh\r\nextra\r\nunread\r\nbottom-final\r\nend\r\n')
+        self.assertEqual((f.project / 'nested/fresh.txt').read_bytes(), b'third')
+
+        f.requests.clear()
+        f.at_final.clear()
+        f.mode = 'new-run-credentials'
+        next_run = f.start()
+        next_snapshot = f.finish()
+        next_tool = next(block for message in next_snapshot['messages'] if message['run_id'] == next_run
+                         for block in message['blocks'] if block.get('call_id') == 'cross-run')
+        self.assertEqual(next_tool['result']['error']['code'], 'ReadRequired')
+        self.assertEqual(self.client.call(f'/api/runs/{run}/undo', {}, 'POST')['outcome'], 'complete')
+        self.assertEqual((f.project / 'sample.py').read_bytes(), original)
+        self.assertFalse((f.project / 'nested/fresh.txt').exists())
 
     def test_restart_unknown_never_infers_success_or_replays_tools(self):
         f = self.fixture

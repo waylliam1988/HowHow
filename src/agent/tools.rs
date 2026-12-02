@@ -50,6 +50,7 @@ impl ReadProgress {
                 old.run_id == current.run_id
                     && old.path == current.path
                     && old.version == current.version
+                    && old.source == files::ReadSource::Read
             })
             .map(|old| (old.start_byte, old.end_byte))
             .collect();
@@ -190,8 +191,13 @@ pub(super) async fn execute_tool_batch(
         let mut owner = handle.owner.lock().await;
         let (mut result, metadata, state) = match execution {
             Ok(mut execution) => {
-                let has_read = execution.reference.is_some();
-                if let Some(reference) = execution.reference {
+                let mut has_read = false;
+                for reference in execution.references {
+                    if reference.source == files::ReadSource::Write {
+                        owner.read_references.push(reference);
+                        continue;
+                    }
+                    has_read = true;
                     let repeated = read_progress.observe(&owner.read_references, &reference);
                     if repeated >= 2 {
                         execution.result["read_notice"] = json!(format!(
@@ -357,10 +363,16 @@ mod tests {
             start_byte: start,
             end_byte: end,
             complete: false,
+            source: files::ReadSource::Read,
         };
         let first = make(0, 100);
         let mut progress = ReadProgress::Advancing;
         assert_eq!(progress.observe(&[], &first), 0);
+        let written = files::ReadReference {
+            source: files::ReadSource::Write,
+            ..first.clone()
+        };
+        assert_eq!(progress.observe(&[written], &first), 0);
         for count in 1..=5 {
             assert_eq!(
                 progress.observe(std::slice::from_ref(&first), &make(10, 80)),

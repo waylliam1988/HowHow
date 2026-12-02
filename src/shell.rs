@@ -364,7 +364,7 @@ pub async fn execute(
     app.publish(handle, &owner).await?;
     Ok(files::ToolExecution {
         result,
-        reference: None,
+        references: Vec::new(),
         metadata: files::ToolMetadata {
             command_id: Some(command.id.clone()),
             shell: Some(command.binding.shell.clone()),

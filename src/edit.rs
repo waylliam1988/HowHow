@@ -33,6 +33,13 @@ pub struct AppliedMatch {
 pub struct PreparedEdit {
     pub bytes: Vec<u8>,
     pub matches: Vec<AppliedMatch>,
+    pub replacements: Vec<AppliedReplacement>,
+}
+
+#[derive(Debug)]
+pub struct AppliedReplacement {
+    pub range: Range<usize>,
+    pub inserted_bytes: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -400,12 +407,20 @@ pub fn prepare(
         ));
     }
     let mut after = source.to_vec();
+    let replacements = planned
+        .iter()
+        .map(|(start, end, bytes)| AppliedReplacement {
+            range: *start..*end,
+            inserted_bytes: bytes.len(),
+        })
+        .collect();
     for (start, end, replacement) in planned.into_iter().rev() {
         after.splice(start..end, replacement);
     }
     Ok(PreparedEdit {
         bytes: preserve_bom(source, after),
         matches,
+        replacements,
     })
 }
 

@@ -370,6 +370,7 @@ fn read_window(
         start_byte: start,
         end_byte: end,
         complete: start == 0 && end == bytes.len(),
+        source: ReadSource::Read,
     };
     let result = json!({"path":relative,"content":&text[start..end],
         "range":{"start_byte":start,"end_byte":end,"start_line":start_line,"end_line":end_line,
@@ -565,7 +566,12 @@ pub fn current_instructions(
     let mut seen = BTreeSet::new();
     let mut result = String::new();
     let paths: BTreeSet<_> = std::iter::once(".")
-        .chain(references.iter().map(|reference| reference.path.as_str()))
+        .chain(
+            references
+                .iter()
+                .filter(|reference| reference.source == ReadSource::Read)
+                .map(|reference| reference.path.as_str()),
+        )
         .chain(observed.iter().map(String::as_str))
         .collect();
     for path in paths {
@@ -664,7 +670,7 @@ pub fn tool_schemas() -> Value {
         ),
         (
             "edit",
-            "修改已读文件。content 完整覆盖与 replacements 二选一。完整覆盖须读完文件，局部替换仅限已读范围。多项替换均匹配修改前的原文。old_string 优先精确匹配，空白兜底也须唯一。",
+            "修改本轮已读或成功写入的文件。content 完整覆盖与 replacements 二选一。完整覆盖须掌握整文件，局部替换限于已掌握范围。多项替换均匹配修改前的原文。old_string 优先精确匹配，空白兜底也须唯一。",
             json!({"path":{"type":"string"},
                 "content":{"type":"string"},"replacements":{"type":"array","items":{"type":"object",
                     "properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},

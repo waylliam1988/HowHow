@@ -40,7 +40,7 @@ fn tool_image_is_paired_reducible_and_uses_no_file_read_authority() -> anyhow::R
         "UnsupportedImage"
     );
     let result = files::execute(&root, &run, request(), Some(&images))?;
-    assert!(result.reference.is_none());
+    assert!(result.references.is_empty());
     assert_eq!(result.result["width"], 1568);
     assert_eq!(result.result["height"], 882);
     assert_eq!(result.result["original_width"], 1920);

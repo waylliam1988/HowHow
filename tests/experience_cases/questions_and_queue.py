@@ -34,7 +34,8 @@ class QuestionsAndQueue(ExperienceCase):
         self.assertEqual({row['function']['name'] for row in self.f.requests[-1]['tools']}, expected)
         full_system = self.f.requests[-1]['messages'][0]['content']
         self.assertIn('按当前权限策略自动放行或请求审批', full_system)
-        self.assertIn('文件变化后重读', full_system)
+        self.assertIn('删除前先读，文件被外部修改后重读', full_system)
+        self.assertIn('写入成功后可在下一批继续编辑', full_system)
         self.c.call(f'/api/sessions/{self.sid}/permission', 'read_only', 'PUT')
         self.f.mode = 'readonly-guard'
         self.start()

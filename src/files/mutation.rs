@@ -8,9 +8,14 @@ pub(super) fn authorized_ranges(
     run: &RunId,
     path: &str,
     current: &[u8],
+    require_read: bool,
 ) -> anyhow::Result<Vec<Range<usize>>> {
-    let latest = references
-        .iter()
+    let eligible = || {
+        references
+            .iter()
+            .filter(|reference| !require_read || reference.source == ReadSource::Read)
+    };
+    let latest = eligible()
         .rfind(|reference| reference.run_id == *run && reference.path == path)
         .ok_or_else(|| {
             crate::errors::error(
@@ -23,7 +28,7 @@ pub(super) fn authorized_ranges(
         ErrorCode::StaleRead,
         "文件在读取后已变化，请重新 read_file",
     )?;
-    let ranges = merged_read_ranges(latest, references.iter());
+    let ranges = merged_read_ranges(latest, eligible());
     crate::errors::require(
         ranges
             .iter()
@@ -69,7 +74,10 @@ pub fn register_read_reference(
 ) -> ReadReference {
     let ranges = merged_read_ranges(
         &reference,
-        references.iter().chain(std::iter::once(&reference)),
+        references
+            .iter()
+            .filter(|old| old.source == ReadSource::Read)
+            .chain(std::iter::once(&reference)),
     );
     if covers_file(&ranges, file_bytes) {
         reference.start_byte = 0;
@@ -94,6 +102,27 @@ pub struct PreparedMutation {
     pub after: Option<Vec<u8>>,
     pub matches: Vec<Value>,
     pub kind: MutationKind,
+    after_read_ranges: Vec<Range<usize>>,
+}
+
+fn remap_ranges(
+    ranges: Vec<Range<usize>>,
+    replacements: &[crate::edit::AppliedReplacement],
+) -> Vec<Range<usize>> {
+    let mut replacements = replacements.iter().peekable();
+    let mut shift = 0isize;
+    let mut remap = |offset: usize| {
+        while let Some(edit) = replacements.next_if(|edit| edit.range.end <= offset) {
+            shift += edit.inserted_bytes as isize - edit.range.len() as isize;
+        }
+        offset
+            .checked_add_signed(shift)
+            .expect("applied edits map valid byte offsets")
+    };
+    ranges
+        .into_iter()
+        .map(|range| remap(range.start)..remap(range.end))
+        .collect()
 }
 
 #[derive(Debug)]
@@ -335,24 +364,22 @@ pub fn prepare_mutation(
     before: Option<Vec<u8>>,
 ) -> anyhow::Result<PreparedMutation> {
     let path = canonical_relative(root, request.path())?;
-    let (after, matches, kind) = match request {
+    let (after, matches, kind, after_read_ranges) = match request {
         MutationRequest::Create(request) => {
             crate::errors::require(
                 before.is_none(),
                 ErrorCode::AlreadyExists,
                 "write_file 只创建新文件；请 read_file → edit",
             )?;
-            (
-                Some(request.content.into_bytes()),
-                Vec::new(),
-                MutationKind::Create,
-            )
+            let content = request.content.into_bytes();
+            let ranges = std::iter::once(0..content.len()).collect();
+            (Some(content), Vec::new(), MutationKind::Create, ranges)
         }
         MutationRequest::Edit(request) => {
             let bytes = before.as_deref().ok_or_else(|| {
                 crate::errors::error(ErrorCode::NotFound, "文件不存在，请用 write_file 创建")
             })?;
-            let ranges = authorized_ranges(references, run, &path, bytes)?;
+            let ranges = authorized_ranges(references, run, &path, bytes, false)?;
             match (request.content, request.replacements) {
                 (Some(content), None) => {
                     crate::errors::require(
@@ -360,11 +387,14 @@ pub fn prepare_mutation(
                         ErrorCode::IncompleteRead,
                         "完整覆盖需要读完同一版本的文件",
                     )?;
+                    let content = crate::edit::replace_content(bytes, &content)?;
+                    let ranges = std::iter::once(0..content.len()).collect();
                     (
-                        Some(crate::edit::replace_content(bytes, &content)?),
+                        Some(content),
                         vec![json!({"kind":"full_content",
                         "start_byte":0,"end_byte":bytes.len()})],
                         MutationKind::Edit,
+                        ranges,
                     )
                 }
                 (None, Some(replacements)) => {
@@ -372,6 +402,7 @@ pub fn prepare_mutation(
                         crate::edit::prepare(bytes, &replacements, &ranges).map_err(|error| {
                             EditDiagnostic::new(error, path.clone(), bytes, &replacements)
                         })?;
+                    let ranges = remap_ranges(ranges, &edit.replacements);
                     (
                         Some(edit.bytes),
                         edit.matches
@@ -379,6 +410,7 @@ pub fn prepare_mutation(
                             .map(|value| serde_json::to_value(value).unwrap_or_default())
                             .collect(),
                         MutationKind::Edit,
+                        ranges,
                     )
                 }
                 _ => {
@@ -393,8 +425,8 @@ pub fn prepare_mutation(
             let bytes = before
                 .as_deref()
                 .ok_or_else(|| crate::errors::error(ErrorCode::NotFound, "文件不存在，未删除"))?;
-            authorized_ranges(references, run, &path, bytes)?;
-            (None, Vec::new(), MutationKind::Delete)
+            authorized_ranges(references, run, &path, bytes, true)?;
+            (None, Vec::new(), MutationKind::Delete, Vec::new())
         }
     };
     crate::errors::require(
@@ -410,6 +442,7 @@ pub fn prepare_mutation(
         after,
         matches,
         kind,
+        after_read_ranges,
     })
 }
 
@@ -479,7 +512,7 @@ pub async fn execute_mutation(
         return Ok(ToolExecution {
             result: json!({"status":"unchanged","path":path,
             "matches":plan.matches}),
-            reference: None,
+            references: Vec::new(),
             metadata: Default::default(),
         });
     }
@@ -531,7 +564,7 @@ pub async fn execute_mutation(
         }
         return Err(error);
     }
-    let (plan, changes, diff) = {
+    let (plan, changes, diff, references, notice) = {
         let data = app.backup_dir.clone();
         let run = run.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -546,8 +579,41 @@ pub async fn execute_mutation(
                     )
                 })?;
             crate::run_backup::record_tool_after(&data, &run, change, plan.after.as_deref())?;
+            let mut references = Vec::new();
+            let mut notice = None;
+            if let Some(after) = plan.after.as_deref() {
+                match crate::run_backup::current_bytes(&root, &plan.path) {
+                    Ok(current) if current.as_deref() == Some(after) => {
+                        if !after.contains(&0) {
+                            let version = version(after);
+                            references.extend(plan.after_read_ranges.iter().map(|range| {
+                                ReadReference {
+                                    run_id: run.clone(),
+                                    path: plan.path.clone(),
+                                    version: version.clone(),
+                                    start_byte: range.start,
+                                    end_byte: range.end,
+                                    complete: range.start == 0 && range.end == after.len(),
+                                    source: ReadSource::Write,
+                                }
+                            }));
+                        }
+                    }
+                    Ok(current) => {
+                        crate::run_backup::observe_version(
+                            std::slice::from_mut(change),
+                            &plan.path,
+                            current.as_deref().map(version).as_ref(),
+                        );
+                        notice = Some("文件写入后发生了外部变化，继续编辑前请重新读取。");
+                    }
+                    Err(_) => {
+                        notice = Some("文件已写入，但无法复核当前内容，继续编辑前请重新读取。")
+                    }
+                }
+            }
             let diff = crate::run_backup::diff(&data, &run, change)?;
-            Ok((plan, changes, diff))
+            Ok((plan, changes, diff, references, notice))
         })
         .await??
     };
@@ -570,11 +636,15 @@ pub async fn execute_mutation(
             ));
         }
     }
-    Ok(ToolExecution {
-        result: json!({"status":match plan.kind {
+    let mut result = json!({"status":match plan.kind {
         MutationKind::Create => "created", MutationKind::Edit => "modified", MutationKind::Delete => "deleted" },
-        "path":plan.path,"matches":plan.matches,"added":diff.added,"removed":diff.removed}),
-        reference: None,
+        "path":plan.path,"matches":plan.matches,"added":diff.added,"removed":diff.removed});
+    if let Some(notice) = notice {
+        result["notice"] = json!(notice);
+    }
+    Ok(ToolExecution {
+        result,
+        references,
         metadata: super::ToolMetadata {
             change: Some(diff),
             ..Default::default()

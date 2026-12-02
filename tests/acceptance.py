@@ -1,6 +1,7 @@
 """Stage-one HTTP checks. Python is verification tooling, not an application dependency."""
 
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -112,7 +113,7 @@ class HttpAcceptance(unittest.TestCase):
         (cls.project / "sample.rs").write_text('fn main() { println!("中文"); }\n', encoding="utf-8")
         cls.model = ThreadingHTTPServer(("127.0.0.1", 0), MockModel)
         threading.Thread(target=cls.model.serve_forever, daemon=True).start()
-        cls.process = subprocess.Popen([str(ROOT / "target/debug/howhow.exe"),
+        cls.process = subprocess.Popen([os.environ.get("HOWHOW_TEST_BIN", str(ROOT / "target/debug/howhow.exe")),
             "--ui-dir", str(ROOT / "ui"), "--data-dir", str(Path(cls.temp.name) / "data"), "--port", "47839"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

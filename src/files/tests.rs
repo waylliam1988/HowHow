@@ -64,7 +64,8 @@ fn model_reads_use_grep_lines_and_preserve_original_bytes() -> anyhow::Result<()
             std::slice::from_ref(&reference),
             &run,
             &reference.path,
-            b"changed"
+            b"changed",
+            false,
         )
         .is_err()
     );
@@ -135,7 +136,7 @@ fn glob_result(root: &Path, arguments: Value) -> anyhow::Result<Value> {
     let (request, _) = decode_tool_args("glob", &arguments.to_string())?;
     let execution = execute(root, &RunId::new(), request, None)?;
     assert!(
-        execution.reference.is_none(),
+        execution.references.is_empty(),
         "discovery grants no read authority"
     );
     Ok(execution.result)
@@ -621,7 +622,8 @@ async fn partial_and_cross_run_references_never_allow_complete_overwrite() -> an
             std::slice::from_ref(&reference),
             &RunId::new(),
             "a",
-            b"first second third"
+            b"first second third",
+            false,
         )
         .is_err()
     );
@@ -641,6 +643,7 @@ fn paged_complete_authority_never_combines_different_versions() {
         start_byte: 0,
         end_byte: 2,
         complete: false,
+        source: ReadSource::Read,
     };
     register_read_reference(&mut references, first.clone(), 5);
     let second = ReadReference {
@@ -650,7 +653,7 @@ fn paged_complete_authority_never_combines_different_versions() {
         ..first.clone()
     };
     assert!(!register_read_reference(&mut references, second, 5).complete);
-    let error = mutation::authorized_ranges(&references, &run, "a", b"first")
+    let error = mutation::authorized_ranges(&references, &run, "a", b"first", false)
         .expect_err("latest read was of another version");
     assert_eq!(error_result(&error)["error"]["code"], "StaleRead");
     let second = ReadReference {
@@ -717,11 +720,12 @@ fn mutation_aliases_are_finite_and_conflicts_are_rejected() {
     let request = r#"{"filePath":"a","edits":{"oldText":"x","newText":"y"}}"#;
     assert!(decode_tool_args("edit", request).is_ok());
     let (ToolRequest::Mutation(MutationRequest::Edit(edit)), repairs) =
-        decode_tool_args("edit", r#"{"path":"a","old_string":"x","new_string":""}"#).unwrap()
+        decode_tool_args("edit", r#"{"path":"a","old_string":"x","new_string":""}"#)
+            .expect("normalize a top-level replacement")
     else {
         panic!("expected edit")
     };
-    let replacements = edit.replacements.unwrap();
+    let replacements = edit.replacements.expect("one replacement");
     assert_eq!(replacements[0].old_string, "x");
     assert_eq!(replacements[0].new_string, "");
     assert!(matches!(
@@ -748,7 +752,7 @@ fn mutation_aliases_are_finite_and_conflicts_are_rejected() {
         ),
     ] {
         assert_eq!(
-            error_result(&decode_tool_args("edit", request).unwrap_err())["error"]["code"],
+            error_result(&decode_tool_args("edit", request).expect_err(request))["error"]["code"],
             code
         );
     }
@@ -843,7 +847,10 @@ fn search_distinguishes_filtered_entries_pagination_and_read_errors() -> anyhow:
     let search = |args: Value| search_files(&root, &serde_json::from_value(args)?);
     let complete = search(json!({"pattern":"hit"}))?;
     assert_eq!(complete["complete"], true);
-    assert_eq!(complete["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        complete["matches"].as_array().expect("matches array").len(),
+        2
+    );
     assert_eq!(
         complete["skipped"],
         json!({"excluded_directory":1,"binary_or_non_utf8":105})
@@ -860,7 +867,10 @@ fn search_distinguishes_filtered_entries_pagination_and_read_errors() -> anyhow:
     large.set_len(MAX_FILE_BYTES as u64 + 1)?;
     let incomplete = search(json!({"pattern":"hit","path":"too-large"}))?;
     assert_eq!(incomplete["complete"], false);
-    assert_eq!(incomplete["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        incomplete["errors"].as_array().expect("errors array").len(),
+        1
+    );
     Ok(())
 }
 
@@ -897,7 +907,7 @@ fn edit_diagnostics_locate_the_failed_replacement_with_bounded_context() -> anyh
             request,
             Some(source.as_bytes().to_vec()),
         )
-        .unwrap_err();
+        .expect_err("invalid replacement");
         Ok(error_result(&error)["error"].clone())
     };
     let missing = failure(json!([
@@ -910,12 +920,20 @@ fn edit_diagnostics_locate_the_failed_replacement_with_bounded_context() -> anyh
         missing["next_action"]["arguments"],
         json!({"path":"sample","offset":448,"limit":5})
     );
-    let context = missing["context"][0]["content"].as_str().unwrap();
+    let context = missing["context"][0]["content"]
+        .as_str()
+        .expect("diagnostic excerpt");
     assert!(context.contains("let actual_name = 1;") && !context.contains("first"));
     let ambiguous = failure(json!([{"old_string":"repeat_here","new_string":"replacement"}]))?;
     assert_eq!(ambiguous["code"], "Ambiguous");
     assert_eq!(ambiguous["candidate_lines"], json!([451, 452]));
-    assert_eq!(ambiguous["context"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ambiguous["context"]
+            .as_array()
+            .expect("candidate excerpts")
+            .len(),
+        1
+    );
     let absent =
         failure(json!([{"old_string":"nothing remotely similar","new_string":"replacement"}]))?;
     assert_eq!(absent["code"], "NotFound");
@@ -948,7 +966,10 @@ async fn create_hints_at_the_first_missing_parent_without_touching_disk() -> any
         let error = error_result(&result.err().expect("missing parent"));
         assert_eq!(error["error"]["code"], "ParentMissing", "{error}");
         assert!(
-            error["error"]["message"].as_str().unwrap().contains(hint),
+            error["error"]["message"]
+                .as_str()
+                .expect("parent hint")
+                .contains(hint),
             "{error}"
         );
         assert!(!project.join(path).exists());
