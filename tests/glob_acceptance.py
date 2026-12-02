@@ -26,12 +26,12 @@ class GlobModel(MockModel):
         fixture = self.server.fixture
         fixture.requests.append(request)
         index = len(fixture.requests) - 1
-        results = {message['tool_call_id']: json.loads(message['content'])
-                   for message in request['messages'] if message['role'] == 'tool'}
         call = CALLS[index] if index < len(CALLS) else None
         if index == len(CALLS):
+            recursive = next(json.loads(message['content']) for message in request['messages']
+                             if message['role'] == 'tool' and message['tool_call_id'] == 'recursive')
             call = ('read-discovered', 'read_file', {
-                'path': results['recursive']['entries'][-1]['path']})
+                'path': recursive['entries'][-1]['path']})
         if call is None:
             fixture.at_final.set()
             fixture.release.wait(20)
@@ -88,7 +88,8 @@ def verify_http(fixture):
     assert len(snapshot['read_references']) == 1
     assert snapshot['commands'] == []
     forwarded = {message['tool_call_id']: json.loads(message['content'])
-                 for message in fixture.requests[-1]['messages'] if message['role'] == 'tool'}
+                 for message in fixture.requests[-1]['messages']
+                 if message['role'] == 'tool' and message['tool_call_id'] in {'recursive', 'limited'}}
     assert forwarded['recursive']['entries'] == results['recursive']['entries']
     assert {'notice', 'truncation', 'excluded_directories', 'next_action'}.isdisjoint(forwarded['recursive'])
     assert forwarded['limited']['truncation'] == ['result_limit']

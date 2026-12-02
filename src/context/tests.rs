@@ -281,6 +281,69 @@ fn mutation_message(
     message
 }
 
+#[test]
+fn text_read_is_exact_in_both_model_protocols_and_saved_result_stays_structured()
+-> anyhow::Result<()> {
+    let (_, run, _) = fixture();
+    let source = "\u{feff}let raw = r#\"a\\b\\n\"#;\r\nlet end = \"\\\"\";";
+    let mut message = mutation_message(&run, "read_file", "ok", "a.rs");
+    let session::BlockContent::Tool {
+        result, output_id, ..
+    } = &mut message.blocks_mut()[0].content
+    else {
+        panic!("tool block")
+    };
+    *output_id = Some("saved-read".into());
+    *result = Some(
+        json!({"path":"a.rs","content":source,"range":{"start_line":1,"end_line":2},
+        "total_lines":2,"complete":true,"output_id":"saved-read"}),
+    );
+    let raw = result.clone();
+    let wire = super::projection::wire_message(&message, &[], None);
+    let expected = format!("a.rs · 第 1–2 行，共 2 行\n\n{source}");
+    assert_eq!(wire[1]["content"], expected);
+    let anthropic = crate::anthropic::request(&json!({"messages":wire}));
+    assert_eq!(anthropic["messages"][1]["content"][0]["content"], expected);
+    let reduced = super::projection::wire_message(&message, &["saved-read".into()], None);
+    let receipt: Value =
+        serde_json::from_str(reduced[1]["content"].as_str().expect("tool content"))?;
+    assert_eq!(receipt["read_output"]["output_id"], "saved-read");
+    let session::BlockContent::Tool { result, state, .. } = &mut message.blocks_mut()[0].content
+    else {
+        panic!("tool block")
+    };
+    assert_eq!(*result, raw);
+    *state = session::ToolState::Error;
+    *result = Some(json!({"error":{"code":"NotFound","message":"missing"}}));
+    let error = super::projection::wire_message(&message, &[], None);
+    let receipt: Value = serde_json::from_str(error[1]["content"].as_str().expect("tool content"))?;
+    assert_eq!(receipt["error"]["code"], "NotFound");
+    Ok(())
+}
+
+#[test]
+fn a_short_edit_receipt_is_not_replaced_with_a_larger_reduced_receipt() {
+    let (mut data, run, _) = fixture();
+    data.messages.clear();
+    let mut message = mutation_message(&run, "edit", "modified", "a.rs");
+    let session::BlockContent::Tool {
+        result, output_id, ..
+    } = &mut message.blocks_mut()[0].content
+    else {
+        panic!("tool block")
+    };
+    *output_id = Some("saved-edit".into());
+    *result = Some(
+        json!({"status":"modified","path":"a.rs","output_id":"saved-edit",
+        "matches":vec![json!({"kind":"exact","start_byte":1000,"end_byte":2000}); 100]}),
+    );
+    data.messages.push(message);
+    for _ in 0..3 {
+        data.messages.push(mutation_message(&run, "run", "ok", "."));
+    }
+    assert!(!reduce_old_outputs(&mut data, 1, None));
+}
+
 fn checkpoint(
     data: &mut session::Session,
     run: &session::RunId,

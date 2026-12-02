@@ -81,7 +81,7 @@ pub(super) fn wire_message(
                             "code":"Interrupted","message":"此工具未执行完成，不得重放或推断成功。"}}));
                         let is_reduced = output_id.as_ref().is_some_and(|id| reduced.contains(id));
                         let image = metadata.as_ref().and_then(|meta| meta.image.as_ref());
-                        let mut result = if let Some(image) = image {
+                        let result = if let Some(image) = image {
                             let mut result = result;
                             if is_reduced {
                                 result["notice"] = json!(
@@ -109,9 +109,8 @@ pub(super) fn wire_message(
                         } else {
                             result
                         };
-                        prune_tool_result(name, &mut result);
                         results.push(json!({"role":"tool","tool_call_id":call_id,
-                            "content":serde_json::to_string(&result).unwrap_or_default()}));
+                            "content":render_tool_content(name, state, result, is_reduced)}));
                     }
                 }
             }
@@ -130,6 +129,74 @@ pub(super) fn wire_message(
             messages
         }
     }
+}
+
+fn render_tool_content(
+    name: &str,
+    state: &session::ToolState,
+    mut result: Value,
+    is_reduced: bool,
+) -> String {
+    if matches!(state, session::ToolState::Ok)
+        && !is_reduced
+        && result["error"].is_null()
+        && result["kind"] != "image"
+        && let Some(path) = result["path"].as_str()
+    {
+        if name == "read_file"
+            && let (Some(body), Some(first), Some(last), Some(total)) = (
+                result["content"].as_str(),
+                result["range"]["start_line"].as_u64(),
+                result["range"]["end_line"].as_u64(),
+                result["total_lines"].as_u64(),
+            )
+        {
+            let mut text = if total == 0 {
+                format!("{path} · 空文件")
+            } else {
+                format!("{path} · 第 {first}–{last} 行，共 {total} 行\n\n{body}")
+            };
+            if let (Some(offset), Some(limit)) = (
+                result["next"]["offset"].as_u64(),
+                result["next"]["limit"].as_u64(),
+            ) {
+                let reason = if result["truncation"] == "byte_limit" {
+                    "（字节上限）"
+                } else {
+                    ""
+                };
+                text.push_str(&format!(
+                    "\n\n[续读{reason}：同一路径，offset={offset}，limit={limit}]"
+                ));
+            }
+            if let Some(notice) = result["read_notice"].as_str() {
+                text.push_str(&format!("\n\n[提示：{notice}]"));
+            }
+            return text;
+        }
+
+        let receipt = match (name, result["status"].as_str()) {
+            ("write_file", Some("created")) => Some(format!("已创建 {path}")),
+            ("delete_file", Some("deleted")) => Some(format!("已删除 {path}")),
+            ("edit", Some("unchanged")) => Some(format!("{path} 无变化")),
+            ("edit", Some("modified")) => result["matches"].as_array().map(|matches| {
+                if matches.len() == 1 && matches[0]["kind"] == "full_content" {
+                    format!("已覆盖 {path} 全文")
+                } else {
+                    format!("已编辑 {path}（{} 处替换）", matches.len())
+                }
+            }),
+            _ => None,
+        };
+        if let Some(mut text) = receipt {
+            if let Some(notice) = result["notice"].as_str() {
+                text.push_str(&format!("\n[提示：{notice}]"));
+            }
+            return text;
+        }
+    }
+    prune_tool_result(name, &mut result);
+    result.to_string()
 }
 
 fn prune_tool_result(name: &str, result: &mut Value) {
@@ -475,6 +542,7 @@ pub fn reduce_old_outputs(
             if let session::BlockContent::Tool {
                 output_id: Some(id),
                 result: Some(result),
+                name,
                 state,
                 metadata,
                 ..
@@ -483,9 +551,19 @@ pub fn reduce_old_outputs(
                 && ((image_directory.is_some()
                     && metadata.as_ref().is_some_and(|meta| meta.image.is_some()))
                     || {
-                        let size = result.to_string().chars().count();
+                        let size = render_tool_content(name, state, result.clone(), false)
+                            .chars()
+                            .count();
                         size >= 2400
-                            && reduce_result(result, id, state).to_string().chars().count() < size
+                            && render_tool_content(
+                                name,
+                                state,
+                                reduce_result(result, id, state),
+                                true,
+                            )
+                            .chars()
+                            .count()
+                                < size
                     })
                 && !session.projection.reduced_output_ids.contains(id)
             {

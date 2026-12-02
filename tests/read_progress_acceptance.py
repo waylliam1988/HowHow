@@ -41,11 +41,12 @@ class ReadModel(MockModel):
             if number == 6:
                 calls.append(('read_file', {'path': 'pages.txt'}))
         else:
-            results = [json.loads(m['content']) for m in request['messages'] if m['role'] == 'tool']
+            results = [m['content'] for m in request['messages'] if m['role'] == 'tool']
             if not results:
                 calls = [('read_file', {'path': 'pages.txt', 'limit': 1})]
-            elif results[-1].get('next'):
-                calls = [('read_file', results[-1]['next'])]
+            elif next_page := re.search(r'\[续读(?:（字节上限）)?：同一路径，offset=(\d+)，limit=(\d+)\]$', results[-1]):
+                offset, limit = map(int, next_page.groups())
+                calls = [('read_file', {'path': 'pages.txt', 'offset': offset, 'limit': limit})]
         if calls:
             emit(self, {'tool_calls': [
                 {'index': index, 'id': f'call-{number}-{index}', 'function': {
@@ -87,9 +88,10 @@ def reads():
                 assert result['content'].startswith('pub fn measure_request') and len(result['content'].splitlines()) == 80
                 assert result['range']['end_line'] == 171 and result['next']['offset'] == 172
                 assert result['unit'] == 'lines'
-                forwarded = next(json.loads(message['content']) for message in f.requests[-1]['messages']
+                forwarded = next(message['content'] for message in f.requests[-1]['messages']
                                  if message['role'] == 'tool' and message['tool_call_id'] == 'call-2-0')
-                assert forwarded['next']['offset'] == 172 and forwarded['range'] == result['range']
+                assert forwarded == ('src/context.rs · 第 92–171 行，共 180 行\n\n'
+                                     + result['content'] + '\n\n[续读：同一路径，offset=172，limit=80]')
                 assert 'read_scope' not in forwarded and 'read_scope' in result
                 assert f.requests[-1]['messages'][0]['content'].count('ROOT_RULE') == 1
                 assert f.requests[-1]['messages'][0]['content'].count('CHILD_RULE') == 1
@@ -106,11 +108,11 @@ def reads():
                 assert run['state']['outcome'] == 'failed' and run['error'].startswith('RepeatedRead:'), run
                 assert len(tools) == 6 and all(b['state'] == 'ok' for b in tools)
                 assert any('read_notice' in b['result'] for b in tools)
-                forwarded = [json.loads(message['content']) for request in f.requests
+                forwarded = [message['content'] for request in f.requests
                              for message in request['messages'] if message['role'] == 'tool']
-                assert any('read_notice' in result for result in forwarded)
-                assert all({'next', 'truncation', 'notice', 'read_scope'}.isdisjoint(result)
-                           for result in forwarded if 'content' in result)
+                assert any('[提示：' in result for result in forwarded)
+                assert all(result.startswith('sample.py · 第 1–2 行，共 2 行\n\n') and '[续读' not in result
+                           for result in forwarded)
                 reports.append({'case': mode, 'successful_reads_before_guard': len(tools)})
             elif mode == 'batch_progress':
                 assert '连续 5 次' in tools[-2]['result']['read_notice']
@@ -119,16 +121,17 @@ def reads():
                 assert run['state']['outcome'] == 'completed', run
                 final_request = f.requests[-1]
                 assert any(m['role'] == 'tool' and m['tool_call_id'] == tools[-1]['call_id']
-                           and 'page 11' in json.loads(m['content'])['content']
+                           and 'page 11' in m['content']
                            for m in final_request['messages'])
                 reports.append({'case': mode, 'continued_after_fifth_repeat': True})
             else:
                 assert snapshot['runs'][-1]['state']['outcome'] == 'completed'
                 assert len(tools) == 12 and all(b['state'] == 'ok' for b in tools)
                 assert not any('read_notice' in b['result'] for b in tools)
-                last = next(json.loads(message['content']) for message in f.requests[-1]['messages']
+                last = next(message['content'] for message in f.requests[-1]['messages']
                             if message['role'] == 'tool' and message['tool_call_id'] == 'call-12-0')
-                assert last['complete'] is False and 'next' not in last and 'truncation' not in last
+                assert tools[-1]['result']['complete'] is False
+                assert last == 'pages.txt · 第 12–12 行，共 12 行\n\n' + tools[-1]['result']['content']
                 reports.append({'case': mode, 'advancing_pages': len(tools)})
         finally:
             f.close()

@@ -217,11 +217,11 @@ class MutationAcceptance(unittest.TestCase):
         self.assertIn('return 2', first_edit['metadata']['change']['diff'])
         self.assertNotIn('change', first_edit['result'])
         self.assertNotIn('argument_repairs', first_edit['result'])
-        request_results = [json.loads(message['content']) for request in f.requests
+        request_results = [message['content'] for request in f.requests
                            for message in request['messages']
                            if message['role'] == 'tool' and message['tool_call_id'] == 'edit']
         self.assertTrue(request_results)
-        self.assertTrue(all(result == first_edit['result'] for result in request_results))
+        self.assertTrue(all(result == '已编辑 sample.py（1 处替换）' for result in request_results))
         page = self.client.call(f'/api/sessions/{f.sid}/outputs', {
             'output_id': first_edit['output_id'], 'offset': 0, 'limit': 16384,
         })
@@ -272,11 +272,11 @@ class MutationAcceptance(unittest.TestCase):
         definitions = {tool['function']['name']: tool['function']['parameters'] for tool in f.requests[0]['tools']}
         self.assertEqual(set(definitions['edit']['properties']), {'path', 'content', 'replacements'})
         self.assertEqual(set(definitions['delete_file']['properties']), {'path'})
-        reads = {message['tool_call_id']: json.loads(message['content'])
+        reads = {message['tool_call_id']: message['content']
                  for message in f.requests[1]['messages'] if message['role'] == 'tool'}
-        self.assertEqual(reads['first']['content'], 'first\n')
-        self.assertTrue({'read_reference', 'version'}.isdisjoint(reads['first']))
-        self.assertFalse(reads['read-delete']['complete'])
+        self.assertEqual(reads['first'], 'sample.py · 第 1–1 行，共 3 行\n\nfirst\n\n\n[续读：同一路径，offset=2，limit=1]')
+        self.assertIn('第 1–1 行，共 2 行', reads['read-delete'])
+        self.assertEqual(json.loads(reads['early-edit'])['error']['code'], 'ReadRequired')
         tools = {block['call_id']: block for message in snapshot['messages'] for block in message['blocks'] if block['kind'] == 'tool'}
         for identity, code in [('early-edit', 'ReadRequired'), ('early-delete', 'ReadRequired'),
                                ('gap', 'OutOfReadRange'), ('incomplete', 'IncompleteRead')]:
