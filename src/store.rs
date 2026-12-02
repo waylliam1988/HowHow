@@ -1,4 +1,5 @@
 //! A persistent SQLite connection; immutable message bodies are written only when changed.
+use crate::errors::ErrorCode;
 use crate::session::{Message, Session};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -51,9 +52,9 @@ impl Store {
     ) -> anyhow::Result<T> {
         let database = self.database.clone();
         tokio::task::spawn_blocking(move || {
-            let mut database = database
-                .lock()
-                .map_err(|_| anyhow::anyhow!("DatabaseUnavailable: 数据库连接不可用"))?;
+            let mut database = database.lock().map_err(|_| {
+                crate::errors::error(ErrorCode::DatabaseUnavailable, "数据库连接不可用")
+            })?;
             operation(&mut database)
         })
         .await?

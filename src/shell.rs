@@ -1,4 +1,5 @@
 //! PowerShell capture, encoded transport, and one approval-bound noninteractive command.
+use crate::errors::ErrorCode;
 
 use crate::application::Application;
 use crate::{approval, files, managed_process, session};
@@ -38,10 +39,11 @@ fn default_timeout() -> u64 {
 
 pub async fn resolve_powershell(explicit: Option<&Path>) -> anyhow::Result<ShellSpec> {
     let candidates = if let Some(explicit) = explicit {
-        anyhow::ensure!(
+        crate::errors::require(
             explicit.is_absolute(),
-            "InvalidShell: --powershell 必须为绝对路径"
-        );
+            ErrorCode::InvalidShell,
+            "--powershell 必须为绝对路径",
+        )?;
         vec![explicit.to_owned()]
     } else {
         let mut candidates: Vec<PathBuf> = std::env::var_os("PATH")
@@ -82,18 +84,20 @@ pub async fn resolve_powershell(explicit: Option<&Path>) -> anyhow::Result<Shell
         command.creation_flags(0x0800_0000);
         let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
         let version = std::str::from_utf8(&output.stdout)?.trim().to_owned();
-        anyhow::ensure!(
+        crate::errors::require(
             output.status.success() && version.starts_with(['5', '7']),
-            "ShellProbeFailed: 只支持实际 PowerShell 7 或 Windows PowerShell 5.1"
-        );
+            ErrorCode::ShellProbeFailed,
+            "只支持实际 PowerShell 7 或 Windows PowerShell 5.1",
+        )?;
         return Ok(ShellSpec {
             executable,
             version,
         });
     }
-    anyhow::bail!(
-        "PowerShellNotFound: 未找到 pwsh.exe 或系统 PowerShell；可用 --powershell 指定现有解释器"
-    )
+    Err(crate::errors::error(
+        ErrorCode::PowerShellNotFound,
+        "未找到 pwsh.exe 或系统 PowerShell；可用 --powershell 指定现有解释器",
+    ))
 }
 
 pub fn guidance(shell: &ShellSpec) -> String {
@@ -149,7 +153,7 @@ async fn wait_decision(
             .commands
             .iter()
             .find(|command| command.id == *id)
-            .ok_or_else(|| anyhow::anyhow!("CommandNotFound"))?;
+            .ok_or_else(|| crate::errors::error(ErrorCode::CommandNotFound, "CommandNotFound"))?;
         if command.state != approval::CommandState::AwaitingApproval || cancel.is_cancelled() {
             return Ok(());
         }
@@ -167,22 +171,28 @@ pub async fn execute(
     request: RunRequest,
     cancel: &CancellationToken,
 ) -> anyhow::Result<files::ToolExecution> {
-    anyhow::ensure!(
+    crate::errors::require(
         !request.command.trim().is_empty()
             && !request.command.contains('\0')
             && request.command.encode_utf16().count() <= 8192,
-        "InvalidCommand: command 必须为非空、无 NUL 的脚本，最多 8192 UTF-16 units；长脚本先 write_file 保存再调用"
-    );
-    anyhow::ensure!(
+        ErrorCode::InvalidCommand,
+        "command 必须为非空、无 NUL 的脚本，最多 8192 UTF-16 units；长脚本先 write_file 保存再调用",
+    )?;
+    crate::errors::require(
         (1..=600).contains(&request.timeout_seconds),
-        "InvalidTimeout: timeout_seconds 应为 1..600"
-    );
+        ErrorCode::InvalidTimeout,
+        "timeout_seconds 应为 1..600",
+    )?;
     let root = handle.owner.lock().await.project.clone();
     let cwd = {
         let relative = request.cwd;
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let cwd = files::resolve_path(&root, &relative)?;
-            anyhow::ensure!(cwd.is_dir(), "InvalidCwd: cwd 必须为项目内已有目录");
+            crate::errors::require(
+                cwd.is_dir(),
+                ErrorCode::InvalidCwd,
+                "cwd 必须为项目内已有目录",
+            )?;
             Ok(cwd.canonicalize()?)
         })
         .await??
@@ -199,10 +209,11 @@ pub async fn execute(
             mode: request.mode,
         };
         let policy = owner.experience.permission.clone().unwrap_or_default();
-        anyhow::ensure!(
+        crate::errors::require(
             policy != crate::experience::PermissionPreset::ReadOnly,
-            "ReadOnly: 当前会话为只读权限，不能执行命令"
-        );
+            ErrorCode::ReadOnly,
+            "当前会话为只读权限，不能执行命令",
+        )?;
         let source = if policy == crate::experience::PermissionPreset::AskEveryCommand {
             None
         } else {
@@ -369,19 +380,24 @@ pub async fn read_output(
     let mut file = match tokio::fs::File::open(&path).await {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            anyhow::ensure!(request.offset == 0, "InvalidOffset: 尚无日志");
+            crate::errors::require(request.offset == 0, ErrorCode::InvalidOffset, "尚无日志")?;
             return Ok(Some(
                 json!({"output_id":request.output_id,"content":"","offset":0,"total_bytes":0,"complete":false,"next":null,"state":command.state}),
             ));
         }
         Err(error) => return Err(error.into()),
     };
-    anyhow::ensure!(
+    crate::errors::require(
         (1..=32768).contains(&request.limit),
-        "InvalidLimit: 1..32768 bytes"
-    );
+        ErrorCode::InvalidLimit,
+        "1..32768 bytes",
+    )?;
     let total = file.metadata().await?.len() as usize;
-    anyhow::ensure!(request.offset <= total, "InvalidOffset: 超出已有日志");
+    crate::errors::require(
+        request.offset <= total,
+        ErrorCode::InvalidOffset,
+        "超出已有日志",
+    )?;
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     file.seek(std::io::SeekFrom::Start(request.offset as u64))
         .await?;
@@ -392,12 +408,18 @@ pub async fn read_output(
         Err(error) if error.error_len().is_none() => {
             std::str::from_utf8(&bytes[..error.valid_up_to()])?
         }
-        Err(_) => anyhow::bail!("InvalidOffset: 必须使用 next.offset（UTF-8 byte 边界）"),
+        Err(_) => {
+            return Err(crate::errors::error(
+                ErrorCode::InvalidOffset,
+                "必须使用 next.offset（UTF-8 byte 边界）",
+            ));
+        }
     };
-    anyhow::ensure!(
+    crate::errors::require(
         !text.is_empty() || request.offset == total,
-        "InvalidLimit: limit 至少设为 4"
-    );
+        ErrorCode::InvalidLimit,
+        "limit 至少设为 4",
+    )?;
     let end = request.offset + text.len();
     Ok(Some(
         json!({"output_id":request.output_id,"content":text,"offset":request.offset,"total_bytes":total,

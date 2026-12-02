@@ -41,6 +41,17 @@ class ModelsAndTrajectory(ExperienceCase):
         self.assertEqual(len(tracked['timing']['retries']),1)
         self.assertNotIn(key,json.dumps(tracked))
 
+    def test_provider_failure_retries_after_restart(self):
+        self.f.mode = 'server-failure'
+        failed_id = self.start('provider failure persistence')
+        snapshot = self.c.wait_finished(self.sid)
+        self.assertEqual(snapshot['retry_run'], failed_id)
+        self.assertEqual(snapshot['runs'][-1]['provider_failure'], {'kind': 'http', 'status': 503})
+        self.f.stop()
+        self.f.launch()
+        self.c = self.f.client
+        self.assertEqual(self.c.snapshot(self.sid)['retry_run'], failed_id)
+
     def test_request_trajectory_and_provider_shortcuts(self):
         from playwright.sync_api import expect, sync_playwright
 

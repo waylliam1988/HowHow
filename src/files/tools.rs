@@ -1,5 +1,6 @@
 //! Bounded discovery, reading, search, instruction loading and tool schemas.
 use super::*;
+use crate::errors::ErrorCode;
 pub fn glob_paths(root: &Path, request: &GlobRequest) -> anyhow::Result<Value> {
     list_paths(root, request, true, &[], None, false)
 }
@@ -15,32 +16,40 @@ pub fn list_paths(
     const MAX_VISITED: usize = 10_000;
     const MAX_ENTRY_BYTES: usize = 16 * 1024;
 
-    anyhow::ensure!(
+    crate::errors::require(
         (1..=200).contains(&request.limit),
-        "InvalidLimit: limit 应为 1..200"
-    );
-    anyhow::ensure!(
+        ErrorCode::InvalidLimit,
+        "limit 应为 1..200",
+    )?;
+    crate::errors::require(
         !request.pattern.trim().is_empty() && request.pattern.len() <= 4096,
-        "InvalidPattern: pattern 应为 1..4096 bytes；列目录示例：{{\"path\":\"src\",\"pattern\":\"*\"}}"
-    );
+        ErrorCode::InvalidPattern,
+        "pattern 应为 1..4096 bytes；列目录示例：{\"path\":\"src\",\"pattern\":\"*\"}".to_string(),
+    )?;
     let base = resolve_path(root, &request.path)?;
-    anyhow::ensure!(base.is_dir(), "WrongType: path 必须是目录");
+    crate::errors::require(base.is_dir(), ErrorCode::WrongType, "path 必须是目录")?;
     let pattern = request.pattern.replace('\\', "/");
     let query = query.filter(|text| !text.is_empty()).map(str::to_lowercase);
-    anyhow::ensure!(
+    crate::errors::require(
         !pattern.starts_with('/')
             && !pattern.contains([':', '\0'])
             && !pattern
                 .split('/')
                 .any(|part| part.is_empty() || part == "." || part == ".."),
-        "InvalidPattern: 使用相对于 path 的模式，例如 **/*.rs；不允许绝对路径或 ../，不要带前导 ./ 或末尾 /"
-    );
+        ErrorCode::InvalidPattern,
+        "使用相对于 path 的模式，例如 **/*.rs；不允许绝对路径或 ../，不要带前导 ./ 或末尾 /",
+    )?;
     let matcher = globset::GlobBuilder::new(&pattern)
         .literal_separator(true)
         .backslash_escape(false)
         .case_insensitive(false)
         .build()
-        .map_err(|error| anyhow::anyhow!("InvalidPattern: {error}；示例：*、**/*.rs、src/**"))?
+        .map_err(|error| {
+            crate::errors::error(
+                ErrorCode::InvalidPattern,
+                format!("{error}；示例：*、**/*.rs、src/**"),
+            )
+        })?
         .compile_matcher();
 
     let mut walk = ignore::WalkBuilder::new(&base);
@@ -104,14 +113,19 @@ pub fn list_paths(
                 }
                 continue;
             }
-            Err(error) => anyhow::bail!("GlobScanFailed: {error}"),
+            Err(error) => {
+                return Err(crate::errors::error(
+                    ErrorCode::GlobScanFailed,
+                    format!("{error}"),
+                ));
+            }
         };
         if entry.depth() == 0 {
             continue;
         }
         visited += 1;
         let metadata = std::fs::symlink_metadata(entry.path())
-            .map_err(|error| anyhow::anyhow!("GlobScanFailed: {error}"))?;
+            .map_err(|error| crate::errors::error(ErrorCode::GlobScanFailed, format!("{error}")))?;
         let name = entry.file_name().to_string_lossy();
         let relative = entry
             .path()
@@ -145,7 +159,7 @@ pub fn list_paths(
             .path()
             .strip_prefix(root)?
             .to_str()
-            .ok_or_else(|| anyhow::anyhow!("InvalidPath: 路径不是有效 Unicode"))?
+            .ok_or_else(|| crate::errors::error(ErrorCode::InvalidPath, "路径不是有效 Unicode"))?
             .replace('\\', "/");
         matches.push((relative, kind));
     }
@@ -182,14 +196,16 @@ pub fn read_file(
     run_id: &RunId,
     request: &ReadRequest,
 ) -> anyhow::Result<(Value, ReadReference)> {
-    anyhow::ensure!(
+    crate::errors::require(
         request.offset >= 1,
-        "InvalidOffset: offset 是从 1 开始的行号"
-    );
-    anyhow::ensure!(
+        ErrorCode::InvalidOffset,
+        "offset 是从 1 开始的行号",
+    )?;
+    crate::errors::require(
         (1..=MAX_READ_LINES).contains(&request.limit),
-        "InvalidLimit: limit 为 1..2000 行，每次最多 50 KiB"
-    );
+        ErrorCode::InvalidLimit,
+        "limit 为 1..2000 行，每次最多 50 KiB",
+    )?;
     let bytes = read_text_bytes(root, &request.path)?;
     let mut starts = vec![0];
     for (index, byte) in bytes.iter().enumerate() {
@@ -198,12 +214,14 @@ pub fn read_file(
         }
     }
     let total_lines = if bytes.is_empty() { 0 } else { starts.len() };
-    anyhow::ensure!(
+    crate::errors::require(
         request.offset <= total_lines || (total_lines == 0 && request.offset == 1),
-        "InvalidOffset: offset {} 超过文件的 {} 行；请按 grep 的行号定位",
-        request.offset,
-        total_lines
-    );
+        ErrorCode::InvalidOffset,
+        format!(
+            "offset {} 超过文件的 {} 行；请按 grep 的行号定位",
+            request.offset, total_lines
+        ),
+    )?;
     let first = request.offset - 1;
     let start = starts.get(first).copied().unwrap_or(0);
     let wanted = first.saturating_add(request.limit).min(total_lines);
@@ -217,11 +235,14 @@ pub fn read_file(
         last += 1;
         end = line_end;
     }
-    anyhow::ensure!(
+    crate::errors::require(
         total_lines == 0 || last > first,
-        "LineTooLong: 第 {} 行超过 50 KiB，未截成碎片，也未授予该行读取资格；请缩小到其他行或检查生成文件",
-        request.offset
-    );
+        ErrorCode::LineTooLong,
+        format!(
+            "第 {} 行超过 50 KiB，未截成碎片，也未授予该行读取资格；请缩小到其他行或检查生成文件",
+            request.offset
+        ),
+    )?;
     let (mut result, reference) = read_window(root, run_id, &request.path, &bytes, start, end)?;
     result["unit"] = json!("lines");
     result["range"]["start_line"] = json!(request.offset);
@@ -248,9 +269,17 @@ pub fn read_file(
 
 fn read_text_bytes(root: &Path, relative: &str) -> anyhow::Result<Vec<u8>> {
     let bytes = read_bytes(&resolve_path(root, relative)?)?;
-    anyhow::ensure!(!bytes.contains(&0), "BinaryFile: 不按文本读取二进制文件");
-    std::str::from_utf8(&bytes)
-        .map_err(|_| anyhow::anyhow!("UnsupportedEncoding: 文件不是有效 UTF-8，未做有损转换"))?;
+    crate::errors::require(
+        !bytes.contains(&0),
+        ErrorCode::BinaryFile,
+        "不按文本读取二进制文件",
+    )?;
+    std::str::from_utf8(&bytes).map_err(|_| {
+        crate::errors::error(
+            ErrorCode::UnsupportedEncoding,
+            "文件不是有效 UTF-8，未做有损转换",
+        )
+    })?;
     Ok(bytes)
 }
 
@@ -259,24 +288,27 @@ pub fn read_file_bytes(
     run_id: &RunId,
     request: &ByteReadRequest,
 ) -> anyhow::Result<(Value, ReadReference)> {
-    anyhow::ensure!(
+    crate::errors::require(
         (1..=MAX_PAGE_BYTES).contains(&request.limit),
-        "InvalidLimit: limit 应为 1..32768 bytes"
-    );
+        ErrorCode::InvalidLimit,
+        "limit 应为 1..32768 bytes",
+    )?;
     let bytes = read_text_bytes(root, &request.path)?;
     let text = std::str::from_utf8(&bytes)?;
-    anyhow::ensure!(
+    crate::errors::require(
         request.offset <= bytes.len() && text.is_char_boundary(request.offset),
-        "InvalidOffset: offset 必须是有效的 UTF-8 byte 边界，请使用上次返回的 next"
-    );
+        ErrorCode::InvalidOffset,
+        "offset 必须是有效的 UTF-8 byte 边界，请使用上次返回的 next",
+    )?;
     let mut end = (request.offset + request.limit).min(bytes.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    anyhow::ensure!(
+    crate::errors::require(
         end > request.offset || end == bytes.len(),
-        "InvalidLimit: 当前字符超过 limit，请将 limit 至少设为 4"
-    );
+        ErrorCode::InvalidLimit,
+        "当前字符超过 limit，请将 limit 至少设为 4",
+    )?;
     let (mut result, reference) =
         read_window(root, run_id, &request.path, &bytes, request.offset, end)?;
     result["unit"] = json!("utf8_bytes");
@@ -321,28 +353,33 @@ fn read_window(
 }
 
 pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Value> {
-    anyhow::ensure!(
+    crate::errors::require(
         (1..=100).contains(&request.limit) && request.offset <= 100_000,
-        "InvalidPage: limit 为 1..100，offset 不超过 100000"
-    );
-    anyhow::ensure!(
+        ErrorCode::InvalidPage,
+        "limit 为 1..100，offset 不超过 100000",
+    )?;
+    crate::errors::require(
         !request.pattern.is_empty() && request.pattern.len() <= 4096,
-        "InvalidPattern: 搜索词应为 1..4096 bytes"
-    );
+        ErrorCode::InvalidPattern,
+        "搜索词应为 1..4096 bytes",
+    )?;
     let regex = if request.regex {
         Some(
             regex::RegexBuilder::new(&request.pattern)
                 .size_limit(1024 * 1024)
                 .build()
                 .map_err(|error| {
-                    anyhow::anyhow!("InvalidRegex: {error}; 若需字面搜索，显式设置 regex=false")
+                    crate::errors::error(
+                        ErrorCode::InvalidRegex,
+                        format!("{error}; 若需字面搜索，显式设置 regex=false"),
+                    )
                 })?,
         )
     } else {
         None
     };
     let path = resolve_path(root, &request.path)?;
-    anyhow::ensure!(path.exists(), "NotFound: 搜索路径不存在");
+    crate::errors::require(path.exists(), ErrorCode::NotFound, "搜索路径不存在")?;
     let started = Instant::now();
     let mut matches = Vec::new();
     let mut errors = Vec::new();
@@ -476,10 +513,11 @@ pub fn instructions_for(root: &Path, relative: &str) -> anyhow::Result<Value> {
                 .replace('\\', "/");
             let checked = resolve_path(root, &relative)?;
             let bytes = read_bytes(&checked)?;
-            anyhow::ensure!(
+            crate::errors::require(
                 bytes.len() <= 64 * 1024,
-                "InstructionsTooLarge: {relative} 超过 64 KiB"
-            );
+                ErrorCode::InstructionsTooLarge,
+                format!("{relative} 超过 64 KiB"),
+            )?;
             instructions.push(json!({"path":relative,"content":String::from_utf8(bytes)?}));
         }
     }
@@ -515,22 +553,25 @@ pub fn current_instructions(
 }
 
 pub fn output_page(content: &str, request: &OutputRequest) -> anyhow::Result<Value> {
-    anyhow::ensure!(
+    crate::errors::require(
         (1..=MAX_PAGE_BYTES).contains(&request.limit),
-        "InvalidLimit: 1..32768 bytes"
-    );
-    anyhow::ensure!(
+        ErrorCode::InvalidLimit,
+        "1..32768 bytes",
+    )?;
+    crate::errors::require(
         request.offset <= content.len() && content.is_char_boundary(request.offset),
-        "InvalidOffset: 请使用返回的 next.offset（UTF-8 bytes）"
-    );
+        ErrorCode::InvalidOffset,
+        "请使用返回的 next.offset（UTF-8 bytes）",
+    )?;
     let mut end = (request.offset + request.limit).min(content.len());
     while !content.is_char_boundary(end) {
         end -= 1;
     }
-    anyhow::ensure!(
+    crate::errors::require(
         end > request.offset || end == content.len(),
-        "InvalidLimit: limit 至少设为 4"
-    );
+        ErrorCode::InvalidLimit,
+        "limit 至少设为 4",
+    )?;
     Ok(
         json!({"output_id":request.output_id,"content":&content[request.offset..end],
         "offset":request.offset,"total_bytes":content.len(),"complete":end == content.len(),

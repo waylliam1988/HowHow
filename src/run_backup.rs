@@ -1,4 +1,5 @@
 //! One before/after pair per touched path. This is not a checkpoint repository or shell undo.
+use crate::errors::ErrorCode;
 
 use crate::{files, session::RunId};
 use serde::{Deserialize, Serialize};
@@ -101,16 +102,18 @@ pub fn load_snapshot(
     match snapshot {
         BackupFile::Absent => Ok(None),
         BackupFile::Present { file_name, version } => {
-            anyhow::ensure!(
+            crate::errors::require(
                 Path::new(file_name).components().count() == 1
                     && !file_name.contains(['/', '\\', ':']),
-                "InvalidBackupPath: 备份记录路径无效"
-            );
+                ErrorCode::InvalidBackupPath,
+                "备份记录路径无效",
+            )?;
             let bytes = files::read_bytes(&run_directory(data, run).join(file_name))?;
-            anyhow::ensure!(
+            crate::errors::require(
                 files::version(&bytes) == *version,
-                "BackupCorrupt: 备份版本不匹配，未写项目"
-            );
+                ErrorCode::BackupCorrupt,
+                "备份版本不匹配，未写项目",
+            )?;
             Ok(Some(bytes))
         }
     }
@@ -207,14 +210,17 @@ pub fn restore_run(
                 let after = change
                     .after
                     .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("Unconfirmed"))?;
+                    .ok_or_else(|| crate::errors::error(ErrorCode::Unconfirmed, "Unconfirmed"))?;
                 load_snapshot(data, run, after)?;
                 let version = current_version(root, &change.path)?;
                 if version.as_ref() != change.before.version()
                     && version.as_ref() != after.version()
                 {
                     change.eligibility = UndoEligibility::ExternallyModified;
-                    anyhow::bail!("ExternallyModified: 当前版本既不是 before 也不是工具 after");
+                    return Err(crate::errors::error(
+                        ErrorCode::ExternallyModified,
+                        "当前版本既不是 before 也不是工具 after",
+                    ));
                 }
                 Ok(())
             })();
@@ -240,10 +246,13 @@ pub fn restore_run(
             let after = change
                 .after
                 .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Unconfirmed"))?;
+                .ok_or_else(|| crate::errors::error(ErrorCode::Unconfirmed, "Unconfirmed"))?;
             if current.as_ref() != after.version() {
                 change.eligibility = UndoEligibility::ExternallyModified;
-                anyhow::bail!("ExternallyModified: 预检后文件又发生变化，未覆盖");
+                return Err(crate::errors::error(
+                    ErrorCode::ExternallyModified,
+                    "预检后文件又发生变化，未覆盖",
+                ));
             }
             let path = files::resolve_path(root, &change.path)?;
             match load_snapshot(data, run, &change.before)? {
@@ -346,16 +355,18 @@ pub async fn undo(
             .runs
             .iter()
             .find(|record| record.id == run)
-            .ok_or_else(|| anyhow::anyhow!("RunNotFound"))?;
-        anyhow::ensure!(
+            .ok_or_else(|| crate::errors::error(ErrorCode::RunNotFound, "RunNotFound"))?;
+        crate::errors::require(
             !record.state.active(),
-            "ProjectBusy: 运行尚未结束，不能 Undo"
-        );
+            ErrorCode::ProjectBusy,
+            "运行尚未结束，不能 Undo",
+        )?;
         let mut projects = app.projects.lock().await;
-        anyhow::ensure!(
+        crate::errors::require(
             !projects.contains_key(&owner.project),
-            "ProjectBusy: 项目存在活动运行或 Undo"
-        );
+            ErrorCode::ProjectBusy,
+            "项目存在活动运行或 Undo",
+        )?;
         projects.insert(owner.project.clone(), run.clone());
         (owner.project.clone(), record.files.clone())
     };
@@ -377,7 +388,7 @@ pub async fn undo(
                 .runs
                 .iter_mut()
                 .find(|record| record.id == run)
-                .ok_or_else(|| anyhow::anyhow!("RunNotFound"))?;
+                .ok_or_else(|| crate::errors::error(ErrorCode::RunNotFound, "RunNotFound"))?;
             record.files = changes;
             if let Ok(report) = &restored {
                 record.undo = Some(report.clone());

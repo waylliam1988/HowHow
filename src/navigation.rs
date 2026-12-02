@@ -1,4 +1,5 @@
 //! Persisted sidebar organization. Chat/run state stays owned by each session.
+use crate::errors::ErrorCode;
 
 use crate::session;
 use serde::{Deserialize, Serialize};
@@ -77,30 +78,36 @@ impl Navigation {
     }
 
     pub fn rename(&mut self, project: &std::path::Path, title: String) -> anyhow::Result<()> {
-        anyhow::ensure!(
+        crate::errors::require(
             self.projects.iter().any(|path| path == project),
-            "ProjectNotFound: 工作区已移除，请刷新列表"
-        );
+            ErrorCode::ProjectNotFound,
+            "工作区已移除，请刷新列表",
+        )?;
         let title = title.trim();
-        anyhow::ensure!(
+        crate::errors::require(
             !title.is_empty()
                 && title.chars().count() <= 160
                 && !title.contains(['\n', '\r', '\0']),
-            "InvalidTitle: 名称须为 1–160 个字符的单行文本"
-        );
-        anyhow::ensure!(
-            !self.projects.iter().any(|path| path != project
-                && self
-                    .project_names
-                    .get(&path.to_string_lossy().into_owned())
-                    .map(String::as_str)
-                    .unwrap_or_else(|| path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or(""))
-                    == title),
-            "DuplicateProjectName: 已有同名工作区，请换一个名称"
-        );
+            ErrorCode::InvalidTitle,
+            "名称须为 1–160 个字符的单行文本",
+        )?;
+        crate::errors::require(
+            !self.projects.iter().any(|path| {
+                path != project
+                    && self
+                        .project_names
+                        .get(&path.to_string_lossy().into_owned())
+                        .map(String::as_str)
+                        .unwrap_or_else(|| {
+                            path.file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("")
+                        })
+                        == title
+            }),
+            ErrorCode::DuplicateProjectName,
+            "已有同名工作区，请换一个名称",
+        )?;
         self.project_names
             .insert(project.to_string_lossy().into_owned(), title.to_owned());
         Ok(())
@@ -138,21 +145,23 @@ pub fn apply(session: &mut session::Session, action: SessionAction) -> anyhow::R
     match action {
         SessionAction::Rename { title } => {
             let title = title.trim();
-            anyhow::ensure!(
+            crate::errors::require(
                 !title.is_empty()
                     && title.chars().count() <= 160
                     && !title.contains(['\n', '\r', '\0']),
-                "InvalidTitle: 标题须为 1–160 个字符的单行文本"
-            );
+                ErrorCode::InvalidTitle,
+                "标题须为 1–160 个字符的单行文本",
+            )?;
             session.title = title.into();
             session.navigation.renamed = true;
         }
         SessionAction::Pin { pinned } => session.navigation.pinned = pinned,
         SessionAction::Archive => {
-            anyhow::ensure!(
+            crate::errors::require(
                 session.active_run().is_none(),
-                "RunActive: 请先停止当前任务，再归档对话"
-            );
+                ErrorCode::RunActive,
+                "请先停止当前任务，再归档对话",
+            )?;
             session.navigation.visibility = Visibility::Archived;
         }
         SessionAction::Restore => session.navigation.visibility = Visibility::Active,

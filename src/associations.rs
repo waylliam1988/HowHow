@@ -1,4 +1,5 @@
 //! Windows registered file handlers, resolved again when the operator selects one.
+use crate::errors::ErrorCode;
 use std::path::Path;
 
 #[derive(serde::Serialize)]
@@ -14,7 +15,9 @@ pub fn applications(_: &Path) -> anyhow::Result<Vec<Application>> {
 
 #[cfg(not(windows))]
 pub fn open(_: &Path, _: &str) -> anyhow::Result<()> {
-    anyhow::bail!("FileOpenUnavailable: 此操作需要 Windows。")
+    return Err(
+        crate::errors::error(ErrorCode::FileOpenUnavailable, "此操作需要 Windows。").into(),
+    );
 }
 
 #[cfg(windows)]
@@ -101,11 +104,11 @@ mod windows {
     }
 
     fn status(code: HRESULT) -> anyhow::Result<()> {
-        anyhow::ensure!(
+        crate::errors::require(
             code >= 0,
-            "FileOpenFailed: Windows 无法处理此文件关联（0x{:08x}）。",
-            code as u32
-        );
+            ErrorCode::FileOpenFailed,
+            format!("Windows 无法处理此文件关联（0x{:08x}）。", code as u32),
+        )?;
         Ok(())
     }
     fn read_name(object: &Object, function: ReadName) -> Option<String> {
@@ -175,7 +178,7 @@ mod windows {
         let (_, handler) = handlers(path)?
             .into_iter()
             .find(|(app, _)| app.id == id)
-            .ok_or_else(|| crate::errors::error("NotFound", "此应用已不可用。"))?;
+            .ok_or_else(|| crate::errors::error(ErrorCode::NotFound, "此应用已不可用。"))?;
         const SHELL_ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
         const DATA_OBJECT: GUID = GUID::from_u128(0x0000010e_0000_0000_c000_000000000046);
         let wide = path
@@ -188,7 +191,7 @@ mod windows {
         status(unsafe {
             SHCreateItemFromParsingName(wide.as_ptr(), null_mut(), &SHELL_ITEM, &mut item)
         })?;
-        anyhow::ensure!(!item.is_null(), "FileOpenFailed: 无法读取文件。");
+        crate::errors::require(!item.is_null(), ErrorCode::FileOpenFailed, "无法读取文件。")?;
         let item = Object(item);
         let mut data = null_mut();
         // SAFETY: Bind returns IDataObject and Invoke consumes it only for the duration of the call.
@@ -201,7 +204,7 @@ mod windows {
                 &mut data,
             )
         })?;
-        anyhow::ensure!(!data.is_null(), "FileOpenFailed: 无法准备文件。");
+        crate::errors::require(!data.is_null(), ErrorCode::FileOpenFailed, "无法准备文件。")?;
         let data = Object(data);
         status(unsafe { (handler.vtable::<Handler>().invoke)(handler.0, data.0) })
     }

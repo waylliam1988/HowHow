@@ -1,4 +1,5 @@
 //! A request, then a sequential tool batch, then the next safe request boundary.
+use crate::errors::ErrorCode;
 
 use crate::{application::Application, context, files, provider, session, shell};
 use serde_json::Value;
@@ -38,22 +39,29 @@ async fn start_run_inner(
     retry: Option<session::RunId>,
 ) -> anyhow::Result<session::RunId> {
     let owner = handle.owner.lock().await;
-    anyhow::ensure!(
+    crate::errors::require(
         !app.shutdown.is_cancelled(),
-        "Stopping: 服务正在退出，输入保留"
-    );
+        ErrorCode::Stopping,
+        "服务正在退出，输入保留",
+    )?;
     if let Some(message) = owner.messages.iter().find(|message| message.id == id) {
-        anyhow::ensure!(message.text() == text, "MessageIdConflict: ID 与原文不一致");
+        crate::errors::require(
+            message.text() == text,
+            ErrorCode::MessageIdConflict,
+            "ID 与原文不一致",
+        )?;
         return Ok(message.run_id.clone());
     }
-    anyhow::ensure!(
+    crate::errors::require(
         owner.active_run().is_none(),
-        "RunActive: 此对话已有运行，请提交 steering"
-    );
-    anyhow::ensure!(
+        ErrorCode::RunActive,
+        "此对话已有运行，请提交 steering",
+    )?;
+    crate::errors::require(
         owner.navigation.visibility == crate::navigation::Visibility::Active,
-        "ArchivedSession: 请先取消归档，再继续此对话"
-    );
+        ErrorCode::ArchivedSession,
+        "请先取消归档，再继续此对话",
+    )?;
     let settings = crate::experience::settings(&app).await?;
     let (mut connection, mut capability) = crate::experience::connection(&app, &owner).await?;
     if let Some(profile) = settings
@@ -75,10 +83,11 @@ async fn start_run_inner(
                     .iter()
                     .any(|file| &file.id == id && file.mime.starts_with("image/"))
             });
-        anyhow::ensure!(
+        crate::errors::require(
             !has_images,
-            "UnsupportedImage: 此模型连接未启用图片输入，请在模型设置中确认能力或改用文本附件"
-        );
+            ErrorCode::UnsupportedImage,
+            "此模型连接未启用图片输入，请在模型设置中确认能力或改用文本附件",
+        )?;
     }
 
     if let Some(selection) = &owner.model_selection {
@@ -94,31 +103,39 @@ async fn start_run_inner(
     let mut projects = app.projects.lock().await;
     let mut owner = handle.owner.lock().await;
     if let Some(message) = owner.messages.iter().find(|message| message.id == id) {
-        anyhow::ensure!(message.text() == text, "MessageIdConflict: ID 与原文不一致");
+        crate::errors::require(
+            message.text() == text,
+            ErrorCode::MessageIdConflict,
+            "ID 与原文不一致",
+        )?;
         return Ok(message.run_id.clone());
     }
-    anyhow::ensure!(
+    crate::errors::require(
         owner.active_run().is_none(),
-        "RunActive: 此对话已有运行，请提交 steering"
-    );
+        ErrorCode::RunActive,
+        "此对话已有运行，请提交 steering",
+    )?;
     if let Some(previous) = retry {
-        anyhow::ensure!(
+        crate::errors::require(
             owner
                 .runs
                 .last()
                 .is_some_and(|run| run.id == previous && run.can_retry()),
-            "Conflict: 此轮已不适合重试"
-        );
+            ErrorCode::Conflict,
+            "此轮已不适合重试",
+        )?;
     }
-    anyhow::ensure!(
+    crate::errors::require(
         !projects.contains_key(&owner.project),
-        "ProjectBusy: 此项目已有活动运行"
-    );
+        ErrorCode::ProjectBusy,
+        "此项目已有活动运行",
+    )?;
     if let Some(item) = owner.experience.queue.iter().find(|item| item.id == id.0) {
-        anyhow::ensure!(
+        crate::errors::require(
             matches!(item.state, crate::experience::QueueState::Sending),
-            "QueueHeld: 排队消息已保留，未继续发送"
-        );
+            ErrorCode::QueueHeld,
+            "排队消息已保留，未继续发送",
+        )?;
     }
     let run_id = session::RunId::new();
     let mut next = owner.clone();
@@ -130,6 +147,7 @@ async fn start_run_inner(
         state: session::RunState::Preparing { step: 1 },
         connection,
         error: None,
+        provider_failure: None,
         budget: None,
         files: Vec::new(),
         undo: None,
@@ -173,7 +191,7 @@ async fn start_run_inner(
                 } else {
                     session::RunOutcome::Failed
                 };
-                owner.finish(&background_id, outcome, Some(format!("{error:#}")));
+                owner.finish(&background_id, outcome, Some(error));
             }
         }
         if owner.runs.last().is_some_and(|run| {
@@ -203,7 +221,7 @@ async fn start_run_inner(
 }
 
 async fn check_cancel(cancel: &CancellationToken) -> anyhow::Result<()> {
-    anyhow::ensure!(!cancel.is_cancelled(), "Cancelled: 已停止");
+    crate::errors::require(!cancel.is_cancelled(), ErrorCode::Cancelled, "已停止")?;
     Ok(())
 }
 
@@ -263,10 +281,11 @@ async fn drive_run(
     loop {
         check_cancel(cancel).await?;
         step += 1;
-        anyhow::ensure!(
+        crate::errors::require(
             step <= 256,
-            "RunStepLimit: 本轮已达到 256 次模型请求，已停止继续空转；历史和未发送输入保留，请检查结果后继续"
-        );
+            ErrorCode::RunStepLimit,
+            "本轮已达到 256 次模型请求，已停止继续空转；历史和未发送输入保留，请检查结果后继续",
+        )?;
         let instructions = instructions(handle).await?;
         let maintenance = ContextMaintenance {
             app,
@@ -412,7 +431,7 @@ async fn generate_into_message(
                 let result = result?;
                 let mut owner = handle.owner.lock().await;
                 let message = owner.messages.iter_mut().find(|message| message.id == *message_id)
-                    .ok_or_else(|| anyhow::anyhow!("MessageNotFound"))?;
+                    .ok_or_else(|| crate::errors::error(ErrorCode::MessageNotFound, "MessageNotFound"))?;
                 message.blocks = result.blocks.clone().into();
                 message.finish_reason = result.finish_reason.clone();
                 message.usage = result.usage.clone();

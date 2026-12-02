@@ -1,4 +1,5 @@
 //! Bounded file tools, read authority, version checks, and durable-before-write ordering.
+use crate::errors::ErrorCode;
 
 use crate::session::RunId;
 use serde::{Deserialize, Serialize};
@@ -187,39 +188,43 @@ pub fn decode_tool_args(
         .ok_or_else(|| anyhow::anyhow!("参数必须为 JSON 对象"))?;
     let mut repairs = Vec::new();
     if let Some(path) = map.remove("filePath") {
-        anyhow::ensure!(
+        crate::errors::require(
             !map.contains_key("path"),
-            "ArgumentConflict: path/filePath 不能同时提供"
-        );
+            ErrorCode::ArgumentConflict,
+            "path/filePath 不能同时提供",
+        )?;
         map.insert("path".into(), path);
         repairs.push(ArgumentRepair::FilePathAlias);
     }
     for key in ["offset", "limit", "timeout_seconds"] {
         if let Some(Value::String(text)) = map.get(key) {
-            anyhow::ensure!(
+            crate::errors::require(
                 !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()),
-                "InvalidInteger: {key} 必须为非负 ASCII 十进制整数"
-            );
+                ErrorCode::InvalidInteger,
+                format!("{key} 必须为非负 ASCII 十进制整数"),
+            )?;
             let integer: u64 = text.parse()?;
             map.insert(key.into(), json!(integer));
             repairs.push(ArgumentRepair::DecimalInteger { field: key.into() });
         }
     }
     if let Some(edits) = map.remove("edits") {
-        anyhow::ensure!(
+        crate::errors::require(
             !map.contains_key("replacements"),
-            "ArgumentConflict: edits/replacements 不能同时提供"
-        );
+            ErrorCode::ArgumentConflict,
+            "edits/replacements 不能同时提供",
+        )?;
         map.insert("replacements".into(), edits);
         repairs.push(ArgumentRepair::EditsAlias);
     }
     if let Some(replacements) = map.get_mut("replacements") {
         if let Some(text) = replacements.as_str() {
             let parsed: Value = serde_json::from_str(text)?;
-            anyhow::ensure!(
+            crate::errors::require(
                 parsed.is_array(),
-                "InvalidReplacements: JSON 字符串必须是数组，只解码一次"
-            );
+                ErrorCode::InvalidReplacements,
+                "JSON 字符串必须是数组，只解码一次",
+            )?;
             *replacements = parsed;
             repairs.push(ArgumentRepair::JsonReplacementArray);
         } else if replacements.is_object() {
@@ -228,15 +233,16 @@ pub fn decode_tool_args(
         }
         if let Some(items) = replacements.as_array_mut() {
             for item in items {
-                let item = item
-                    .as_object_mut()
-                    .ok_or_else(|| anyhow::anyhow!("InvalidReplacement: 每项必须为对象"))?;
+                let item = item.as_object_mut().ok_or_else(|| {
+                    crate::errors::error(ErrorCode::InvalidReplacement, "每项必须为对象")
+                })?;
                 for (alias, official) in [("oldText", "old_string"), ("newText", "new_string")] {
                     if let Some(value) = item.remove(alias) {
-                        anyhow::ensure!(
+                        crate::errors::require(
                             !item.contains_key(official),
-                            "ArgumentConflict: {alias}/{official} 不能同时提供"
-                        );
+                            ErrorCode::ArgumentConflict,
+                            format!("{alias}/{official} 不能同时提供"),
+                        )?;
                         item.insert(official.into(), value);
                         repairs.push(ArgumentRepair::ReplacementAliases);
                     }
@@ -257,7 +263,12 @@ pub fn decode_tool_args(
         "delete_file" => {
             ToolRequest::Mutation(MutationRequest::Delete(serde_json::from_value(value)?))
         }
-        _ => anyhow::bail!("UnknownTool: 工具名称不受支持"),
+        _ => {
+            return Err(crate::errors::error(
+                ErrorCode::UnknownTool,
+                "工具名称不受支持",
+            ));
+        }
     };
     Ok((request, repairs))
 }
@@ -317,11 +328,29 @@ pub fn execute(root: &Path, run_id: &RunId, request: ToolRequest) -> anyhow::Res
             (result, Some(reference))
         }
         ToolRequest::Search(request) => (search_files(root, &request)?, None),
-        ToolRequest::ReadOutput(_) => anyhow::bail!("ReadOutput: 由会话所有者读取已有结果"),
-        ToolRequest::Mutation(_) => anyhow::bail!("FileMutation: 必须经过持久备份后再写入"),
-        ToolRequest::Run(_) => anyhow::bail!("CommandApproval: 命令必须经过审批拥有者"),
+        ToolRequest::ReadOutput(_) => {
+            return Err(crate::errors::error(
+                ErrorCode::ReadOutput,
+                "由会话所有者读取已有结果",
+            ));
+        }
+        ToolRequest::Mutation(_) => {
+            return Err(crate::errors::error(
+                ErrorCode::FileMutation,
+                "必须经过持久备份后再写入",
+            ));
+        }
+        ToolRequest::Run(_) => {
+            return Err(crate::errors::error(
+                ErrorCode::CommandApproval,
+                "命令必须经过审批拥有者",
+            ));
+        }
         ToolRequest::Question(_) => {
-            anyhow::bail!("InteractionOwner: 交互工具必须经过会话所有者")
+            return Err(crate::errors::error(
+                ErrorCode::InteractionOwner,
+                "交互工具必须经过会话所有者",
+            ));
         }
     };
     let mut metadata = ToolMetadata::default();
@@ -336,38 +365,40 @@ pub fn execute(root: &Path, run_id: &RunId, request: ToolRequest) -> anyhow::Res
 }
 
 pub fn error_result(error: &anyhow::Error) -> Value {
-    if let Some(problem) = error.downcast_ref::<crate::errors::OperatorError>() {
-        return json!({"error":{"code":problem.code,"message":problem.message}});
-    }
-    if error.downcast_ref::<reqwest::Error>().is_some() {
-        return json!({"error":{"code":"ModelConnectionFailed","message":"无法连接本地模型，请检查服务地址和运行状态。","details":error.to_string()}});
-    }
-    if let Some(diagnostic) = error.downcast_ref::<EditDiagnostic>() {
-        return json!({"error":{"code":diagnostic.error.code,"message":diagnostic.error.message,
+    present_error(error).1
+}
+
+pub fn present_error(error: &anyhow::Error) -> (crate::errors::ErrorKind, Value) {
+    let (code, body) = if let Some(problem) = error.downcast_ref::<crate::errors::OperatorError>() {
+        (problem.code, json!(problem))
+    } else if error.downcast_ref::<reqwest::Error>().is_some() {
+        let code = ErrorCode::ModelConnectionFailed;
+        (
+            code,
+            json!({"code":code,"message":"无法连接本地模型，请检查服务地址和运行状态。","details":error.to_string()}),
+        )
+    } else if let Some(diagnostic) = error.downcast_ref::<EditDiagnostic>() {
+        let code = diagnostic.error.code;
+        (
+            code,
+            json!({"code":code,"message":diagnostic.error.message,
             "candidate_lines":diagnostic.error.candidate_lines,
             "context":diagnostic.context,"next_action":{"tool":"read_file","arguments":{
-                "path":diagnostic.path}}}});
-    }
-    let message = error.to_string();
-    let code = message
-        .split(':')
-        .next()
-        .filter(|code| {
-            code.len() < 48
-                && code
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
-        })
-        .unwrap_or("ToolError");
-    let readable = if code != "ToolError" && code.len() > 2 {
-        message
-            .strip_prefix(&format!("{code}: "))
-            .unwrap_or(&message)
+                "path":diagnostic.path}}}),
+        )
+    } else if let Some(problem) = error.downcast_ref::<crate::edit::EditError>() {
+        (
+            problem.code,
+            json!({"code":problem.code,"message":problem.message}),
+        )
     } else {
-        &message
+        let code = ErrorCode::ToolError;
+        (
+            code,
+            json!({"code":code,"message":error.to_string(),"details":format!("{error:#}")}),
+        )
     };
-    json!({"error":{"code":code,"message":readable,"details":message,"next_action":
-        "检查原参数与当前路径；使用明确 next 参数分页。修正后提交新调用，不自动重试。"}})
+    (code.kind(), json!({"error":body}))
 }
 
 mod mutation;

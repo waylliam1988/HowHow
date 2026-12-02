@@ -1,4 +1,5 @@
 //! Read the session's Git checkout and compare explicit Git revisions.
+use crate::errors::ErrorCode;
 use crate::{application::Application, errors, http::ApiResult};
 use axum::{
     Json, Router,
@@ -50,7 +51,7 @@ impl Output {
     fn checked(self) -> anyhow::Result<Self> {
         if !self.ok() {
             return Err(errors::error(
-                "GitReadFailed",
+                ErrorCode::GitReadFailed,
                 String::from_utf8_lossy(&self.error).trim(),
             ));
         }
@@ -61,9 +62,10 @@ impl Output {
 async fn pipe(reader: impl AsyncRead + Unpin, limit: u64) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(limit + 1).read_to_end(&mut bytes).await?;
-    errors::require(
+    crate::errors::require(
         bytes.len() as u64 <= limit,
-        "GitDiffTooLarge: Git 输出超过显示上限",
+        ErrorCode::GitDiffTooLarge,
+        "Git 输出超过显示上限",
     )?;
     Ok(bytes)
 }
@@ -102,7 +104,7 @@ async fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<Output> {
     command.creation_flags(0x08000000);
     let mut child = command.args(args).spawn().map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
-            errors::error("GitUnavailable", "未找到 Git")
+            errors::error(ErrorCode::GitUnavailable, "未找到 Git")
         } else {
             error.into()
         }
@@ -115,7 +117,7 @@ async fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<Output> {
         })
     })
     .await
-    .map_err(|_| errors::error("GitReadFailed", "读取 Git 数据超时"))??;
+    .map_err(|_| errors::error(ErrorCode::GitReadFailed, "读取 Git 数据超时"))??;
     Ok(Output {
         code: status.code(),
         bytes,
@@ -211,21 +213,28 @@ async fn comparison(checkout: &Checkout, query: &Comparison) -> anyhow::Result<V
                 .base
                 .as_ref()
                 .or(checkout.default_base.as_ref())
-                .ok_or_else(|| errors::error("GitBaseMissing", "请选择基准分支"))?;
-            errors::require(
+                .ok_or_else(|| errors::error(ErrorCode::GitBaseMissing, "请选择基准分支"))?;
+            crate::errors::require(
                 reference.starts_with("refs/heads/") || reference.starts_with("refs/remotes/"),
-                "InvalidGitBase: 基准必须是本地分支或远程跟踪分支",
+                ErrorCode::InvalidGitBase,
+                "基准必须是本地分支或远程跟踪分支",
             )?;
-            errors::require(
+            crate::errors::require(
                 git(root, &["check-ref-format", reference]).await?.ok(),
-                "InvalidGitBase: 基准分支名称无效",
+                ErrorCode::InvalidGitBase,
+                "基准分支名称无效",
             )?;
             let object = git(root, &["show-ref", "--verify", "--hash", "--", reference]).await?;
-            errors::require(object.ok(), "GitBaseMissing: 所选基准分支已不存在")?;
+            crate::errors::require(
+                object.ok(),
+                ErrorCode::GitBaseMissing,
+                "所选基准分支已不存在",
+            )?;
             let ancestor = git(root, &["merge-base", "HEAD", &object.text()]).await?;
-            errors::require(
+            crate::errors::require(
                 ancestor.ok(),
-                "GitBaseMissing: 当前分支与基准分支没有共同历史",
+                ErrorCode::GitBaseMissing,
+                "当前分支与基准分支没有共同历史",
             )?;
             ancestor.text()
         }
@@ -247,11 +256,15 @@ async fn comparison(checkout: &Checkout, query: &Comparison) -> anyhow::Result<V
             offset(query.last.as_deref()),
         ) else {
             return Err(errors::error(
-                "GitCommitsMissing",
+                ErrorCode::GitCommitsMissing,
                 "提交不在此分支的比较范围内",
             ));
         };
-        errors::require(first <= last, "InvalidGitCommits: 提交范围顺序无效")?;
+        crate::errors::require(
+            first <= last,
+            ErrorCode::InvalidGitCommits,
+            "提交范围顺序无效",
+        )?;
         let parent = git(
             root,
             &["rev-parse", "--verify", &format!("{}^", history[first].id)],
@@ -307,7 +320,7 @@ async fn commits(
     let project = app.session(&id).await?.owner.lock().await.project.clone();
     let checkout = checkout(&project)
         .await?
-        .ok_or_else(|| errors::error("GitNotCheckout", "当前工作目录不在 Git 仓库中"))?;
+        .ok_or_else(|| errors::error(ErrorCode::GitNotCheckout, "当前工作目录不在 Git 仓库中"))?;
     let revisions = comparison(
         &checkout,
         &Comparison {
@@ -396,7 +409,7 @@ fn parse_stats(bytes: &[u8]) -> anyhow::Result<Vec<Change>> {
         let removed = fields.next().unwrap_or_default();
         let path = fields
             .next()
-            .ok_or_else(|| errors::error("GitReadFailed", "无法读取 Git 文件统计"))?;
+            .ok_or_else(|| errors::error(ErrorCode::GitReadFailed, "无法读取 Git 文件统计"))?;
         let rename = path.is_empty();
         let (path, old_path) = if rename {
             let old = std::str::from_utf8(records.next().unwrap_or_default())?;
@@ -425,9 +438,10 @@ fn parse_stats(bytes: &[u8]) -> anyhow::Result<Vec<Change>> {
 }
 
 fn attach_patches(changes: &mut [Change], patch: &str) -> anyhow::Result<()> {
-    errors::require(
+    crate::errors::require(
         patch.starts_with("diff --git "),
-        "GitReadFailed: 缺少 Git 补丁文件头",
+        ErrorCode::GitReadFailed,
+        "缺少 Git 补丁文件头",
     )?;
     // Git prefixes hunk lines. An unprefixed "diff --git" starts a file section.
     let mut boundaries = patch
@@ -452,9 +466,10 @@ fn attach_patches(changes: &mut [Change], patch: &str) -> anyhow::Result<()> {
                 boundaries.next();
             }
         }
-        errors::require(
+        crate::errors::require(
             !header.is_empty(),
-            "GitReadFailed: 无法匹配 Git 文件统计与补丁",
+            ErrorCode::GitReadFailed,
+            "无法匹配 Git 文件统计与补丁",
         )?;
         if change.kind == "modified" {
             if mode.starts_with("new file mode ") {
@@ -468,9 +483,10 @@ fn attach_patches(changes: &mut [Change], patch: &str) -> anyhow::Result<()> {
         start = end;
         end = boundaries.next().unwrap_or(patch.len());
     }
-    errors::require(
+    crate::errors::require(
         start == patch.len(),
-        "GitReadFailed: 无法匹配 Git 文件统计与补丁",
+        ErrorCode::GitReadFailed,
+        "无法匹配 Git 文件统计与补丁",
     )
 }
 
@@ -652,25 +668,27 @@ async fn context(
     Path(id): Path<String>,
     Query(query): Query<Context>,
 ) -> ApiResult {
-    errors::require(
+    crate::errors::require(
         query.line > 0 && query.limit > 0 && query.limit <= 20,
-        "InvalidGitContext: 行范围无效",
+        ErrorCode::InvalidGitContext,
+        "行范围无效",
     )?;
     let project = app.session(&id).await?.owner.lock().await.project.clone();
     let checkout = checkout(&project)
         .await?
-        .ok_or_else(|| errors::error("GitNotCheckout", "当前工作目录不在 Git 仓库中"))?;
+        .ok_or_else(|| errors::error(ErrorCode::GitNotCheckout, "当前工作目录不在 Git 仓库中"))?;
     let revisions = comparison(&checkout, &query.comparison).await?;
     let (files, _) = read(&checkout, &query.comparison, true).await?;
     let Some(file) = files
         .iter()
         .find(|file| file.path == query.path && patch_version(&file.patch) == query.version)
     else {
-        return Err(errors::error("GitChanged", "文件已变更，请刷新后再展开").into());
+        return Err(errors::error(ErrorCode::GitChanged, "文件已变更，请刷新后再展开").into());
     };
-    errors::require(
+    crate::errors::require(
         !matches!(file.kind, "binary" | "deleted"),
-        "InvalidGitContext: 此文件没有可读的新版本",
+        ErrorCode::InvalidGitContext,
+        "此文件没有可读的新版本",
     )?;
     let bytes = if query.comparison.scope == Scope::Staged || query.comparison.first.is_some() {
         let reference = if query.comparison.scope == Scope::Staged {
@@ -689,11 +707,12 @@ async fn context(
         let path = crate::files::resolve_path(&checkout.root, &query.path)?;
         let data = pipe(tokio::fs::File::open(path).await?, MAX_DIFF).await?;
         let (latest, _) = read(&checkout, &query.comparison, true).await?;
-        errors::require(
+        crate::errors::require(
             latest
                 .iter()
                 .any(|file| file.path == query.path && patch_version(&file.patch) == query.version),
-            "GitChanged: 文件已变更，请刷新后再展开",
+            ErrorCode::GitChanged,
+            "文件已变更，请刷新后再展开",
         )?;
         data
     };
@@ -782,7 +801,7 @@ async fn diff(
     let project = handle.owner.lock().await.project.clone();
     let checkout = checkout(&project)
         .await?
-        .ok_or_else(|| errors::error("GitNotCheckout", "当前工作目录不在 Git 仓库中"))?;
+        .ok_or_else(|| errors::error(ErrorCode::GitNotCheckout, "当前工作目录不在 Git 仓库中"))?;
     let (files, omitted) = read(&checkout, &query, true).await?;
     let files: Vec<_> = files
         .iter()

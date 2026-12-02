@@ -1,4 +1,5 @@
 //! Command decisions and service-lifetime exact permissions, serialized by the session owner.
+use crate::errors::ErrorCode;
 
 use crate::session;
 use crate::shell::ShellSpec;
@@ -142,16 +143,17 @@ pub fn apply_decision(
         .commands
         .iter()
         .find(|command| command.id == *id)
-        .ok_or_else(|| anyhow::anyhow!("CommandNotFound"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::CommandNotFound, "CommandNotFound"))?;
     if command.state != CommandState::AwaitingApproval {
         return Ok(command.clone());
     }
-    anyhow::ensure!(
-        owner.active_run().is_some_and(
-            |run| run.id == command.run_id && !matches!(run.state, session::RunState::Stopping)
-        ),
-        "CommandConflict: 运行已停止，不能批准"
-    );
+    crate::errors::require(
+        owner.active_run().is_some_and(|run| {
+            run.id == command.run_id && !matches!(run.state, session::RunState::Stopping)
+        }),
+        ErrorCode::CommandConflict,
+        "运行已停止，不能批准",
+    )?;
     let command = owner
         .commands
         .iter_mut()
@@ -255,6 +257,7 @@ mod tests {
                 reasoning_capability: Default::default(),
             },
             error: None,
+            provider_failure: None,
             budget: None,
             files: Vec::new(),
             undo: None,

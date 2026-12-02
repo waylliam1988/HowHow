@@ -1,4 +1,5 @@
 //! Startup, shared resources, and the project exclusivity gate.
+use crate::errors::ErrorCode;
 
 use crate::{provider, session, shell, store};
 use anyhow::Context;
@@ -161,7 +162,7 @@ impl Application {
                 session.finish(
                     &run_id,
                     session::RunOutcome::Interrupted,
-                    Some("服务已重启；未继续或重放操作。".into()),
+                    Some(anyhow::anyhow!("服务已重启；未继续或重放操作。")),
                 );
                 store.save(&session).await?;
             }
@@ -237,7 +238,7 @@ impl Application {
             .await
             .get(&session::SessionId(id.to_owned()))
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("NotFound: 对话不存在"))
+            .ok_or_else(|| crate::errors::error(ErrorCode::NotFound, "对话不存在"))
     }
 
     pub async fn index_session(&self, session: &session::Session) {
@@ -259,7 +260,7 @@ impl Application {
             .await
             .get(id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("RunNotFound: 运行不存在"))?;
+            .ok_or_else(|| crate::errors::error(ErrorCode::RunNotFound, "运行不存在"))?;
         self.session(&owner.0).await
     }
     pub async fn command_session(&self, id: &str) -> anyhow::Result<Arc<session::SessionHandle>> {
@@ -269,7 +270,7 @@ impl Application {
             .await
             .get(id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("CommandNotFound: 命令不存在"))?;
+            .ok_or_else(|| crate::errors::error(ErrorCode::CommandNotFound, "命令不存在"))?;
         self.session(&owner.0).await
     }
 

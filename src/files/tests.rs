@@ -484,6 +484,7 @@ impl MutationFixture {
                 reasoning_capability: Default::default(),
             },
             error: None,
+            provider_failure: None,
             budget: None,
             files: Vec::new(),
             undo: None,

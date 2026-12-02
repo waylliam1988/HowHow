@@ -1,4 +1,5 @@
 //! Same-origin loopback HTTP, authenticated controls, and snapshot-first SSE.
+use crate::errors::ErrorCode;
 
 use crate::{application::Application, files};
 use axum::{
@@ -145,9 +146,8 @@ impl<E: Into<anyhow::Error>> From<E> for HttpError {
 
 impl IntoResponse for HttpError {
     fn into_response(self) -> Response {
-        let result = files::error_result(&self.0);
-        let code = result["error"]["code"].as_str().unwrap_or("ToolError");
-        let status = match crate::errors::ErrorKind::from_code(code) {
+        let (kind, result) = files::present_error(&self.0);
+        let status = match kind {
             crate::errors::ErrorKind::NotFound => StatusCode::NOT_FOUND,
             crate::errors::ErrorKind::Conflict => StatusCode::CONFLICT,
             crate::errors::ErrorKind::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
@@ -164,7 +164,7 @@ async fn serve_asset(
     let raw = request.uri().path().trim_start_matches('/');
     let relative = if raw.is_empty() { "index.html" } else { raw };
     if relative.contains(['%', '\\', ':', '\0']) || relative.split('/').any(|part| part == "..") {
-        return Err(anyhow::anyhow!("InvalidAsset: 静态路径无效").into());
+        return Err(crate::errors::error(ErrorCode::InvalidAsset, "静态路径无效").into());
     }
     let path = files::resolve_path(&app.ui_dir, relative)?;
     let extension = path
@@ -175,11 +175,14 @@ async fn serve_asset(
         extension,
         "html" | "css" | "js" | "mjs" | "json" | "svg" | "png" | "woff2"
     ) {
-        return Err(anyhow::anyhow!("InvalidAsset: 不支持的静态文件类型").into());
+        return Err(crate::errors::error(ErrorCode::InvalidAsset, "不支持的静态文件类型").into());
     }
-    let mut bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|error| anyhow::anyhow!("AssetNotFound: {}: {error}", path.display()))?;
+    let mut bytes = tokio::fs::read(&path).await.map_err(|error| {
+        crate::errors::error(
+            ErrorCode::AssetNotFound,
+            format!("{}: {error}", path.display()),
+        )
+    })?;
     if relative == "index.html" {
         bytes = String::from_utf8(bytes)?
             .replace("__HOWHOW_OPERATOR_TOKEN__", &app.token)
@@ -203,15 +206,18 @@ mod tests {
     #[test]
     fn operator_status_uses_exact_code_not_words_in_body() {
         let response = HttpError(crate::errors::error(
-            "InvalidTitle",
+            ErrorCode::InvalidTitle,
             "NotFound Conflict RunActive 只是正文",
         ))
         .into_response();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
-            HttpError(crate::errors::error("ProjectNotFound", "目录不存在"))
-                .into_response()
-                .status(),
+            HttpError(crate::errors::error(
+                ErrorCode::ProjectNotFound,
+                "目录不存在"
+            ))
+            .into_response()
+            .status(),
             StatusCode::NOT_FOUND
         );
     }

@@ -1,4 +1,5 @@
 //! Noninteractive processes: suspended job assignment, drained pipes and confirmed tree shutdown.
+use crate::errors::ErrorCode;
 
 use crate::approval::OutputProgress;
 use serde::{Deserialize, Serialize};
@@ -69,7 +70,11 @@ async fn drain(
         let mut text = String::with_capacity(count * 3 + 16);
         let (_, consumed, encoding_loss) =
             decoder.decode_to_string(&buffer[..count], &mut text, count == 0);
-        anyhow::ensure!(consumed == count, "OutputDecodeFailed");
+        crate::errors::require(
+            consumed == count,
+            ErrorCode::OutputDecodeFailed,
+            "OutputDecodeFailed",
+        )?;
         if sender
             .send(Chunk {
                 pipe,
@@ -128,7 +133,7 @@ pub async fn run(
 ) -> anyhow::Result<ProcessResult> {
     let parent = log_path
         .parent()
-        .ok_or_else(|| anyhow::anyhow!("OutputPathMissing"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::OutputPathMissing, "OutputPathMissing"))?;
     tokio::fs::create_dir_all(parent).await?;
     let mut log = tokio::fs::OpenOptions::new()
         .create_new(true)
@@ -148,9 +153,9 @@ pub async fn run(
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000 | 0x0000_0004); // CREATE_NO_WINDOW | CREATE_SUSPENDED
-    let mut child = command
-        .spawn()
-        .map_err(|error| anyhow::anyhow!("ProcessLaunchFailed: {error}"))?;
+    let mut child = command.spawn().map_err(|error| {
+        crate::errors::error(ErrorCode::ProcessLaunchFailed, format!("{error}"))
+    })?;
     let tree = match ProcessTree::attach(&child) {
         Ok(tree) => tree,
         Err(error) => {
@@ -160,17 +165,17 @@ pub async fn run(
     };
     let pid = child
         .id()
-        .ok_or_else(|| anyhow::anyhow!("ProcessIdMissing"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::ProcessIdMissing, "ProcessIdMissing"))?;
     let _ = updates.send(ProcessEvent::Spawned { pid }).await;
     let (sender, mut chunks) = mpsc::channel(32);
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| anyhow::anyhow!("StdoutMissing"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::StdoutMissing, "StdoutMissing"))?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| anyhow::anyhow!("StderrMissing"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::StderrMissing, "StderrMissing"))?;
     let stdout_task = tokio::spawn(drain(stdout, Pipe::Stdout, sender.clone()));
     let stderr_task = tokio::spawn(drain(stderr, Pipe::Stderr, sender));
     let deadline = Instant::now() + timeout;
@@ -290,12 +295,12 @@ mod windows {
         }
 
         pub fn attach(child: &Child) -> anyhow::Result<Self> {
-            let pid = child
-                .id()
-                .ok_or_else(|| anyhow::anyhow!("ProcessIdMissing"))?;
-            let process = child
-                .raw_handle()
-                .ok_or_else(|| anyhow::anyhow!("ProcessHandleMissing"))?;
+            let pid = child.id().ok_or_else(|| {
+                crate::errors::error(ErrorCode::ProcessIdMissing, "ProcessIdMissing")
+            })?;
+            let process = child.raw_handle().ok_or_else(|| {
+                crate::errors::error(ErrorCode::ProcessHandleMissing, "ProcessHandleMissing")
+            })?;
             // SAFETY: the child is suspended until job assignment. The handles are owned and live;
             // every pointer below refers to an initialized struct of exactly the supplied size.
             unsafe {
@@ -333,16 +338,19 @@ mod windows {
                             0,
                             entry.th32ThreadID,
                         ))?;
-                        anyhow::ensure!(
+                        crate::errors::require(
                             Threading::ResumeThread(thread.as_raw_handle()) != u32::MAX,
-                            "ResumeFailed: {}",
-                            io::Error::last_os_error()
-                        );
+                            ErrorCode::ResumeFailed,
+                            format!("{}", io::Error::last_os_error()),
+                        )?;
                         return Ok(tree);
                     }
                     found = ToolHelp::Thread32Next(snapshot.as_raw_handle(), &mut entry);
                 }
-                anyhow::bail!("SuspendedThreadNotFound");
+                Err(crate::errors::error(
+                    ErrorCode::SuspendedThreadNotFound,
+                    "SuspendedThreadNotFound",
+                ))
             }
         }
 
@@ -380,7 +388,11 @@ struct ProcessTree;
 #[cfg(not(windows))]
 impl ProcessTree {
     fn attach(_: &Child) -> anyhow::Result<Self> {
-        anyhow::bail!("UnsupportedPlatform: v1 命令管理仅支持 Windows")
+        return Err(crate::errors::error(
+            ErrorCode::UnsupportedPlatform,
+            "v1 命令管理仅支持 Windows",
+        )
+        .into());
     }
     async fn stop_and_wait(&self) -> anyhow::Result<()> {
         Ok(())

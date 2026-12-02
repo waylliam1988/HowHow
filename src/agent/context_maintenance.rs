@@ -1,4 +1,5 @@
 use super::{check_cancel, same_context};
+use crate::errors::ErrorCode;
 use crate::{application::Application, context, provider, session};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -141,12 +142,13 @@ impl ContextMaintenance<'_> {
         )
         .await;
         let generation = generation?;
-        anyhow::ensure!(
+        crate::errors::require(
             generation.finish_reason.as_deref() == Some("stop")
                 && generation.tool_count() == 0
                 && !generation.text().trim().is_empty(),
-            "InvalidSummary: 摘要为空、截断或包含工具调用"
-        );
+            ErrorCode::InvalidSummary,
+            "摘要为空、截断或包含工具调用",
+        )?;
         Ok(generation)
     }
 
@@ -159,13 +161,14 @@ impl ContextMaintenance<'_> {
             let (connection, request) =
                 context::summary_request(self.connection, &selection.source, trigger);
             let input = measured_budget(self.app, &connection, &request, self.cancel).await?;
-            anyhow::ensure!(
+            crate::errors::require(
                 input.input_tokens
                     <= input
                         .capacity
                         .saturating_sub(connection.max_output_tokens + input.safety_margin),
-                "SummaryCannotFit: 合并摘要的输入超过上下文容量"
-            );
+                ErrorCode::SummaryCannotFit,
+                "合并摘要的输入超过上下文容量",
+            )?;
             return self
                 .generate_summary(&connection, request, input.input_tokens)
                 .await;
@@ -197,7 +200,11 @@ impl ContextMaintenance<'_> {
                 if budget.input_tokens <= budget.hard_input_limit {
                     break (connection, request, budget.input_tokens);
                 }
-                anyhow::ensure!(size > 128, "SummaryCannotFit: 摘要指令超过输入容量");
+                crate::errors::require(
+                    size > 128,
+                    ErrorCode::SummaryCannotFit,
+                    "摘要指令超过输入容量",
+                )?;
                 let target = (size as u128 * budget.hard_input_limit as u128 * 92)
                     / (budget.input_tokens as u128 * 100);
                 size = (size - 1).min((target as usize).max(128));
@@ -211,10 +218,11 @@ impl ContextMaintenance<'_> {
             offset += size;
         }
         let text = summaries.join("\n\n");
-        anyhow::ensure!(
+        crate::errors::require(
             !text.is_empty() && text.chars().count() <= 32_000,
-            "InvalidSummary: 摘要为空或过长"
-        );
+            ErrorCode::InvalidSummary,
+            "摘要为空或过长",
+        )?;
         Ok(provider::Generation {
             blocks: vec![session::Block {
                 id: session::BlockId::new(),
@@ -258,15 +266,19 @@ impl ContextMaintenance<'_> {
                 .select(&next, &budget, fixed, fixed_input_tokens)
                 .await?
                 .ok_or_else(|| {
-                    anyhow::anyhow!("ContextCannotFit: 没有可整理的历史消息，已保留原文")
+                    crate::errors::error(
+                        ErrorCode::ContextCannotFit,
+                        "没有可整理的历史消息，已保留原文",
+                    )
                 })?;
             let summary = self.summarize(&selection, budget.trigger).await?;
             context::stage_summary(&mut next, self.run_id, &selection, &summary)?;
             let after = self.budget(&next).await?;
-            anyhow::ensure!(
+            crate::errors::require(
                 after.input_tokens < budget.input_tokens,
-                "SummaryNotSmaller: 整理没有缩短实际输入，已保留原文"
-            );
+                ErrorCode::SummaryNotSmaller,
+                "整理没有缩短实际输入，已保留原文",
+            )?;
             budget = after;
             work.summaries.push((selection, summary));
         }
@@ -310,7 +322,9 @@ impl ContextMaintenance<'_> {
                 .runs
                 .last_mut()
                 .filter(|run| run.id == *self.run_id)
-                .ok_or_else(|| anyhow::anyhow!("SummaryRunChanged"))?;
+                .ok_or_else(|| {
+                    crate::errors::error(ErrorCode::SummaryRunChanged, "SummaryRunChanged")
+                })?;
             run.budget = Some(after);
             self.app.publish(handle, &candidate).await?;
             *owner = candidate;
@@ -366,10 +380,11 @@ pub(super) async fn prepare_request_context(
         maintenance.cancel,
     )
     .await?;
-    anyhow::ensure!(
+    crate::errors::require(
         minimum.input_tokens <= minimum.hard_input_limit,
-        "ContextCannotFit: 当前请求、系统指令和工具定义已超出输入预算，已保留原文"
-    );
+        ErrorCode::ContextCannotFit,
+        "当前请求、系统指令和工具定义已超出输入预算，已保留原文",
+    )?;
     {
         let mut owner = handle.owner.lock().await;
         check_cancel(maintenance.cancel).await?;

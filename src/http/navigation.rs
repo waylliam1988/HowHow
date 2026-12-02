@@ -1,4 +1,5 @@
 use super::{ApiResult, session_view};
+use crate::errors::ErrorCode;
 use crate::{application::Application, navigation, session};
 use axum::{
     Json, Router,
@@ -110,7 +111,11 @@ async fn update_navigation(
                 })
             }))
         {
-            return Err(anyhow::anyhow!("InvalidOrder: 排序包含重复项或其他项目的会话").into());
+            return Err(crate::errors::error(
+                ErrorCode::InvalidOrder,
+                "排序包含重复项或其他项目的会话",
+            )
+            .into());
         }
     }
     let mut owner = app.navigation.lock().await;
@@ -124,7 +129,7 @@ async fn update_navigation(
                 && order.iter().all(|path| next.projects.contains(path)))
             {
                 return Err(crate::errors::error(
-                    "InvalidOrder",
+                    ErrorCode::InvalidOrder,
                     "工作区顺序已变化，请刷新后再试。",
                 )
                 .into());
@@ -192,7 +197,9 @@ async fn search_sessions(
 ) -> ApiResult {
     let query = request.query.trim();
     if query.is_empty() || query.contains('\0') || query.encode_utf16().count() > 500 {
-        return Err(anyhow::anyhow!("InvalidQuery: 搜索文本须为 1–500 个字符").into());
+        return Err(
+            crate::errors::error(ErrorCode::InvalidQuery, "搜索文本须为 1–500 个字符").into(),
+        );
     }
     let handles: Vec<_> = app.sessions.read().await.values().cloned().collect();
     let mut hits = Vec::new();

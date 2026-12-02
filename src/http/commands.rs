@@ -1,4 +1,5 @@
 use super::ApiResult;
+use crate::errors::ErrorCode;
 use crate::{application::Application, approval, session};
 use axum::{
     Json, Router,
@@ -67,7 +68,7 @@ async fn revoke_permission(
         .commands
         .iter()
         .find(|command| command.id.0 == id)
-        .ok_or_else(|| anyhow::anyhow!("CommandNotFound"))?
+        .ok_or_else(|| crate::errors::error(ErrorCode::CommandNotFound, "CommandNotFound"))?
         .binding
         .clone();
     owner.permissions.revoke(&binding);

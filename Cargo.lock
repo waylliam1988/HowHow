@@ -666,6 +666,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "howhow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "encoding_rs",
+ "futures-util",
+ "globset",
+ "ignore",
+ "mime_guess",
+ "portable-pty",
+ "raw-window-handle",
+ "regex",
+ "reqwest",
+ "rfd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "similar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "walkdir",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1816,39 +1850,6 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-
-[[package]]
-name = "howhow"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "axum",
- "base64 0.22.1",
- "clap",
- "encoding_rs",
- "futures-util",
- "globset",
- "ignore",
- "mime_guess",
- "portable-pty",
- "raw-window-handle",
- "regex",
- "reqwest",
- "rfd",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "similar",
- "tempfile",
- "tokio",
- "tokio-util",
- "uuid",
- "walkdir",
- "windows-sys 0.61.2",
- "zip",
-]
 
 [[package]]
 name = "tokio"

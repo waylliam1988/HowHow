@@ -1,20 +1,27 @@
 //! Project boundaries, reparse classification, file versions and atomic replacement.
 use super::*;
+use crate::errors::ErrorCode;
 pub fn atomic_write_path(path: &Path, bytes: &[u8], create_only: bool) -> anyhow::Result<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| anyhow::anyhow!("ParentMissing: 文件没有父目录"))?;
-    anyhow::ensure!(
+        .ok_or_else(|| crate::errors::error(ErrorCode::ParentMissing, "文件没有父目录"))?;
+    crate::errors::require(
         parent.is_dir(),
-        "ParentMissing: 父目录不存在，请先选择已存在目录"
-    );
+        ErrorCode::ParentMissing,
+        "父目录不存在，请先选择已存在目录",
+    )?;
     let permissions = match std::fs::metadata(path) {
         Ok(metadata) => {
-            anyhow::ensure!(metadata.is_file(), "WrongType: 不能替换目录或特殊文件");
-            anyhow::ensure!(
+            crate::errors::require(
+                metadata.is_file(),
+                ErrorCode::WrongType,
+                "不能替换目录或特殊文件",
+            )?;
+            crate::errors::require(
                 !metadata.permissions().readonly(),
-                "PermissionDenied: 目标文件为只读"
-            );
+                ErrorCode::PermissionDenied,
+                "目标文件为只读",
+            )?;
             Some(metadata.permissions())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -27,24 +34,25 @@ pub fn atomic_write_path(path: &Path, bytes: &[u8], create_only: bool) -> anyhow
         temporary.as_file().set_permissions(permissions)?;
     }
     if create_only {
-        temporary
-            .persist_noclobber(path)
-            .map_err(|error| anyhow::anyhow!("AlreadyExistsOrWriteFailed: {error}"))?;
+        temporary.persist_noclobber(path).map_err(|error| {
+            crate::errors::error(ErrorCode::AlreadyExistsOrWriteFailed, format!("{error}"))
+        })?;
     } else {
-        temporary
-            .persist(path)
-            .map_err(|error| anyhow::anyhow!("AtomicWriteFailed: {error}"))?;
+        temporary.persist(path).map_err(|error| {
+            crate::errors::error(ErrorCode::AtomicWriteFailed, format!("{error}"))
+        })?;
     }
     Ok(())
 }
 
 pub fn resolve_path(root: &Path, relative: &str) -> anyhow::Result<PathBuf> {
-    anyhow::ensure!(
+    crate::errors::require(
         !relative.is_empty()
             && !relative.contains(['\0', ':'])
             && !relative.starts_with(['/', '\\']),
-        "OutsideProject: 请使用项目内相对路径"
-    );
+        ErrorCode::OutsideProject,
+        "请使用项目内相对路径",
+    )?;
     let path = Path::new(relative);
     let mut current = root.to_owned();
     for component in path.components() {
@@ -53,7 +61,7 @@ pub fn resolve_path(root: &Path, relative: &str) -> anyhow::Result<PathBuf> {
             Component::Normal(name) => {
                 let name_text = name
                     .to_str()
-                    .ok_or_else(|| anyhow::anyhow!("InvalidPath"))?;
+                    .ok_or_else(|| crate::errors::error(ErrorCode::InvalidPath, "InvalidPath"))?;
                 let stem = name_text
                     .split('.')
                     .next()
@@ -63,30 +71,38 @@ pub fn resolve_path(root: &Path, relative: &str) -> anyhow::Result<PathBuf> {
                     || ((stem.starts_with("COM") || stem.starts_with("LPT"))
                         && stem.len() == 4
                         && matches!(stem.as_bytes()[3], b'1'..=b'9'));
-                anyhow::ensure!(
+                crate::errors::require(
                     !reserved
                         && !name_text.ends_with(['.', ' '])
                         && !name_text
                             .chars()
                             .any(|ch| ch < ' ' || "<>\"|?*".contains(ch)),
-                    "InvalidPath: Windows 保留路径或名称"
-                );
+                    ErrorCode::InvalidPath,
+                    "Windows 保留路径或名称",
+                )?;
                 current.push(name);
                 if let Ok(metadata) = std::fs::symlink_metadata(&current) {
-                    anyhow::ensure!(
+                    crate::errors::require(
                         !is_link(&current, &metadata)?,
-                        "LinkRejected: 不通过链接或 junction 访问文件"
-                    );
+                        ErrorCode::LinkRejected,
+                        "不通过链接或 junction 访问文件",
+                    )?;
                 }
             }
-            _ => anyhow::bail!("OutsideProject: 不允许越界、绝对路径或设备路径"),
+            _ => {
+                return Err(crate::errors::error(
+                    ErrorCode::OutsideProject,
+                    "不允许越界、绝对路径或设备路径",
+                ));
+            }
         }
     }
     if current.exists() {
-        anyhow::ensure!(
+        crate::errors::require(
             current.canonicalize()?.starts_with(root),
-            "OutsideProject: 路径越界"
-        );
+            ErrorCode::OutsideProject,
+            "路径越界",
+        )?;
     }
     Ok(current)
 }
@@ -124,11 +140,14 @@ pub(super) fn is_link(path: &Path, metadata: &std::fs::Metadata) -> anyhow::Resu
                 std::mem::size_of_val(&info) as u32,
             )
         };
-        anyhow::ensure!(
+        crate::errors::require(
             success != 0,
-            "ReparseTagUnavailable: 无法核对文件重解析标记：{}",
-            std::io::Error::last_os_error()
-        );
+            ErrorCode::ReparseTagUnavailable,
+            format!(
+                "无法核对文件重解析标记：{}",
+                std::io::Error::last_os_error()
+            ),
+        )?;
         Ok(is_redirecting_tag(info.ReparseTag))
     }
     #[cfg(not(windows))]
@@ -140,19 +159,21 @@ pub(super) fn is_link(path: &Path, metadata: &std::fs::Metadata) -> anyhow::Resu
 
 pub fn read_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
     let metadata = std::fs::metadata(path)?;
-    anyhow::ensure!(metadata.is_file(), "WrongType: 目标不是普通文件");
-    anyhow::ensure!(
+    crate::errors::require(metadata.is_file(), ErrorCode::WrongType, "目标不是普通文件")?;
+    crate::errors::require(
         metadata.len() <= MAX_FILE_BYTES as u64,
-        "FileTooLarge: 单文件限制为 8 MiB，请缩小本次操作"
-    );
+        ErrorCode::FileTooLarge,
+        "单文件限制为 8 MiB，请缩小本次操作",
+    )?;
     let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take((MAX_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
-    anyhow::ensure!(
+    crate::errors::require(
         bytes.len() <= MAX_FILE_BYTES,
-        "FileTooLarge: 文件在读取时增长"
-    );
+        ErrorCode::FileTooLarge,
+        "文件在读取时增长",
+    )?;
     Ok(bytes)
 }
 
@@ -167,12 +188,16 @@ pub fn canonical_relative(root: &Path, relative: &str) -> anyhow::Result<String>
     } else {
         let parent = checked
             .parent()
-            .ok_or_else(|| anyhow::anyhow!("ParentMissing"))?;
-        anyhow::ensure!(parent.is_dir(), "ParentMissing: 父目录不存在，不会自动建树");
+            .ok_or_else(|| crate::errors::error(ErrorCode::ParentMissing, "ParentMissing"))?;
+        crate::errors::require(
+            parent.is_dir(),
+            ErrorCode::ParentMissing,
+            "父目录不存在，不会自动建树",
+        )?;
         parent.canonicalize()?.join(
             checked
                 .file_name()
-                .ok_or_else(|| anyhow::anyhow!("WrongType"))?,
+                .ok_or_else(|| crate::errors::error(ErrorCode::WrongType, "WrongType"))?,
         )
     };
     Ok(absolute

@@ -1,5 +1,6 @@
 //! A native picker runs in an owned helper process, separate from model commands.
 use crate::errors;
+use crate::errors::ErrorCode;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -43,11 +44,12 @@ pub enum OpenAction {
 }
 
 pub fn open_in_system(path: &std::path::Path, action: OpenAction) -> anyhow::Result<()> {
-    let metadata =
-        std::fs::metadata(path).map_err(|_| errors::error("NotFound", "文件或目录已不存在。"))?;
-    errors::require(
+    let metadata = std::fs::metadata(path)
+        .map_err(|_| errors::error(ErrorCode::NotFound, "文件或目录已不存在。"))?;
+    crate::errors::require(
         metadata.is_file() || metadata.is_dir(),
-        "InvalidPath: 请选择文件或目录。",
+        ErrorCode::InvalidPath,
+        "请选择文件或目录。",
     )?;
     #[cfg(windows)]
     {
@@ -60,7 +62,11 @@ pub fn open_in_system(path: &std::path::Path, action: OpenAction) -> anyhow::Res
         };
         if matches!(action, OpenAction::Reveal) && metadata.is_file() {
             // Explorer expects /select followed by a quoted filename in the same argument.
-            errors::require(!display.contains('"'), "InvalidPath: 文件名含有非法字符。")?;
+            crate::errors::require(
+                !display.contains('"'),
+                ErrorCode::InvalidPath,
+                "文件名含有非法字符。",
+            )?;
             std::process::Command::new(std::env::var_os("WINDIR").map_or_else(
                 || PathBuf::from(r"C:\Windows\explorer.exe"),
                 |root| PathBuf::from(root).join("explorer.exe"),
@@ -89,9 +95,10 @@ pub fn open_in_system(path: &std::path::Path, action: OpenAction) -> anyhow::Res
                     1,
                 )
             };
-            errors::require(
+            crate::errors::require(
                 result as isize > 32,
-                "FileOpenFailed: Windows 无法打开此路径。",
+                ErrorCode::FileOpenFailed,
+                "Windows 无法打开此路径。",
             )?;
         }
         Ok(())
@@ -99,7 +106,10 @@ pub fn open_in_system(path: &std::path::Path, action: OpenAction) -> anyhow::Res
     #[cfg(not(windows))]
     {
         let _ = action;
-        Err(errors::error("FileOpenUnavailable", "此操作需要 Windows。"))
+        Err(errors::error(
+            ErrorCode::FileOpenUnavailable,
+            "此操作需要 Windows。",
+        ))
     }
 }
 
@@ -128,7 +138,7 @@ pub fn native(kind: Kind, initial: String) -> anyhow::Result<()> {
     {
         let _ = (kind, initial);
         Err(errors::error(
-            "PickerUnavailable",
+            ErrorCode::PickerUnavailable,
             "系统目录选择器目前只支持 Windows，请输入路径。",
         ))
     }
@@ -208,15 +218,16 @@ pub async fn start(
     app: std::sync::Arc<crate::application::Application>,
     request: PickRequest,
 ) -> anyhow::Result<PickResult> {
-    anyhow::ensure!(
+    crate::errors::require(
         !request.id.is_empty()
             && request.id.len() <= 80
             && request
                 .id
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == '-'),
-        "InvalidPickerId: 目录选择请求无效"
-    );
+        ErrorCode::InvalidPickerId,
+        "目录选择请求无效",
+    )?;
     let initial = if let Some(id) = &request.session_id {
         app.session(id)
             .await?
@@ -238,7 +249,7 @@ pub async fn start(
             return Ok(PickResult::Selecting { id: active.clone() });
         }
         return Err(errors::error(
-            "PickerBusy",
+            ErrorCode::PickerBusy,
             "已有文件选择窗口打开，请完成或取消后再试。",
         ));
     }
@@ -248,7 +259,7 @@ pub async fn start(
                 request
                     .session_id
                     .as_deref()
-                    .ok_or_else(|| errors::error("MissingProject", "请先选择项目。"))?,
+                    .ok_or_else(|| errors::error(ErrorCode::MissingProject, "请先选择项目。"))?,
             )
             .await?
             .owner
@@ -313,24 +324,29 @@ async fn pick(
     #[cfg(windows)]
     let _tree = crate::managed_process::ProcessTree::attach(&child)?;
     let output = tokio::select! {
-        _ = app.shutdown.cancelled() => return Err(errors::error("Stopping", "文件选择已取消。")),
+        _ = app.shutdown.cancelled() => return Err(errors::error(ErrorCode::Stopping, "文件选择已取消。")),
         result = child.wait_with_output() => result?,
     };
-    anyhow::ensure!(
+    crate::errors::require(
         output.status.success(),
-        "PickerFailed: 无法打开系统选择器，请使用输入路径"
-    );
+        ErrorCode::PickerFailed,
+        "无法打开系统选择器，请使用输入路径",
+    )?;
     let path: Option<PathBuf> = serde_json::from_slice(&output.stdout)?;
     let Some(path) = path else { return Ok(None) };
     if let Some(root) = root {
         let canonical = path.canonicalize()?;
         let relative = canonical
             .strip_prefix(&root)
-            .map_err(|_| errors::error("OutsideProject", "请选择当前项目内的文件。"))?;
+            .map_err(|_| errors::error(ErrorCode::OutsideProject, "请选择当前项目内的文件。"))?;
         // Selection validates only the sandbox and file type. Decoding and preview size
         // belong to the document reader, not to the Windows chooser.
         let checked = crate::files::resolve_path(&root, &relative.to_string_lossy())?;
-        anyhow::ensure!(checked.is_file(), "WrongType: 请选择项目中的普通文件");
+        crate::errors::require(
+            checked.is_file(),
+            ErrorCode::WrongType,
+            "请选择项目中的普通文件",
+        )?;
         Ok(Some(relative.to_path_buf()))
     } else {
         Ok(Some(errors::project_path(&path.to_string_lossy())?))

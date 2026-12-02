@@ -1,4 +1,5 @@
 use super::Origin;
+use crate::errors::ErrorCode;
 use crate::{application::Application, context, http::ApiResult, session};
 use axum::{
     Json, Router,
@@ -34,7 +35,9 @@ async fn fork(
                 |id| message.id.0 == *id,
             )
         })
-        .ok_or_else(|| anyhow::anyhow!("NoCompletedTurn: 没有可分叉的已完成回答"))?;
+        .ok_or_else(|| {
+            crate::errors::error(ErrorCode::NoCompletedTurn, "没有可分叉的已完成回答")
+        })?;
     let boundary = &source.messages[target];
     crate::errors::require(
         source.runs.iter().any(|run| {
@@ -45,7 +48,8 @@ async fn fork(
                 .blocks
                 .iter()
                 .any(|block| matches!(block.content, session::BlockContent::Tool { .. })),
-        "InvalidFork: 请选择完整的助手回答",
+        ErrorCode::InvalidFork,
+        "请选择完整的助手回答",
     )?;
     let mut child = session::Session::new(source.project.clone());
     child.title = format!(

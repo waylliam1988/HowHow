@@ -107,6 +107,7 @@ fn fixture() -> (session::Session, session::RunId, provider::Connection) {
         state: session::RunState::Compacting { step: 9 },
         connection: connection.clone(),
         error: None,
+        provider_failure: None,
         budget: None,
         files: Vec::new(),
         undo: None,

@@ -1,4 +1,5 @@
 //! Pure, bounded text matching. Coordinates map back to untouched original UTF-8 bytes.
+use crate::errors::ErrorCode;
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -36,7 +37,7 @@ pub struct PreparedEdit {
 
 #[derive(Debug, Serialize)]
 pub struct EditError {
-    pub code: &'static str,
+    pub code: ErrorCode,
     pub message: String,
     pub candidate_lines: Vec<usize>,
 }
@@ -49,7 +50,7 @@ impl std::fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
-fn error(code: &'static str, message: &str) -> EditError {
+fn error(code: ErrorCode, message: &str) -> EditError {
     EditError {
         code,
         message: message.into(),
@@ -78,7 +79,7 @@ impl NormalizedView {
 
     fn new(raw: &[u8]) -> Result<Self, EditError> {
         std::str::from_utf8(raw)
-            .map_err(|_| error("UnsupportedEncoding", "只编辑有效 UTF-8 文件"))?;
+            .map_err(|_| error(ErrorCode::UnsupportedEncoding, "只编辑有效 UTF-8 文件"))?;
         let mut text = Vec::with_capacity(raw.len());
         let mut raw_offsets = Vec::with_capacity(raw.len() + 1);
         let mut offset = 0;
@@ -97,8 +98,8 @@ impl NormalizedView {
             }
         }
         raw_offsets.push(raw.len());
-        let text =
-            String::from_utf8(text).map_err(|_| error("UnsupportedEncoding", "UTF-8 视图无效"))?;
+        let text = String::from_utf8(text)
+            .map_err(|_| error(ErrorCode::UnsupportedEncoding, "UTF-8 视图无效"))?;
         Ok(Self { text, raw_offsets })
     }
 }
@@ -140,7 +141,7 @@ fn unique(
         0 => Ok(None),
         1 => Ok(candidates.into_iter().next()),
         _ => Err(EditError {
-            code: "Ambiguous",
+            code: ErrorCode::Ambiguous,
             message: "当前完整文件中存在多个候选；请重新读取更明确的完整片段。".into(),
             candidate_lines: candidates
                 .iter()
@@ -185,7 +186,7 @@ fn space_indent(line: &str) -> Result<usize, EditError> {
     let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
     if line[..leading].contains('\t') {
         return Err(error(
-            "UnsupportedIndent",
+            ErrorCode::UnsupportedIndent,
             "行首 Tab 或混合缩进不能进行空格偏移兜底；请按当前原文精确编辑。",
         ));
     }
@@ -201,18 +202,21 @@ fn uniform_delta(actual: &str, old: &str) -> Result<i32, EditError> {
         let current = space_indent(actual.body)? as i32 - space_indent(old.body)? as i32;
         if delta.is_some_and(|delta| delta != current) {
             return Err(error(
-                "UnsupportedIndent",
+                ErrorCode::UnsupportedIndent,
                 "各非空行的空格缩进偏移不一致；请重新读取原文。",
             ));
         }
         delta = Some(current);
     }
-    delta.ok_or_else(|| error("InvalidOldText", "old_string 不能全为空白"))
+    delta.ok_or_else(|| error(ErrorCode::InvalidOldText, "old_string 不能全为空白"))
 }
 
 fn find_unique_match(source: &str, old: &str) -> Result<MatchSpan, EditError> {
     if old.is_empty() || old.chars().all(char::is_whitespace) {
-        return Err(error("InvalidOldText", "old_string 不能为空或全为空白"));
+        return Err(error(
+            ErrorCode::InvalidOldText,
+            "old_string 不能为空或全为空白",
+        ));
     }
     let mut candidates = Vec::new();
     let mut offset = 0;
@@ -244,7 +248,7 @@ fn find_unique_match(source: &str, old: &str) -> Result<MatchSpan, EditError> {
         });
     }
     Err(error(
-        "NotFound",
+        ErrorCode::NotFound,
         "old_string 未命中；未猜测标点、Unicode、行内空白或换行。请重新读取。",
     ))
 }
@@ -260,7 +264,7 @@ fn align_indent(new: &str, delta: i32) -> Result<String, EditError> {
         let shifted = indent as i32 + delta;
         if shifted < 0 {
             return Err(error(
-                "UnsupportedIndent",
+                ErrorCode::UnsupportedIndent,
                 "new_string 的空格不足以应用负缩进偏移",
             ));
         }
@@ -334,7 +338,7 @@ pub fn prepare(
 ) -> Result<PreparedEdit, EditError> {
     if replacements.is_empty() || replacements.len() > 100 {
         return Err(error(
-            "InvalidReplacements",
+            ErrorCode::InvalidReplacements,
             "replacements 数量必须为 1..100",
         ));
     }
@@ -351,7 +355,7 @@ pub fn prepare(
             .any(|range| start >= range.start && end <= range.end)
         {
             return Err(error(
-                "OutOfReadRange",
+                ErrorCode::OutOfReadRange,
                 "唯一命中超出已读范围，请读取目标位置后再修改。",
             ));
         }
@@ -388,7 +392,10 @@ pub fn prepare(
     }
     planned.sort_by_key(|(start, _, _)| *start);
     if planned.windows(2).any(|pair| pair[1].0 < pair[0].1) {
-        return Err(error("OverlappingEdits", "替换范围重叠，整次编辑未写入。"));
+        return Err(error(
+            ErrorCode::OverlappingEdits,
+            "替换范围重叠，整次编辑未写入。",
+        ));
     }
     let mut after = source.to_vec();
     for (start, end, replacement) in planned.into_iter().rev() {
@@ -428,7 +435,7 @@ mod tests {
             std::slice::from_ref(&(0..4)),
         )
         .expect_err("overlapping matches");
-        assert_eq!(error.code, "Ambiguous");
+        assert_eq!(error.code, ErrorCode::Ambiguous);
     }
 
     #[test]
@@ -467,7 +474,7 @@ mod tests {
             std::slice::from_ref(&(0..24)),
         )
         .expect_err("must not disambiguate by indentation");
-        assert_eq!(error.code, "Ambiguous");
+        assert_eq!(error.code, ErrorCode::Ambiguous);
         let source = b"    alpha\n       beta\n";
         assert_eq!(
             prepare(
@@ -477,7 +484,7 @@ mod tests {
             )
             .expect_err("inconsistent")
             .code,
-            "UnsupportedIndent"
+            ErrorCode::UnsupportedIndent
         );
         let source = b"\talpha\n\t\tbeta\n";
         assert_eq!(
@@ -488,7 +495,7 @@ mod tests {
             )
             .expect_err("tabs")
             .code,
-            "UnsupportedIndent"
+            ErrorCode::UnsupportedIndent
         );
     }
 
@@ -512,7 +519,7 @@ mod tests {
             )
             .expect_err("negative new indent")
             .code,
-            "UnsupportedIndent"
+            ErrorCode::UnsupportedIndent
         );
         assert!(
             prepare(
@@ -553,7 +560,7 @@ mod tests {
             )
             .expect_err("overlap")
             .code,
-            "OverlappingEdits"
+            ErrorCode::OverlappingEdits
         );
         assert_eq!(
             prepare(
@@ -563,7 +570,7 @@ mod tests {
             )
             .expect_err("unread")
             .code,
-            "OutOfReadRange"
+            ErrorCode::OutOfReadRange
         );
     }
 

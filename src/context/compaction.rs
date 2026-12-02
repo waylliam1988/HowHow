@@ -1,6 +1,7 @@
 use super::{
     CompactionAttempt, ContextCheckpoint, RequestBudget, encoding, projection::ClosedSpan,
 };
+use crate::errors::ErrorCode;
 use crate::{provider, session};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -186,12 +187,13 @@ pub fn stage_summary(
     selection: &CompactionSelection,
     generation: &provider::Generation,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
+    crate::errors::require(
         session
             .active_run()
-            .is_some_and(|run| { run.id == *run_id && run.state != session::RunState::Stopping }),
-        "SummaryRunChanged"
-    );
+            .is_some_and(|run| run.id == *run_id && run.state != session::RunState::Stopping),
+        ErrorCode::SummaryRunChanged,
+        "SummaryRunChanged",
+    )?;
     let ids: std::collections::HashSet<_> = selection.ids.iter().collect();
     let replaced: Vec<_> = session
         .projection
@@ -200,13 +202,14 @@ pub fn stage_summary(
         .filter(|checkpoint| checkpoint.source_ids.iter().any(|id| ids.contains(id)))
         .map(|checkpoint| checkpoint.summary_id.clone())
         .collect();
-    anyhow::ensure!(
+    crate::errors::require(
         replaced.len() == selection.replaced_summaries.len()
             && replaced
                 .iter()
                 .all(|id| selection.replaced_summaries.contains(id)),
-        "SummarySourceChanged: 投影已变化"
-    );
+        ErrorCode::SummarySourceChanged,
+        "投影已变化",
+    )?;
     let source_ids = if selection.replaced_summaries.is_empty() {
         &selection.ids
     } else {
@@ -221,16 +224,18 @@ pub fn stage_summary(
         .iter()
         .filter_map(|id| messages.get(id).map(|message| (*message).clone()))
         .collect();
-    anyhow::ensure!(
+    crate::errors::require(
         fingerprint(&current) == selection.fingerprint,
-        "SummarySourceChanged: 旧消息已变化"
-    );
-    anyhow::ensure!(
+        ErrorCode::SummarySourceChanged,
+        "旧消息已变化",
+    )?;
+    crate::errors::require(
         generation.finish_reason.as_deref() == Some("stop")
             && generation.tool_count() == 0
             && !generation.text().trim().is_empty(),
-        "InvalidSummary: 摘要为空、截断或包含工具调用，原投影未更改"
-    );
+        ErrorCode::InvalidSummary,
+        "摘要为空、截断或包含工具调用，原投影未更改",
+    )?;
     let summary_id = selection.summary_id.clone();
     let message = session::Message {
         id: summary_id.clone(),
@@ -290,14 +295,16 @@ pub fn apply_measured_compaction(
     before: &RequestBudget,
     after: &RequestBudget,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
+    crate::errors::require(
         after.input_tokens < before.input_tokens,
-        "SummaryNotSmaller: 整理没有缩短实际输入，原投影保留"
-    );
-    anyhow::ensure!(
+        ErrorCode::SummaryNotSmaller,
+        "整理没有缩短实际输入，原投影保留",
+    )?;
+    crate::errors::require(
         after.input_tokens <= after.hard_input_limit,
-        "SummaryCannotFit: 整理后的实际输入仍超出容量，原文保留"
-    );
+        ErrorCode::SummaryCannotFit,
+        "整理后的实际输入仍超出容量，原文保留",
+    )?;
     if let CompactionAttempt::Committed {
         input_before,
         input_after,

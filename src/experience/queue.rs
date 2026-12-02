@@ -1,4 +1,5 @@
 use super::{QueueState, QueuedInput, validate_text};
+use crate::errors::ErrorCode;
 use crate::{application::Application, http::ApiResult, session};
 use axum::{
     Json, Router,
@@ -37,7 +38,8 @@ async fn enqueue(
     {
         crate::errors::require(
             item.text == request.text && item.attachments == request.attachments,
-            "MessageIdConflict: 消息 ID 对应不同原文",
+            ErrorCode::MessageIdConflict,
+            "消息 ID 对应不同原文",
         )?;
         return Ok(Json(json!(item)));
     }
@@ -46,7 +48,8 @@ async fn enqueue(
             .messages
             .iter()
             .any(|message| message.id.0 == request.id),
-        "MessageIdConflict: 消息 ID 已用于聊天记录",
+        ErrorCode::MessageIdConflict,
+        "消息 ID 已用于聊天记录",
     )?;
     crate::errors::require(
         owner
@@ -56,7 +59,8 @@ async fn enqueue(
             .filter(|item| matches!(item.state, QueueState::Pending | QueueState::Held { .. }))
             .count()
             < 100,
-        "QueueFull: 队列已满，请先处理待发送消息",
+        ErrorCode::QueueFull,
+        "队列已满，请先处理待发送消息",
     )?;
     crate::attachments::validate_ids(&owner, &request.attachments)?;
     let item = QueuedInput {
@@ -93,7 +97,7 @@ async fn update_queue(
         .queue
         .iter_mut()
         .find(|item| item.id == message)
-        .ok_or_else(|| anyhow::anyhow!("MessageNotFound: 排队消息不存在"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::MessageNotFound, "排队消息不存在"))?;
     if let QueueAction::Steer { run_id } = &action
         && matches!(&item.state, QueueState::Included { run_id: admitted } if admitted == run_id)
         && next
@@ -105,7 +109,8 @@ async fn update_queue(
     }
     crate::errors::require(
         matches!(item.state, QueueState::Pending | QueueState::Held { .. }),
-        "AlreadyIncluded: 消息已开始发送，不能编辑或移除",
+        ErrorCode::AlreadyIncluded,
+        "消息已开始发送，不能编辑或移除",
     )?;
     match action {
         QueueAction::Edit { text } => {

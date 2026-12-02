@@ -1,4 +1,5 @@
 use super::check_cancel;
+use crate::errors::ErrorCode;
 use crate::{application::Application, files, session, shell};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -88,7 +89,7 @@ pub(super) async fn execute_tool_batch(
         .messages
         .iter()
         .find(|message| message.id == *message_id)
-        .ok_or_else(|| anyhow::anyhow!("MessageNotFound"))?
+        .ok_or_else(|| crate::errors::error(ErrorCode::MessageNotFound, "MessageNotFound"))?
         .blocks
         .clone();
     let mut calls = blocks.iter().filter_map(|block| match &block.content {
@@ -99,11 +100,14 @@ pub(super) async fn execute_tool_batch(
         .clone()
         .any(|name| name == crate::questions::TOOL_NAME)
         && calls.nth(1).is_some();
-    let question_batch_error =
-        "QuestionMustBeAlone: 请单独调用 ask_user_question，收到回答后再决定下一步";
-    let mut repeated_tool_failure = (mixed_question
-        && previous_failure.record(question_batch_error.to_owned()))
-    .then(|| anyhow::anyhow!("RepeatedToolError: 连续三次混合提问与其他调用，停止空转。"));
+    let question_batch_error = "请单独调用 ask_user_question，收到回答后再决定下一步";
+    let mut repeated_tool_failure =
+        (mixed_question && previous_failure.record(question_batch_error.to_owned())).then(|| {
+            crate::errors::error(
+                ErrorCode::RepeatedToolError,
+                "连续三次混合提问与其他调用，停止空转。",
+            )
+        });
     for block in blocks.iter().cloned() {
         let session::BlockContent::Tool {
             name,
@@ -137,7 +141,10 @@ pub(super) async fn execute_tool_batch(
             app.publish(handle, &owner).await?;
         }
         let decoded = if mixed_question {
-            Err(anyhow::anyhow!("{question_batch_error}"))
+            Err(crate::errors::error(
+                ErrorCode::QuestionMustBeAlone,
+                question_batch_error,
+            ))
         } else {
             files::decode_tool_args(&name, &arguments)
         };
@@ -168,8 +175,9 @@ pub(super) async fn execute_tool_batch(
                         if handle.owner.lock().await.experience.permission
                             == Some(crate::experience::PermissionPreset::ReadOnly)
                         {
-                            Err(anyhow::anyhow!(
-                                "ReadOnly: 当前会话为只读权限，不能修改文件"
+                            Err(crate::errors::error(
+                                ErrorCode::ReadOnly,
+                                "当前会话为只读权限，不能修改文件",
                             ))
                         } else {
                             files::execute_mutation(
@@ -238,8 +246,9 @@ pub(super) async fn execute_tool_batch(
                 {
                     let failure = format!("{name}\n{arguments}\n{}", execution.result["error"]);
                     if previous_failure.record(failure.clone()) {
-                        repeated_tool_failure = Some(anyhow::anyhow!(
-                            "RepeatedToolError: 相同参数和错误连续三次，停止空转。\n{failure}"
+                        repeated_tool_failure = Some(crate::errors::error(
+                            ErrorCode::RepeatedToolError,
+                            format!("相同参数和错误连续三次，停止空转。\n{failure}"),
                         ));
                     }
                     session::ToolState::Error
@@ -256,8 +265,9 @@ pub(super) async fn execute_tool_batch(
                 let result = files::error_result(&error);
                 let failure = format!("{name}\n{arguments}\n{result}");
                 if !mixed_question && previous_failure.record(failure.clone()) {
-                    repeated_tool_failure = Some(anyhow::anyhow!(
-                        "RepeatedToolError: 相同参数和错误连续三次，停止空转。\n{failure}"
+                    repeated_tool_failure = Some(crate::errors::error(
+                        ErrorCode::RepeatedToolError,
+                        format!("相同参数和错误连续三次，停止空转。\n{failure}"),
                     ));
                 }
                 (result, Default::default(), session::ToolState::Error)
@@ -283,10 +293,11 @@ pub(super) async fn execute_tool_batch(
     if let Some(failure) = repeated_tool_failure {
         return Err(failure);
     }
-    anyhow::ensure!(
+    crate::errors::require(
         !matches!(read_progress, ReadProgress::Repeating { count: 5.. }),
-        "RepeatedRead: 连续五次读取已覆盖的相同版本范围，未取得新代码；已保留真实结果，请检查已有内容后继续。"
-    );
+        ErrorCode::RepeatedRead,
+        "连续五次读取已覆盖的相同版本范围，未取得新代码；已保留真实结果，请检查已有内容后继续。",
+    )?;
     Ok(())
 }
 
@@ -309,7 +320,7 @@ fn set_tool_result(
                 .iter_mut()
                 .find(|block| block.id == *block_id)
         })
-        .ok_or_else(|| anyhow::anyhow!("ToolNotFound"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::ToolNotFound, "ToolNotFound"))?;
     if let session::BlockContent::Tool {
         state,
         result,
@@ -347,7 +358,12 @@ pub fn find_output(
             } if id == &request.output_id => Some(result),
             _ => None,
         })
-        .ok_or_else(|| anyhow::anyhow!("OutputNotFound: 此会话没有该已保存输出；不会重新执行"))?;
+        .ok_or_else(|| {
+            crate::errors::error(
+                ErrorCode::OutputNotFound,
+                "此会话没有该已保存输出；不会重新执行",
+            )
+        })?;
     files::output_page(&serde_json::to_string(result)?, request)
 }
 

@@ -1,4 +1,5 @@
 use super::{PermissionPreset, Settings};
+use crate::errors::ErrorCode;
 use crate::{application::Application, http::ApiResult, provider, session};
 use axum::{
     Json, Router,
@@ -24,14 +25,16 @@ pub(crate) fn environment_credential(name: &str) -> anyhow::Result<Option<String
             && name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
-        "InvalidCredential: 环境变量名仅可包含英文字母、数字和下划线。",
+        ErrorCode::InvalidCredential,
+        "环境变量名仅可包含英文字母、数字和下划线。",
     )?;
     let value = std::env::var(name).ok().filter(|value| !value.is_empty());
     crate::errors::require(
         value.as_ref().is_none_or(|value| {
             value.len() <= 4096 && value.bytes().all(|byte| byte.is_ascii_graphic())
         }),
-        "InvalidCredential: 环境变量中的密钥格式无效。",
+        ErrorCode::InvalidCredential,
+        "环境变量中的密钥格式无效。",
     )?;
     Ok(value)
 }
@@ -65,7 +68,8 @@ async fn settings_put(
 ) -> ApiResult {
     crate::errors::require(
         value.profiles.len() <= 64,
-        "InvalidProfiles: 最多保存 64 个连接",
+        ErrorCode::InvalidProfiles,
+        "最多保存 64 个连接",
     )?;
     let mut ids = std::collections::HashSet::new();
     let previous = settings(&app).await?;
@@ -73,7 +77,8 @@ async fn settings_put(
         uuid::Uuid::parse_str(&profile.id)?;
         crate::errors::require(
             ids.insert(&profile.id) && !profile.name.trim().is_empty() && profile.name.len() <= 160,
-            "InvalidProfile: 连接名称为空或 ID 重复",
+            ErrorCode::InvalidProfile,
+            "连接名称为空或 ID 重复",
         )?;
         profile.connection.validate()?;
         if let Some(name) = &profile.credential_env {
@@ -84,7 +89,8 @@ async fn settings_put(
                 .provider_name
                 .as_ref()
                 .is_none_or(|name| !name.trim().is_empty() && name.chars().count() <= 100),
-            "InvalidProfile: 供应商名称须为 1 至 100 个字符。",
+            ErrorCode::InvalidProfile,
+            "供应商名称须为 1 至 100 个字符。",
         )?;
         let source = profile.credential_source.take();
         profile.credential = match profile.credential.take() {
@@ -92,7 +98,8 @@ async fn settings_put(
             Some(key) => {
                 crate::errors::require(
                     key.len() <= 4096 && key.bytes().all(|byte| byte.is_ascii_graphic()),
-                    "InvalidCredential: API 密钥格式无效",
+                    ErrorCode::InvalidCredential,
+                    "API 密钥格式无效",
                 )?;
                 Some(key)
             }
@@ -125,7 +132,8 @@ async fn settings_put(
                     && parameters.iter().all(|(level, value)| {
                         levels.contains(level) && !value.trim().is_empty() && value.len() <= 128
                     }),
-                "InvalidCapability: 请选择有效的模型思考档位",
+                ErrorCode::InvalidCapability,
+                "请选择有效的模型思考档位",
             )?;
         }
     }
@@ -153,7 +161,7 @@ async fn select_profile(
                 .profiles
                 .iter()
                 .find(|profile| &profile.id == id)
-                .ok_or_else(|| anyhow::anyhow!("ProfileNotFound: 模型连接已移除"))
+                .ok_or_else(|| crate::errors::error(ErrorCode::ProfileNotFound, "模型连接已移除"))
         })
         .transpose()?;
     let handle = app.session(&id).await?;
@@ -206,7 +214,9 @@ pub async fn connection(
             .profiles
             .into_iter()
             .find(|profile| &profile.id == id)
-            .ok_or_else(|| anyhow::anyhow!("ProfileNotFound: 模型连接已移除，请重新选择"))?;
+            .ok_or_else(|| {
+                crate::errors::error(ErrorCode::ProfileNotFound, "模型连接已移除，请重新选择")
+            })?;
         let mut connection = profile.connection;
         connection.api_key = match (profile.credential, profile.credential_env) {
             (None, Some(name)) => environment_credential(&name)?,
@@ -219,7 +229,7 @@ pub async fn connection(
                 .read()
                 .await
                 .clone()
-                .ok_or_else(|| anyhow::anyhow!("NoConnection: 请先连接本地模型"))?,
+                .ok_or_else(|| crate::errors::error(ErrorCode::NoConnection, "请先连接本地模型"))?,
             None,
         ))
     }
@@ -235,10 +245,11 @@ pub async fn capture(
     }
     let mut connection = provider::capture_connection(&app.client, connection).await?;
     if let Some(capability) = capability {
-        anyhow::ensure!(
+        crate::errors::require(
             capability.accepts(reasoning),
-            "UnsupportedReasoning: 此连接没有启用这个思考档位"
-        );
+            ErrorCode::UnsupportedReasoning,
+            "此连接没有启用这个思考档位",
+        )?;
         connection.reasoning = reasoning;
         connection.reasoning_capability = capability;
         connection.update_output_budget();

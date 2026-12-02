@@ -1,4 +1,5 @@
 //! OpenAI Chat Completions boundary: SSE framing and stable tool-call identities.
+use crate::errors::ErrorCode;
 
 use crate::session::{Block, BlockContent, BlockId, ToolState};
 use futures_util::StreamExt;
@@ -69,34 +70,72 @@ pub enum RetryMode {
     All,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("ProviderHttp {status}: {detail}")]
+struct HttpFailure {
+    status: u16,
+    detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "status", rename_all = "snake_case")]
+pub enum ProviderFailure {
+    Http(u16),
+    Transport,
+    Timeout,
+    IncompleteStream,
+    EmptyResponse,
+    StreamClosed,
+}
+
+impl ProviderFailure {
+    pub fn from_error(error: &anyhow::Error) -> Option<Self> {
+        if let Some(failure) = error.downcast_ref::<HttpFailure>() {
+            return Some(Self::Http(failure.status));
+        }
+        Some(
+            match error.downcast_ref::<crate::errors::OperatorError>()?.code {
+                ErrorCode::ProviderTimeout => Self::Timeout,
+                ErrorCode::ProviderTransport => Self::Transport,
+                ErrorCode::IncompleteStream => Self::IncompleteStream,
+                ErrorCode::EmptyResponse => Self::EmptyResponse,
+                ErrorCode::StreamClosed => Self::StreamClosed,
+                _ => return None,
+            },
+        )
+    }
+
+    pub fn can_retry(self) -> bool {
+        matches!(
+            self,
+            Self::Http(429 | 500..=599)
+                | Self::Transport
+                | Self::Timeout
+                | Self::IncompleteStream
+                | Self::EmptyResponse
+                | Self::StreamClosed
+        )
+    }
+}
+
 impl RetryPolicy {
-    fn allows(&self, message: &str) -> bool {
-        match self.mode {
-            RetryMode::All => true,
-            RetryMode::Transient => {
-                let code = if message.starts_with("ProviderTransport:") {
-                    Some("TRANSPORT".to_owned())
-                } else if message.starts_with("ProviderTimeout:") {
-                    Some("TIMEOUT".to_owned())
-                } else {
-                    message
-                        .strip_prefix("ProviderHttp ")
-                        .and_then(|body| body.split_whitespace().next())
-                        .filter(|code| code.parse::<u16>().is_ok())
-                        .map(str::to_owned)
-                };
-                let Some(code) = code else { return false };
-                match &self.retryable_codes {
-                    Some(codes) => {
-                        codes.contains(&code)
-                            || (code.starts_with('5') && codes.iter().any(|item| item == "5XX"))
-                    }
-                    None => {
-                        matches!(code.as_str(), "TRANSPORT" | "TIMEOUT" | "429")
-                            || code.starts_with('5')
-                    }
-                }
+    fn allows(&self, failure: Option<ProviderFailure>) -> bool {
+        if self.mode == RetryMode::All {
+            return true;
+        }
+        let (code, server_error) = match failure {
+            Some(ProviderFailure::Transport) => ("TRANSPORT".to_owned(), false),
+            Some(ProviderFailure::Timeout) => ("TIMEOUT".to_owned(), false),
+            Some(ProviderFailure::Http(status)) => {
+                (status.to_string(), (500..600).contains(&status))
             }
+            _ => return false,
+        };
+        match &self.retryable_codes {
+            Some(codes) => {
+                codes.contains(&code) || (server_error && codes.iter().any(|item| item == "5XX"))
+            }
+            None => matches!(code.as_str(), "TRANSPORT" | "TIMEOUT" | "429") || server_error,
         }
     }
 
@@ -131,14 +170,15 @@ impl Connection {
     pub fn validate(&mut self) -> anyhow::Result<()> {
         self.base_url = self.base_url.trim_end_matches('/').to_owned();
         let url = reqwest::Url::parse(&self.base_url)?;
-        anyhow::ensure!(
+        crate::errors::require(
             matches!(url.scheme(), "http" | "https")
                 && url.username().is_empty()
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none(),
-            "InvalidConnection: 地址无效"
-        );
+            ErrorCode::InvalidConnection,
+            "地址无效",
+        )?;
         let host = url.host_str().unwrap_or("").trim_matches(['[', ']']);
         let local = host == "localhost"
             || match host.parse::<std::net::IpAddr>() {
@@ -146,12 +186,17 @@ impl Connection {
                 Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
                 Err(_) => false,
             };
-        anyhow::ensure!(
+        crate::errors::require(
             local,
-            "LocalModelOnly: 模型连接仅支持 localhost 或局域网私有 IP。使用云端模型时，请填写本机或局域网代理地址。"
-        );
-        anyhow::ensure!(!self.model.trim().is_empty(), "MissingModel: 请选择模型");
-        anyhow::ensure!(
+            ErrorCode::LocalModelOnly,
+            "模型连接仅支持 localhost 或局域网私有 IP。使用云端模型时，请填写本机或局域网代理地址。",
+        )?;
+        crate::errors::require(
+            !self.model.trim().is_empty(),
+            ErrorCode::MissingModel,
+            "请选择模型",
+        )?;
+        crate::errors::require(
             self.retry.retries <= 5
                 && self.retry.initial_delay_ms <= 10_000
                 && self
@@ -169,12 +214,14 @@ impl Connection {
                                     .is_ok_and(|status| (400..=599).contains(&status))
                         })
                 }),
-            "InvalidRetry: 最多重试 5 次，初始等待最多 10 秒，最大等待 100 毫秒至 60 秒。"
-        );
-        anyhow::ensure!(
+            ErrorCode::InvalidRetry,
+            "最多重试 5 次，初始等待最多 10 秒，最大等待 100 毫秒至 60 秒。",
+        )?;
+        crate::errors::require(
             self.context_capacity == 0 || (2048..=2_097_152).contains(&self.context_capacity),
-            "InvalidCapacity: 上下文容量应为 2048 到 2097152 token"
-        );
+            ErrorCode::InvalidCapacity,
+            "上下文容量应为 2048 到 2097152 token",
+        )?;
         Ok(())
     }
 
@@ -227,7 +274,7 @@ pub async fn capture_connection(
         .await?
         .into_iter()
         .find(|model| model.id == connection.model)
-        .ok_or_else(|| anyhow::anyhow!("ModelNotFound: 服务未列出所选模型"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::ModelNotFound, "服务未列出所选模型"))?;
     connection.service_version = descriptor.service_version;
     connection.reasoning_capability = descriptor.capability;
     connection.model_output_limit = descriptor.output_limit;
@@ -235,17 +282,19 @@ pub async fn capture_connection(
     if let Some(capacity) = descriptor.context_capacity {
         connection.context_capacity = capacity;
     }
-    anyhow::ensure!(
+    crate::errors::require(
         connection.context_capacity > 0,
-        "ContextCapacityRequired: 服务未报告上下文容量，请填写实际容量"
-    );
+        ErrorCode::ContextCapacityRequired,
+        "服务未报告上下文容量，请填写实际容量",
+    )?;
     connection.update_output_budget();
-    anyhow::ensure!(
+    crate::errors::require(
         connection
             .reasoning_capability
             .accepts(connection.reasoning),
-        "UnsupportedReasoning: 当前模型或服务没有提供这个思考档位，请重新选择"
-    );
+        ErrorCode::UnsupportedReasoning,
+        "当前模型或服务没有提供这个思考档位，请重新选择",
+    )?;
     Ok(connection)
 }
 
@@ -275,21 +324,28 @@ impl Generation {
     }
 
     pub fn finish_generation(&mut self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.blocks.is_empty(), "EmptyResponse: 模型没有返回内容");
-        anyhow::ensure!(
+        crate::errors::require(
+            !self.blocks.is_empty(),
+            ErrorCode::EmptyResponse,
+            "模型没有返回内容",
+        )?;
+        crate::errors::require(
             self.finish_reason.is_some(),
-            "StreamClosed: 模型连接提前结束"
-        );
-        anyhow::ensure!(
+            ErrorCode::StreamClosed,
+            "模型连接提前结束",
+        )?;
+        crate::errors::require(
             matches!(self.finish_reason.as_deref(), Some("stop" | "tool_calls")),
-            "IncompleteGeneration: 生成截断或缺少结束标记，未执行工具"
-        );
+            ErrorCode::IncompleteGeneration,
+            "生成截断或缺少结束标记，未执行工具",
+        )?;
         for block in &self.blocks {
             if let BlockContent::Tool { call_id, name, .. } = &block.content {
-                anyhow::ensure!(
+                crate::errors::require(
                     !call_id.is_empty() && !name.is_empty(),
-                    "InvalidToolIdentity: 工具调用缺少 ID 或名称，未执行"
-                );
+                    ErrorCode::InvalidToolIdentity,
+                    "工具调用缺少 ID 或名称，未执行",
+                )?;
             }
         }
         Ok(())
@@ -339,18 +395,25 @@ impl Accumulator {
             self.generation.usage = Some(value["usage"].clone());
         }
         if let Some(error) = value.get("error") {
-            anyhow::bail!("ProviderError: {error}");
+            return Err(crate::errors::error(
+                ErrorCode::ProviderError,
+                format!("{error}"),
+            ));
         }
         let Some(choices) = value["choices"].as_array() else {
-            anyhow::bail!("InvalidStream: choices 必须为数组")
+            return Err(crate::errors::error(
+                ErrorCode::InvalidStream,
+                "choices 必须为数组",
+            ));
         };
         let Some(choice) = choices.first() else {
             return Ok(());
         };
-        anyhow::ensure!(
+        crate::errors::require(
             choice["index"].as_u64().unwrap_or(0) == 0,
-            "InvalidStream: 多候选不支持"
-        );
+            ErrorCode::InvalidStream,
+            "多候选不支持",
+        )?;
         if let Some(reason) = choice["finish_reason"].as_str() {
             self.generation.finish_reason = Some(reason.to_owned());
         }
@@ -364,19 +427,18 @@ impl Accumulator {
                     if fragment.is_null() {
                         continue;
                     }
-                    let text = fragment
-                        .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("InvalidStream: 文本分片不是字符串"))?;
+                    let text = fragment.as_str().ok_or_else(|| {
+                        crate::errors::error(ErrorCode::InvalidStream, "文本分片不是字符串")
+                    })?;
                     self.append_text(text, kind != "content");
                 }
                 "tool_calls" => {
                     if fragment.is_null() {
                         continue;
                     }
-                    for call in fragment
-                        .as_array()
-                        .ok_or_else(|| anyhow::anyhow!("InvalidStream: tool_calls 不是数组"))?
-                    {
+                    for call in fragment.as_array().ok_or_else(|| {
+                        crate::errors::error(ErrorCode::InvalidStream, "tool_calls 不是数组")
+                    })? {
                         self.merge_call(call)?;
                     }
                 }
@@ -387,20 +449,19 @@ impl Accumulator {
     }
 
     fn merge_call(&mut self, call: &Value) -> anyhow::Result<()> {
-        let identity = call
-            .get("id")
-            .filter(|value| !value.is_null())
-            .map(|value| {
-                value
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("InvalidToolIdentity: ID 无效"))
-            })
-            .transpose()?;
+        let identity =
+            call.get("id")
+                .filter(|value| !value.is_null())
+                .map(|value| {
+                    value.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+                        crate::errors::error(ErrorCode::InvalidToolIdentity, "ID 无效")
+                    })
+                })
+                .transpose()?;
         let index = match call.get("index") {
-            Some(index) if !index.is_null() => index
-                .as_u64()
-                .ok_or_else(|| anyhow::anyhow!("InvalidToolIdentity: index 无效"))?,
+            Some(index) if !index.is_null() => index.as_u64().ok_or_else(|| {
+                crate::errors::error(ErrorCode::InvalidToolIdentity, "index 无效")
+            })?,
             _ => {
                 let known = identity.and_then(|id| {
                     self.calls.iter().find_map(|(index, position)| {
@@ -417,23 +478,34 @@ impl Accumulator {
                         *self
                             .calls
                             .first_key_value()
-                            .ok_or_else(|| anyhow::anyhow!("InvalidToolIdentity"))?
+                            .ok_or_else(|| {
+                                crate::errors::error(
+                                    ErrorCode::InvalidToolIdentity,
+                                    "InvalidToolIdentity",
+                                )
+                            })?
                             .0
                     }
-                    _ => anyhow::bail!("AmbiguousToolIdentity: 分片缺少可定位的 ID/index"),
+                    _ => {
+                        return Err(crate::errors::error(
+                            ErrorCode::AmbiguousToolIdentity,
+                            "分片缺少可定位的 ID/index",
+                        ));
+                    }
                 }
             }
         };
-        anyhow::ensure!(index < 64, "TooManyTools: 单批工具超过限制");
+        crate::errors::require(index < 64, ErrorCode::TooManyTools, "单批工具超过限制")?;
         if let Some(id) = identity {
             for (other_index, position) in &self.calls {
                 if let BlockContent::Tool { call_id, .. } =
                     &self.generation.blocks[*position].content
                 {
-                    anyhow::ensure!(
+                    crate::errors::require(
                         *other_index == index || call_id != id,
-                        "InvalidToolIdentity: 同一 ID 被用于不同调用"
-                    );
+                        ErrorCode::InvalidToolIdentity,
+                        "同一 ID 被用于不同调用",
+                    )?;
                 }
             }
         }
@@ -462,21 +534,23 @@ impl Accumulator {
         } = &mut self.generation.blocks[position].content
         {
             if let Some(id) = identity {
-                anyhow::ensure!(
+                crate::errors::require(
                     call_id.is_empty() || call_id == id,
-                    "InvalidToolIdentity: 分片改变了调用 ID"
-                );
+                    ErrorCode::InvalidToolIdentity,
+                    "分片改变了调用 ID",
+                )?;
                 *call_id = id.to_owned();
             }
             if let Some(function) = call.get("function").filter(|value| !value.is_null()) {
-                anyhow::ensure!(
+                crate::errors::require(
                     function.is_object(),
-                    "InvalidToolArguments: function 不是对象"
-                );
+                    ErrorCode::InvalidToolArguments,
+                    "function 不是对象",
+                )?;
                 for (key, target) in [("name", name), ("arguments", arguments)] {
                     if let Some(fragment) = function.get(key).filter(|value| !value.is_null()) {
                         target.push_str(fragment.as_str().ok_or_else(|| {
-                            anyhow::anyhow!("InvalidToolArguments: 分片不是字符串")
+                            crate::errors::error(ErrorCode::InvalidToolArguments, "分片不是字符串")
                         })?);
                     }
                 }
@@ -518,10 +592,11 @@ pub async fn count_request(
     let Some(model) = value["result"].as_str() else {
         return Ok(None);
     };
-    anyhow::ensure!(
+    crate::errors::require(
         model == connection.model,
-        "ModelChanged: 本地服务已换模型，请重新选择；未发送的补充仍保留"
-    );
+        ErrorCode::ModelChanged,
+        "本地服务已换模型，请重新选择；未发送的补充仍保留",
+    )?;
     let maximum: Value = client
         .get(format!("{root}/api/extra/true_max_context_length"))
         .timeout(Duration::from_secs(2))
@@ -530,12 +605,13 @@ pub async fn count_request(
         .error_for_status()?
         .json()
         .await?;
-    anyhow::ensure!(
+    crate::errors::require(
         maximum["value"]
             .as_u64()
             .is_some_and(|capacity| capacity >= connection.context_capacity as u64),
-        "ModelCapacityChanged: 本地服务缩小了上下文容量，下一轮会自动使用新值。未发送的补充已保留。"
-    );
+        ErrorCode::ModelCapacityChanged,
+        "本地服务缩小了上下文容量，下一轮会自动使用新值。未发送的补充已保留。",
+    )?;
     let response = client
         .post(format!("{root}/api/extra/tokencount"))
         .timeout(Duration::from_secs(5))
@@ -551,7 +627,7 @@ pub async fn count_request(
         .filter(|count| *count > 0)
         .ok_or_else(|| {
             crate::errors::error(
-                "TokenCountFailed",
+                ErrorCode::TokenCountFailed,
                 "本地服务没有返回有效的请求 token 数，未发送生成请求。",
             )
         })?;
@@ -576,18 +652,18 @@ pub async fn stream_generation(
     for attempt in 0.. {
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => anyhow::bail!("Cancelled: 已停止"),
+            _ = cancel.cancelled() => return Err(crate::errors::error(ErrorCode::Cancelled, "已停止")),
             result = tokio::time::timeout(Duration::from_secs(300), stream_inner(
                 client, connection, &request, &updates, started, timing)) => result
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("ProviderTimeout: 模型请求超过 300 秒"))),
+                    .unwrap_or_else(|_| Err(crate::errors::error(ErrorCode::ProviderTimeout, "模型请求超过 300 秒"))),
         };
-        let Some(message) = result.as_ref().err().map(ToString::to_string) else {
+        let Some(error) = result.as_ref().err() else {
             return result;
         };
         let mut telemetry = timing.lock().await;
         if telemetry.first_token_ms.is_some()
             || attempt >= connection.retry.retries
-            || !connection.retry.allows(&message)
+            || !connection.retry.allows(ProviderFailure::from_error(error))
         {
             return result;
         }
@@ -595,11 +671,11 @@ pub async fn stream_generation(
         telemetry.retries.push(RetryAttempt {
             elapsed_ms: started.elapsed().as_millis() as u64,
             delay_ms: delay,
-            error: message,
+            error: error.to_string(),
         });
         drop(telemetry);
         tokio::select! {
-            _ = cancel.cancelled() => anyhow::bail!("Cancelled: 已停止"),
+            _ = cancel.cancelled() => return Err(crate::errors::error(ErrorCode::Cancelled, "已停止")),
             _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
         }
     }
@@ -626,7 +702,7 @@ async fn stream_inner(
         .json(request)
         .send()
         .await
-        .map_err(|error| anyhow::anyhow!("ProviderTransport: {error}"))?;
+        .map_err(|error| crate::errors::error(ErrorCode::ProviderTransport, format!("{error}")))?;
     if !response.status().is_success() {
         let status = response.status();
         let mut body = response.bytes_stream();
@@ -639,10 +715,15 @@ async fn stream_inner(
             }
         }
         let detail = String::from_utf8_lossy(&bytes);
-        if let Some(key) = &connection.api_key {
-            anyhow::bail!("ProviderHttp {status}: {}", detail.replace(key, "[已隐藏]"));
+        let detail = match connection.api_key.as_deref().filter(|key| !key.is_empty()) {
+            Some(key) => detail.replace(key, "[已隐藏]"),
+            None => detail.into_owned(),
+        };
+        return Err(HttpFailure {
+            status: status.as_u16(),
+            detail,
         }
-        anyhow::bail!("ProviderHttp {status}: {detail}");
+        .into());
     }
     let mut body = response.bytes_stream();
     let mut pending = Vec::new();
@@ -655,12 +736,15 @@ async fn stream_inner(
     let mut total_bytes = 0usize;
     let mut last_update = Instant::now() - Duration::from_secs(1);
     while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|error| anyhow::anyhow!("ProviderTransport: {error}"))?;
+        let chunk = chunk.map_err(|error| {
+            crate::errors::error(ErrorCode::ProviderTransport, format!("{error}"))
+        })?;
         total_bytes += chunk.len();
-        anyhow::ensure!(
+        crate::errors::require(
             total_bytes <= 16 * 1024 * 1024,
-            "StreamTooLarge: 模型流超过 16 MiB"
-        );
+            ErrorCode::StreamTooLarge,
+            "模型流超过 16 MiB",
+        )?;
         pending.extend_from_slice(&chunk);
         while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
             let line = String::from_utf8(pending.drain(..=end).collect())?;
@@ -735,14 +819,16 @@ async fn stream_inner(
             }
         }
     }
-    anyhow::ensure!(
+    crate::errors::require(
         pending.is_empty() && event_data.is_empty(),
-        "IncompleteStream: 连接在事件中途结束，未执行工具"
-    );
-    anyhow::ensure!(
+        ErrorCode::IncompleteStream,
+        "连接在事件中途结束，未执行工具",
+    )?;
+    crate::errors::require(
         protocol != Protocol::Messages || message_stopped,
-        "IncompleteStream: Messages 缺少结束事件。"
-    );
+        ErrorCode::IncompleteStream,
+        "Messages 缺少结束事件。",
+    )?;
     timing.lock().await.decode_ms = first
         .zip(last)
         .map(|(first, last)| last.saturating_sub(first));

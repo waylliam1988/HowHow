@@ -1,4 +1,5 @@
 //! Persisted conversation data. SessionHandle's mutex owns all delivery decisions.
+use crate::errors::ErrorCode;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -192,6 +193,8 @@ pub struct Run {
     pub state: RunState,
     pub connection: crate::provider::Connection,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_failure: Option<crate::provider::ProviderFailure>,
     pub budget: Option<crate::context::RequestBudget>,
     #[serde(default)]
     pub files: Vec<crate::run_backup::FileChange>,
@@ -210,19 +213,9 @@ impl Run {
             RunState::Finished {
                 outcome: RunOutcome::Failed
             }
-        ) && self.error.as_deref().is_some_and(|error| {
-            [
-                "ProviderTimeout:",
-                "ProviderTransport:",
-                "ProviderHttp 429 ",
-                "ProviderHttp 5",
-                "IncompleteStream:",
-                "EmptyResponse:",
-                "StreamClosed:",
-            ]
-            .iter()
-            .any(|prefix| error.starts_with(prefix))
-        })
+        ) && self
+            .provider_failure
+            .is_some_and(crate::provider::ProviderFailure::can_retry)
     }
 }
 
@@ -346,7 +339,7 @@ impl Session {
         self.runs
             .last_mut()
             .filter(|run| run.id == *id && run.state.active())
-            .ok_or_else(|| anyhow::anyhow!("RunEnded: 当前运行已结束"))
+            .ok_or_else(|| crate::errors::error(ErrorCode::RunEnded, "当前运行已结束"))
     }
 
     pub fn submit_steering(
@@ -357,17 +350,19 @@ impl Session {
     ) -> anyhow::Result<Message> {
         // A retried submission returns the original record, including terminal delivery states.
         if let Some(message) = self.messages.iter().find(|message| message.id == id) {
-            anyhow::ensure!(
+            crate::errors::require(
                 message.run_id == *run_id && message.text() == text,
-                "MessageIdConflict: 消息 ID 已用于不同原文或运行"
-            );
+                ErrorCode::MessageIdConflict,
+                "消息 ID 已用于不同原文或运行",
+            )?;
             return Ok(message.clone());
         }
         let run = self.active_run_mut(run_id)?;
-        anyhow::ensure!(
+        crate::errors::require(
             !matches!(run.state, RunState::Stopping),
-            "Stopping: 输入保留在草稿"
-        );
+            ErrorCode::Stopping,
+            "输入保留在草稿",
+        )?;
         let message = Message::user(id, run_id.clone(), text, true);
         self.messages.push(message.clone());
         Ok(message)
@@ -378,12 +373,15 @@ impl Session {
             .messages
             .iter_mut()
             .find(|message| message.id == *id && message.run_id == *run_id)
-            .ok_or_else(|| anyhow::anyhow!("NotFound: 没有此补充消息"))?;
+            .ok_or_else(|| crate::errors::error(ErrorCode::NotFound, "没有此补充消息"))?;
         match message.delivery {
             Some(SteeringState::Pending) => message.delivery = Some(SteeringState::Withdrawn),
             Some(SteeringState::Withdrawn | SteeringState::NotSent) => {}
             Some(SteeringState::Included { .. }) | None => {
-                anyhow::bail!("AlreadyIncluded: 已带入编码请求，无法撤回")
+                return Err(crate::errors::error(
+                    ErrorCode::AlreadyIncluded,
+                    "已带入编码请求，无法撤回",
+                ));
             }
         }
         Ok(message.clone())
@@ -410,12 +408,15 @@ impl Session {
         }
     }
 
-    pub fn finish(&mut self, run_id: &RunId, outcome: RunOutcome, error: Option<String>) {
+    pub fn finish(&mut self, run_id: &RunId, outcome: RunOutcome, error: Option<anyhow::Error>) {
         let time = now_millis();
         let interrupted = outcome == RunOutcome::Interrupted;
         if let Ok(run) = self.active_run_mut(run_id) {
             run.state = RunState::Finished { outcome };
-            run.error = error;
+            run.provider_failure = error
+                .as_ref()
+                .and_then(crate::provider::ProviderFailure::from_error);
+            run.error = error.map(|error| format!("{error:#}"));
             run.finished_ms = Some(time);
         }
         for message in &mut self.messages {
@@ -475,14 +476,15 @@ impl Session {
             .messages
             .iter()
             .find(|message| message.id == *id)
-            .ok_or_else(|| anyhow::anyhow!("NotFound: 消息不存在"))?;
-        anyhow::ensure!(
+            .ok_or_else(|| crate::errors::error(ErrorCode::NotFound, "消息不存在"))?;
+        crate::errors::require(
             matches!(
                 message.delivery,
                 Some(SteeringState::Withdrawn | SteeringState::NotSent)
             ),
-            "AlreadyIncluded: 只有撤回或未发送消息可恢复到草稿"
-        );
+            ErrorCode::AlreadyIncluded,
+            "只有撤回或未发送消息可恢复到草稿",
+        )?;
         if !self.draft.restored_ids.contains(id) {
             let text = message.text();
             if !self.draft.text.is_empty() {
@@ -588,6 +590,7 @@ mod tests {
                 reasoning_capability: Default::default(),
             },
             error: None,
+            provider_failure: None,
             budget: None,
             files: Vec::new(),
             undo: None,

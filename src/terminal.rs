@@ -1,4 +1,5 @@
 //! Operator-controlled ConPTY terminals; separate from model command approval.
+use crate::errors::ErrorCode;
 use crate::{application::Application, http::ApiResult};
 use axum::{
     Json, Router,
@@ -73,10 +74,15 @@ impl Registry {
     fn find(&self, id: &str) -> anyhow::Result<Arc<Terminal>> {
         self.items
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalStore: 终端状态不可用"))?
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalStore, "终端状态不可用"))?
             .get(id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("TerminalNotFound: 终端已结束或服务已重启，请新建终端"))
+            .ok_or_else(|| {
+                crate::errors::error(
+                    ErrorCode::TerminalNotFound,
+                    "终端已结束或服务已重启，请新建终端",
+                )
+            })
     }
 }
 impl Drop for Registry {
@@ -102,7 +108,7 @@ async fn list(State(app): State<Arc<Application>>, Path(id): Path<String>) -> Ap
         .terminals
         .items
         .lock()
-        .map_err(|_| anyhow::anyhow!("TerminalStore: 终端状态不可用"))?;
+        .map_err(|_| crate::errors::error(ErrorCode::TerminalStore, "终端状态不可用"))?;
     let rows:Vec<_>=items.values().filter(|item|item.session==id).map(|item|json!({"id":item.id,"title":item.title.lock().ok().as_deref(),"state":item.state.lock().ok().as_deref()})).collect();
     Ok(Json(json!({"terminals":rows})))
 }
@@ -191,7 +197,8 @@ async fn create(
     let owner = app.session(&id).await?.owner.lock().await.clone();
     crate::errors::require(
         owner.experience.permission != Some(crate::experience::PermissionPreset::ReadOnly),
-        "ReadOnly: 当前会话为只读权限，请先调整权限再打开终端",
+        ErrorCode::ReadOnly,
+        "当前会话为只读权限，请先调整权限再打开终端",
     )?;
     let root = crate::files::resolve_path(
         &owner.project,
@@ -204,7 +211,9 @@ async fn create(
     let shell = installed_shells(&app.shell.executable)
         .into_iter()
         .find(|shell| shell.id == request.shell)
-        .ok_or_else(|| anyhow::anyhow!("ShellNotFound: 此 Shell 已不可用，请重新选择。"))?;
+        .ok_or_else(|| {
+            crate::errors::error(ErrorCode::ShellNotFound, "此 Shell 已不可用，请重新选择。")
+        })?;
     let mut command = CommandBuilder::new(console_path(&shell.path));
     if shell.id != Shell::Cmd {
         command.args(["-NoLogo", "-NoExit"]);
@@ -238,7 +247,7 @@ async fn launch(
             .terminals
             .items
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalStore: 终端状态不可用"))?;
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalStore, "终端状态不可用"))?;
         if items.len() >= 128 {
             items.retain(|_, item| {
                 item.state.lock().is_ok_and(|state| {
@@ -258,7 +267,8 @@ async fn launch(
                     })
                     .count()
                     < 16,
-            "TooManyTerminals: 请先关闭不再使用的终端（每会话最多 16 个活动终端）",
+            ErrorCode::TooManyTerminals,
+            "请先关闭不再使用的终端（每会话最多 16 个活动终端）",
         )?;
     }
     let terminal = tokio::task::spawn_blocking(move || -> anyhow::Result<Arc<Terminal>> {
@@ -275,7 +285,7 @@ async fn launch(
         #[cfg(windows)]
         let tree = match child
             .process_id()
-            .ok_or_else(|| anyhow::anyhow!("TerminalProcess: 无法确定终端进程"))
+            .ok_or_else(|| crate::errors::error(ErrorCode::TerminalProcess, "无法确定终端进程"))
             .and_then(crate::managed_process::ProcessTree::attach_running)
         {
             Ok(tree) => tree,
@@ -371,7 +381,7 @@ async fn launch(
     app.terminals
         .items
         .lock()
-        .map_err(|_| anyhow::anyhow!("TerminalStore: 终端状态不可用"))?
+        .map_err(|_| crate::errors::error(ErrorCode::TerminalStore, "终端状态不可用"))?
         .insert(terminal.id.clone(), terminal.clone());
     Ok(terminal)
 }
@@ -392,7 +402,7 @@ async fn read_output(
         let mut owner = terminal
             .input_owner
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalInput: 输入暂不可用"))?;
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalInput, "输入暂不可用"))?;
         if !agent
             && let Some(client) = request.client
             && owner.as_ref().is_none_or(|owner| {
@@ -409,7 +419,7 @@ async fn read_output(
     let output = terminal
         .output
         .lock()
-        .map_err(|_| anyhow::anyhow!("TerminalOutput: 输出暂不可用"))?;
+        .map_err(|_| crate::errors::error(ErrorCode::TerminalOutput, "输出暂不可用"))?;
     let start = request
         .offset
         .max(output.start)
@@ -444,10 +454,11 @@ async fn claim(
     *terminal
         .input_owner
         .lock()
-        .map_err(|_| anyhow::anyhow!("TerminalInput: 输入暂不可用"))? = Some(InputOwner {
-        client: request.client,
-        seen: Instant::now(),
-    });
+        .map_err(|_| crate::errors::error(ErrorCode::TerminalInput, "输入暂不可用"))? =
+        Some(InputOwner {
+            client: request.client,
+            seen: Instant::now(),
+        });
     terminal
         .agent
         .store(false, std::sync::atomic::Ordering::Release);
@@ -466,13 +477,15 @@ async fn rename(
     let title = request.title.trim();
     crate::errors::require(
         !title.is_empty() && title.chars().count() <= 100 && !title.contains(char::is_control),
-        "InvalidTitle: 请输入 1 至 100 个字符的终端名称。",
+        ErrorCode::InvalidTitle,
+        "请输入 1 至 100 个字符的终端名称。",
     )?;
     let terminal = app.terminals.find(&id)?;
     *terminal
         .title
         .lock()
-        .map_err(|_| anyhow::anyhow!("TerminalStore: 终端状态不可用"))? = title.to_owned();
+        .map_err(|_| crate::errors::error(ErrorCode::TerminalStore, "终端状态不可用"))? =
+        title.to_owned();
     Ok(Json(json!({"title":title})))
 }
 async fn input(
@@ -482,7 +495,8 @@ async fn input(
 ) -> ApiResult {
     crate::errors::require(
         request.data.len() <= 64 * 1024,
-        "TerminalInput: 一次输入最多 64 KiB",
+        ErrorCode::TerminalInput,
+        "一次输入最多 64 KiB",
     )?;
     let terminal = app.terminals.find(&id)?;
     let permission = app
@@ -496,22 +510,24 @@ async fn input(
         .clone();
     crate::errors::require(
         permission != Some(crate::experience::PermissionPreset::ReadOnly),
-        "ReadOnly: 当前会话为只读权限，不能向终端发送输入",
+        ErrorCode::ReadOnly,
+        "当前会话为只读权限，不能向终端发送输入",
     )?;
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let owner = terminal
             .input_owner
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalInput: 输入暂不可用"))?;
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalInput, "输入暂不可用"))?;
         crate::errors::require(
             !terminal.agent.load(std::sync::atomic::Ordering::Acquire)
                 && owns_input(&owner, request.client),
-            "TerminalInputOwned: 另一个窗口正在输入，请先接管输入。",
+            ErrorCode::TerminalInputOwned,
+            "另一个窗口正在输入，请先接管输入。",
         )?;
         let mut writer = terminal
             .writer
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalInput: 输入暂不可用"))?;
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalInput, "输入暂不可用"))?;
         writer.write_all(request.data.as_bytes())?;
         writer.flush()?;
         Ok(())
@@ -532,23 +548,25 @@ async fn resize(
 ) -> ApiResult {
     crate::errors::require(
         (2..=500).contains(&size.cols) && (2..=500).contains(&size.rows),
-        "TerminalSize: 行列范围为 2–500",
+        ErrorCode::TerminalSize,
+        "行列范围为 2–500",
     )?;
     let terminal = app.terminals.find(&id)?;
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let owner = terminal
             .input_owner
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalInput: 输入暂不可用"))?;
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalInput, "输入暂不可用"))?;
         crate::errors::require(
             !terminal.agent.load(std::sync::atomic::Ordering::Acquire)
                 && owns_input(&owner, size.client),
-            "TerminalInputOwned: 另一个窗口正在输入，请先接管输入。",
+            ErrorCode::TerminalInputOwned,
+            "另一个窗口正在输入，请先接管输入。",
         )?;
         terminal
             .master
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalSize: 终端暂不可用"))?
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalSize, "终端暂不可用"))?
             .resize(PtySize {
                 cols: size.cols,
                 rows: size.rows,
@@ -597,7 +615,7 @@ pub async fn run_agent(
         &crate::shell::encode_command(&script),
     ]);
     invocation.cwd(console_path(&binding.cwd));
-    anyhow::ensure!(!cancel.is_cancelled(), "Cancelled: 已停止");
+    crate::errors::require(!cancel.is_cancelled(), ErrorCode::Cancelled, "已停止")?;
     let terminal = launch(
         app,
         binding.session_id.0.clone(),
@@ -622,7 +640,7 @@ pub async fn run_agent(
         let state = terminal
             .state
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalStore"))?
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalStore, "TerminalStore"))?
             .clone();
         match state {
             TerminalState::Exited { code } => {
@@ -630,7 +648,12 @@ pub async fn run_agent(
                     code: Some(code as i32),
                 };
             }
-            TerminalState::Failed { message } => anyhow::bail!("TerminalOutput: {message}"),
+            TerminalState::Failed { message } => {
+                return Err(crate::errors::error(
+                    ErrorCode::TerminalOutput,
+                    message.to_string(),
+                ));
+            }
             _ => {}
         }
         let stop = tokio::select! {
@@ -648,7 +671,7 @@ pub async fn run_agent(
         let output = terminal
             .output
             .lock()
-            .map_err(|_| anyhow::anyhow!("TerminalOutput"))?;
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalOutput, "TerminalOutput"))?;
         let bytes: Vec<_> = output.data.iter().copied().collect();
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let mut start = text.len().saturating_sub(8192);

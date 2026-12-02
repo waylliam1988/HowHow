@@ -1,4 +1,5 @@
 //! Persisted conversation interactions and operator-owned configuration.
+use crate::errors::ErrorCode;
 pub use crate::questions::{Question, QuestionState};
 use crate::{application::Application, context, files, http::ApiResult, provider, session};
 use axum::{
@@ -113,7 +114,8 @@ async fn list_files(
             .query
             .as_ref()
             .is_none_or(|query| query.len() <= 4096),
-        "InvalidPattern: 文件搜索最多接受 4096 字节。",
+        ErrorCode::InvalidPattern,
+        "文件搜索最多接受 4096 字节。",
     )?;
     crate::errors::require(
         request.exclusions.len() <= 64
@@ -123,7 +125,8 @@ async fn list_files(
                     && !rule.contains(['\\', ':', '\0'])
                     && rule.split('/').all(|part| !matches!(part, "" | "." | ".."))
             }),
-        "InvalidPattern: 排除项须为名称或工作区相对路径。",
+        ErrorCode::InvalidPattern,
+        "排除项须为名称或工作区相对路径。",
     )?;
     let result = tokio::task::spawn_blocking(move || {
         files::list_paths(
@@ -200,7 +203,8 @@ async fn context_info(State(app): State<Arc<Application>>, Path(id): Path<String
 pub(crate) fn validate_text(text: &str) -> anyhow::Result<()> {
     crate::errors::require(
         !text.trim().is_empty() && text.len() <= 256 * 1024,
-        "InvalidMessage: 消息为空或超过 256 KiB",
+        ErrorCode::InvalidMessage,
+        "消息为空或超过 256 KiB",
     )?;
     Ok(())
 }

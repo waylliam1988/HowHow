@@ -1,3 +1,4 @@
+use crate::errors::ErrorCode;
 use crate::{application::Application, errors, http::ApiResult, session};
 use axum::{
     Json, Router,
@@ -63,7 +64,7 @@ pub fn decode(arguments: &str) -> anyhow::Result<Vec<Item>> {
 
     serde_json::from_str::<Arguments>(arguments)
         .map(|arguments| arguments.questions)
-        .map_err(|error| anyhow::anyhow!("InvalidArguments: {error}"))
+        .map_err(|error| crate::errors::error(ErrorCode::InvalidArguments, format!("{error}")))
 }
 
 pub fn schema() -> Value {
@@ -85,7 +86,7 @@ pub fn schema() -> Value {
 }
 
 fn validate_prompt(items: &[Item]) -> anyhow::Result<()> {
-    errors::require(
+    crate::errors::require(
         (1..=MAX_QUESTIONS).contains(&items.len())
             && items.iter().all(|item| {
                 let mut options = HashSet::new();
@@ -98,7 +99,8 @@ fn validate_prompt(items: &[Item]) -> anyhow::Result<()> {
                             && options.insert(option.trim())
                     })
             }),
-        "InvalidQuestion: 问题或选项无效",
+        ErrorCode::InvalidQuestion,
+        "问题或选项无效",
     )
 }
 
@@ -114,7 +116,11 @@ pub async fn ask(
     let id = uuid::Uuid::new_v4().to_string();
     {
         let mut owner = handle.owner.lock().await;
-        anyhow::ensure!(!cancel.is_cancelled(), "Cancelled: 用户已停止，未取得回答");
+        crate::errors::require(
+            !cancel.is_cancelled(),
+            ErrorCode::Cancelled,
+            "用户已停止，未取得回答",
+        )?;
         let mut next = owner.clone();
         next.experience.questions.push(Question {
             id: id.clone(),
@@ -131,7 +137,11 @@ pub async fn ask(
         let notified = handle.interaction.notified();
         {
             let owner = handle.owner.lock().await;
-            anyhow::ensure!(!cancel.is_cancelled(), "Cancelled: 用户已停止，未取得回答");
+            crate::errors::require(
+                !cancel.is_cancelled(),
+                ErrorCode::Cancelled,
+                "用户已停止，未取得回答",
+            )?;
             let item = find_question(&owner, &id)?;
             match &item.state {
                 QuestionState::Answered { answers } => {
@@ -150,13 +160,18 @@ pub async fn ask(
                         .collect();
                     return Ok(json!({"answers": answers}));
                 }
-                QuestionState::Cancelled => anyhow::bail!("Cancelled: 用户已停止，未取得回答"),
+                QuestionState::Cancelled => {
+                    return Err(crate::errors::error(
+                        ErrorCode::Cancelled,
+                        "用户已停止，未取得回答",
+                    ));
+                }
                 QuestionState::Pending => {}
             }
         }
         tokio::select! {
             _ = notified => {}
-            _ = cancel.cancelled() => anyhow::bail!("Cancelled: 用户已停止，未取得回答"),
+            _ = cancel.cancelled() => return Err(crate::errors::error(ErrorCode::Cancelled, "用户已停止，未取得回答")),
         }
     }
 }
@@ -168,9 +183,10 @@ struct Submission {
 }
 
 fn response(items: &[Item], mut answers: Vec<Answer>) -> anyhow::Result<Vec<Answer>> {
-    errors::require(
+    crate::errors::require(
         items.len() == answers.len(),
-        "InvalidQuestion: 请按顺序提交每道题的答案",
+        ErrorCode::InvalidQuestion,
+        "请按顺序提交每道题的答案",
     )?;
     for (item, answer) in items.iter().zip(&mut answers) {
         answer.custom = answer.custom.take().and_then(|text| {
@@ -178,7 +194,7 @@ fn response(items: &[Item], mut answers: Vec<Answer>) -> anyhow::Result<Vec<Answ
             (!text.is_empty()).then(|| text.to_owned())
         });
         let selected: HashSet<_> = answer.selected.iter().collect();
-        errors::require(
+        crate::errors::require(
             answer
                 .custom
                 .as_ref()
@@ -187,7 +203,8 @@ fn response(items: &[Item], mut answers: Vec<Answer>) -> anyhow::Result<Vec<Answ
                 && selected.iter().all(|label| item.options.contains(label))
                 && (item.multi_select
                     || selected.len() + usize::from(answer.custom.is_some()) <= 1),
-            "InvalidQuestion: 答案与选项不匹配或自定义答案太长",
+            ErrorCode::InvalidQuestion,
+            "答案与选项不匹配或自定义答案太长",
         )?;
         answer.selected = item
             .options
@@ -209,7 +226,7 @@ fn find_question<'a>(owner: &'a session::Session, id: &str) -> anyhow::Result<&'
         .questions
         .iter()
         .find(|item| item.id == id)
-        .ok_or_else(|| errors::error("QuestionNotFound", "问题不存在"))
+        .ok_or_else(|| errors::error(ErrorCode::QuestionNotFound, "问题不存在"))
 }
 
 async fn answer(
@@ -220,20 +237,26 @@ async fn answer(
     let handle = app.session(&id).await?;
     let mut owner = handle.owner.lock().await;
     let item = find_question(&owner, &question)?;
-    errors::require(
+    crate::errors::require(
         item.state != QuestionState::Cancelled,
-        "QuestionClosed: 问题已结束",
+        ErrorCode::QuestionClosed,
+        "问题已结束",
     )?;
     let answers = response(&item.questions, request.answers)?;
     if let QuestionState::Answered { answers: previous } = &item.state {
-        errors::require(*previous == answers, "AlreadyAnswered: 此问题已经处理")?;
+        crate::errors::require(
+            *previous == answers,
+            ErrorCode::AlreadyAnswered,
+            "此问题已经处理",
+        )?;
         return Ok(Json(crate::http::session_view(&owner)));
     }
-    errors::require(
+    crate::errors::require(
         owner.active_run().is_some_and(|run| {
             run.id == item.run_id && !matches!(run.state, session::RunState::Stopping)
         }),
-        "QuestionClosed: 问题已结束",
+        ErrorCode::QuestionClosed,
+        "问题已结束",
     )?;
     let mut next = owner.clone();
     let item = next

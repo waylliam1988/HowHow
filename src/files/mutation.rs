@@ -1,5 +1,6 @@
 //! File authority, prepared edits and durable backup-before-write ordering.
 use super::*;
+use crate::errors::ErrorCode;
 use std::{ops::Range, sync::Arc};
 
 pub(super) fn authorized_ranges(
@@ -12,19 +13,24 @@ pub(super) fn authorized_ranges(
         .iter()
         .rfind(|reference| reference.run_id == *run && reference.path == path)
         .ok_or_else(|| {
-            anyhow::anyhow!("ReadRequired: 请先调用 read_file 读取目标文件，收到结果后再修改")
+            crate::errors::error(
+                ErrorCode::ReadRequired,
+                "请先调用 read_file 读取目标文件，收到结果后再修改",
+            )
         })?;
-    anyhow::ensure!(
+    crate::errors::require(
         latest.version == version(current),
-        "StaleRead: 文件在读取后已变化，请重新 read_file"
-    );
+        ErrorCode::StaleRead,
+        "文件在读取后已变化，请重新 read_file",
+    )?;
     let ranges = merged_read_ranges(latest, references.iter());
-    anyhow::ensure!(
+    crate::errors::require(
         ranges
             .iter()
             .all(|range| range.start <= range.end && range.end <= current.len()),
-        "OutOfReadRange: 读取范围无效"
-    );
+        ErrorCode::OutOfReadRange,
+        "读取范围无效",
+    )?;
     Ok(ranges)
 }
 
@@ -114,10 +120,11 @@ pub fn prepare_mutation(
     let path = canonical_relative(root, request.path())?;
     let (after, matches, kind) = match request {
         MutationRequest::Create(request) => {
-            anyhow::ensure!(
+            crate::errors::require(
                 before.is_none(),
-                "AlreadyExists: write_file 只创建新文件；请 read_file → edit"
-            );
+                ErrorCode::AlreadyExists,
+                "write_file 只创建新文件；请 read_file → edit",
+            )?;
             (
                 Some(request.content.into_bytes()),
                 Vec::new(),
@@ -125,16 +132,17 @@ pub fn prepare_mutation(
             )
         }
         MutationRequest::Edit(request) => {
-            let bytes = before
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("NotFound: 文件不存在，请用 write_file 创建"))?;
+            let bytes = before.as_deref().ok_or_else(|| {
+                crate::errors::error(ErrorCode::NotFound, "文件不存在，请用 write_file 创建")
+            })?;
             let ranges = authorized_ranges(references, run, &path, bytes)?;
             match (request.content, request.replacements) {
                 (Some(content), None) => {
-                    anyhow::ensure!(
+                    crate::errors::require(
                         covers_file(&ranges, bytes.len()),
-                        "IncompleteRead: 完整覆盖需要读完同一版本的文件"
-                    );
+                        ErrorCode::IncompleteRead,
+                        "完整覆盖需要读完同一版本的文件",
+                    )?;
                     (
                         Some(crate::edit::replace_content(bytes, &content)?),
                         vec![json!({"kind":"full_content",
@@ -163,23 +171,29 @@ pub fn prepare_mutation(
                         MutationKind::Edit,
                     )
                 }
-                _ => anyhow::bail!("EditModeConflict: content 与 replacements 必须且只能提供一种"),
+                _ => {
+                    return Err(crate::errors::error(
+                        ErrorCode::EditModeConflict,
+                        "content 与 replacements 必须且只能提供一种",
+                    ));
+                }
             }
         }
         MutationRequest::Delete(_) => {
             let bytes = before
                 .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("NotFound: 文件不存在，未删除"))?;
+                .ok_or_else(|| crate::errors::error(ErrorCode::NotFound, "文件不存在，未删除"))?;
             authorized_ranges(references, run, &path, bytes)?;
             (None, Vec::new(), MutationKind::Delete)
         }
     };
-    anyhow::ensure!(
+    crate::errors::require(
         after
             .as_ref()
             .is_none_or(|bytes| bytes.len() <= MAX_FILE_BYTES),
-        "FileTooLarge: 单文件工具写入上限为 8 MiB"
-    );
+        ErrorCode::FileTooLarge,
+        "单文件工具写入上限为 8 MiB",
+    )?;
     Ok(PreparedMutation {
         path,
         before,
@@ -192,10 +206,11 @@ pub fn prepare_mutation(
 fn commit_prepared(root: &Path, plan: &PreparedMutation) -> anyhow::Result<()> {
     let path = resolve_path(root, &plan.path)?;
     let current = crate::run_backup::current_bytes(root, &plan.path)?;
-    anyhow::ensure!(
+    crate::errors::require(
         current.as_deref().map(version) == plan.before.as_deref().map(version),
-        "StaleRead: 备份后目标又发生变化，未写入；请重新读取"
-    );
+        ErrorCode::StaleRead,
+        "备份后目标又发生变化，未写入；请重新读取",
+    )?;
     match &plan.after {
         Some(after) => atomic_write_path(&path, after, matches!(plan.kind, MutationKind::Create))?,
         None => std::fs::remove_file(&path)?,
@@ -305,7 +320,10 @@ pub async fn execute_mutation(
                 .iter_mut()
                 .find(|change| change.path == plan.path)
                 .ok_or_else(|| {
-                    anyhow::anyhow!("BackupRecordMissing: 已写入但缺少备份记录，不能自动 Undo")
+                    crate::errors::error(
+                        ErrorCode::BackupRecordMissing,
+                        "已写入但缺少备份记录，不能自动 Undo",
+                    )
                 })?;
             crate::run_backup::record_tool_after(&data, &run, change, plan.after.as_deref())?;
             let diff = crate::run_backup::diff(&data, &run, change)?;
@@ -326,9 +344,10 @@ pub async fn execute_mutation(
             {
                 change.confirmation = crate::run_backup::Confirmation::Unknown;
             }
-            return Err(
-                error.context("AfterRecordFailed: 文件已写入，但确认记录失败；本条不能自动 Undo")
-            );
+            return Err(crate::errors::error(
+                ErrorCode::AfterRecordFailed,
+                format!("文件已写入，但确认记录失败；本条不能自动 Undo。{error:#}"),
+            ));
         }
     }
     Ok(ToolExecution {

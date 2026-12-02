@@ -1,4 +1,5 @@
 use super::{ApiResult, session_view};
+use crate::errors::ErrorCode;
 use crate::{application::Application, provider};
 use axum::{
     Json, Router,
@@ -39,7 +40,7 @@ async fn picker_status(State(app): State<Arc<Application>>, Path(id): Path<Strin
     if owner.active.as_ref() == Some(&id) {
         return Ok(Json(json!({"kind":"selecting","id":id})));
     }
-    Err(crate::errors::error("PickerNotFound", "选择记录已过期，请重新打开。").into())
+    Err(crate::errors::error(ErrorCode::PickerNotFound, "选择记录已过期，请重新打开。").into())
 }
 
 async fn select_model(
@@ -61,7 +62,8 @@ async fn select_model(
     let mut next = owner.clone();
     crate::errors::require(
         next.experience.profile_id == profile_id,
-        "ProfileChanged: 连接已变更，请重新选择模型",
+        ErrorCode::ProfileChanged,
+        "连接已变更，请重新选择模型",
     )?;
     next.model_selection = Some(selection);
     app.publish(&handle, &next).await?;

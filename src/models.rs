@@ -1,4 +1,5 @@
 //! Local model identity, advertised controls, and finite request compilation.
+use crate::errors::ErrorCode;
 use crate::provider::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -351,7 +352,7 @@ pub async fn discover(
         }
     }
     Err(crate::errors::error(
-        "NoLocalModel",
+        ErrorCode::NoLocalModel,
         "未找到本地模型服务，请启动服务或输入实际地址。",
     ))
 }

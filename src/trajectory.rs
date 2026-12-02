@@ -1,4 +1,5 @@
 //! Request inspection keeps prompt snapshots out of the chat event stream.
+use crate::errors::ErrorCode;
 use crate::{application::Application, http::ApiResult, provider, session};
 use axum::{
     Json, Router,
@@ -366,7 +367,8 @@ async fn search(
     let needle = search.q.trim().to_lowercase();
     crate::errors::require(
         !needle.is_empty() && needle.len() <= 512,
-        "InvalidSearch: 查询长度无效",
+        ErrorCode::InvalidSearch,
+        "查询长度无效",
     )?;
     let handle = app.session(&session).await?;
     let snapshot = handle.owner.lock().await.clone();
@@ -428,7 +430,7 @@ async fn record_detail(
         .messages
         .iter()
         .find_map(|message| message.blocks.iter().find(|block| block.id.0 == id))
-        .ok_or_else(|| crate::errors::error("NotFound", "这条轨迹记录已不可用。"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::NotFound, "这条轨迹记录已不可用。"))?;
     Ok(Json(json!(block)))
 }
 
@@ -441,7 +443,7 @@ async fn detail(
         .store
         .model_request(session, id.clone())
         .await?
-        .ok_or_else(|| anyhow::anyhow!("NotFound: 这条模型请求没有记录。"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::NotFound, "这条模型请求没有记录。"))?;
     let owner = handle.owner.lock().await;
     if let Some(message) = owner.messages.iter().find(|message| message.id.0 == id) {
         entry["output"] = json!(message.blocks);

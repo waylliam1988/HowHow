@@ -1,4 +1,5 @@
 use super::ApiResult;
+use crate::errors::ErrorCode;
 use crate::{
     agent,
     application::Application,
@@ -49,7 +50,8 @@ impl Submission {
     fn check_attachment_match(&self, existing: &[String]) -> anyhow::Result<()> {
         crate::errors::require(
             existing == self.attachments,
-            "MessageIdConflict: 附件与原消息不一致",
+            ErrorCode::MessageIdConflict,
+            "附件与原消息不一致",
         )
     }
 }
@@ -211,7 +213,7 @@ async fn get_steering(
         .messages
         .iter()
         .find(|message| message.id.0 == message_id && message.run_id.0 == run_id)
-        .ok_or_else(|| anyhow::anyhow!("MessageNotFound"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::MessageNotFound, "MessageNotFound"))?;
     Ok(Json(json!(message)))
 }
 
@@ -254,7 +256,7 @@ async fn changes(State(app): State<Arc<Application>>, Path(id): Path<String>) ->
             .runs
             .iter()
             .find(|run| run.id.0 == id)
-            .ok_or_else(|| anyhow::anyhow!("RunNotFound"))?
+            .ok_or_else(|| crate::errors::error(ErrorCode::RunNotFound, "RunNotFound"))?
             .clone();
         (owner.project.clone(), record)
     };
@@ -306,10 +308,11 @@ async fn edit_steering(
         .messages
         .iter_mut()
         .find(|item| item.id.0 == message && item.run_id.0 == id)
-        .ok_or_else(|| anyhow::anyhow!("MessageNotFound: 补充消息不存在"))?;
+        .ok_or_else(|| crate::errors::error(ErrorCode::MessageNotFound, "补充消息不存在"))?;
     crate::errors::require(
         matches!(item.delivery, Some(session::SteeringState::Pending)),
-        "AlreadyIncluded: 已取走的消息不能编辑",
+        ErrorCode::AlreadyIncluded,
+        "已取走的消息不能编辑",
     )?;
     *item.blocks_mut() = vec![session::Block {
         id: session::BlockId::new(),
