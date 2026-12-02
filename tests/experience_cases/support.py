@@ -72,7 +72,8 @@ class ExperienceModel(MockModel):
             return
         last_user=max((i for i,m in enumerate(request['messages']) if m['role']=='user'),default=0)
         tools = [m for m in request['messages'][last_user:] if m['role'] == 'tool']
-        if mode == 'hold':
+        retired_tool_first_request = mode == 'retired-question-tool' and len(fixture.requests) == 1
+        if mode == 'hold' or retired_tool_first_request:
             fixture.release.wait(20)
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
@@ -89,21 +90,8 @@ class ExperienceModel(MockModel):
             elif mode == 'interactive' and not tools:
                 calls=[('terminal','run',{'command':"$answer = Read-Host 'take over'; Write-Output ('ANSWER-' + $answer); exit 0",
                                           'mode':'interactive','cwd':'.','timeout_seconds':30})]
-            elif mode in ('question', 'question-batch', 'question-max', 'question-too-many') and not tools:
-                questions = [{'question': '使用哪个名称？', 'options': ['甲', '乙']}]
-                if mode == 'question-batch':
-                    questions.extend([
-                        {'question': '启用哪些选项？', 'options': ['日志', '预览'], 'multi_select': True},
-                        {'question': '还有其他要求吗？'},
-                    ])
-                elif mode in ('question-max', 'question-too-many'):
-                    questions = [{'question': f'第 {i + 1} 题'} for i in range(16 if mode == 'question-max' else 17)]
-                calls = [('q', 'ask_user_question', {'questions': questions})]
-            elif mode in ('question-mixed', 'question-duplicate'):
-                question = {'questions': [{'question': '继续吗？'}]}
-                first = ('q0', 'ask_user_question', question) if mode == 'question-duplicate' else (
-                    'w', 'write_file', {'path': 'must-not-exist.txt', 'content': 'bad'})
-                calls = [first, ('q1', 'ask_user_question', question)]
+            elif retired_tool_first_request:
+                calls = [('q', 'ask_user_question', {})]
             elif mode == 'readonly-guard' and not tools:
                 calls = [('w', 'write_file', {'path':'must-not-exist.txt', 'content':'bad'}),
                          ('r', 'run', {'command':'Write-Output bad', 'cwd':'.'}),
@@ -118,6 +106,11 @@ class ExperienceModel(MockModel):
                     emit({'content': '\n  \n'})
                 emit({'tool_calls':[{'index':i,'id':id,'type':'function','function':{'name':name,'arguments':json.dumps(args)}} for i,(id,name,args) in enumerate(calls)]})
                 emit({},'tool_calls')
+            elif mode == 'chat-question':
+                text = ('已选择乙。' if request['messages'][last_user]['content'] == '第二个'
+                        else '使用哪个名称？\n\n1. 甲（推荐，沿用现有名称）\n2. 乙')
+                emit({'content': text})
+                emit({}, 'stop')
             elif mode in ('rail-short', 'rail-stream'):
                 emit({'content': '短回答。'})
                 if mode == 'rail-stream':

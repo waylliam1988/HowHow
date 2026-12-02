@@ -19,7 +19,7 @@
 | `src/shell.rs` / `src/approval.rs` / `src/managed_process.rs` | 非交互 PowerShell 执行、审批状态机、Windows Job 进程树清理与日志排空 |
 | `src/terminal.rs` | 操作者交互式 ConPTY 终端（独立于模型命令审批） |
 | `src/provider.rs` / `src/anthropic.rs` / `src/models.rs` | Chat Completions / Messages 协议适配、自动发现、思考档位能力探测与重试策略 |
-| `src/experience/` / `src/questions.rs` | 多配置与权限预设、会话分叉、队列及批量提问 |
+| `src/experience/` | 多配置与权限预设、会话分叉及队列 |
 | `src/git_changes.rs` / `src/attachments.rs` / `src/trajectory.rs` | 本地 Git 差异审阅、附件上传与 HTML 沙箱预览、请求轨迹与耗时/缓存统计 |
 | `src/store.rs` / `src/session.rs` / `src/navigation.rs` | 常驻 SQLite 连接与按消息增量写库、会话状态机、侧栏工作区组织 |
 

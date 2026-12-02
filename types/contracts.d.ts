@@ -26,9 +26,6 @@ export type Budget = Checked<typeof contracts.budget>;
 export type Draft = Checked<typeof contracts.draft>;
 export type Attachment = Checked<typeof contracts.attachment>;
 export type QueuedInput = Checked<typeof contracts.queueItem>;
-export type Question = Checked<typeof contracts.question>;
-export type QuestionState = Checked<typeof contracts.questionState>;
-export type Answer = Checked<typeof contracts.answer>;
 export type FileEntry = Checked<typeof contracts.fileEntry>;
 export type FilePreview = Checked<typeof contracts.filePreview>;
 export type FileRead = Checked<typeof contracts.fileRead>;
@@ -43,7 +40,6 @@ export type Permission = Checked<typeof contracts.permission>;
 
 export type TurnOutline = NonNullable<Session['turn_outline']>;
 export type SessionStatus = SessionSummary['status'];
-export type QuestionItem = Question['questions'][number];
 export type TrajectoryRow = Trajectory['requests'][number];
 export type TrajectoryEvent = Trajectory['standalone'][number];
 

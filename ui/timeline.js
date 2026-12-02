@@ -3,16 +3,15 @@
 /** @typedef {import('../types/contracts.js').Message} Message */
 /** @typedef {import('../types/contracts.js').Block} Block */
 /** @typedef {import('../types/contracts.js').ToolBlock} ToolBlock */
-/** @typedef {import('../types/contracts.js').Question} Question */
 /** @typedef {import('./tool-inspection.js').DisplayTool} DisplayTool */
 /** @typedef {(node: Element, top: number) => void} LayoutChange */
 /** @typedef {{onWithdraw: (message: Message) => unknown, onRestore: (message: Message) => unknown,
  * hasRestored?: (sessionId: string, messageId: string) => boolean, onLayout: LayoutChange,
  * openTool: (block: DisplayTool) => unknown, openSummary: (message: Message) => unknown,
- * openChanges: (id: string, path?: string) => unknown, openQuestion: (question: Question) => void}} TimelineOptions */
+ * openChanges: (id: string, path?: string) => unknown}} TimelineOptions */
 /** @typedef {{root: HTMLElement, lastMessage?: Message, lastBlock?: Block, lastRunning?: boolean, signature?: string,
  * reason?: HTMLElement, updateMessage?: (message: Message) => void, updateSnapshot?: (snapshot: Session) => void,
- * updateBlock?: (block: Block | DisplayTool, running: boolean) => void, updateQuestion?: (question: Question) => void,
+ * updateBlock?: (block: Block | DisplayTool, running: boolean) => void,
  * updateRun?: (run: Run, presentation: {answer: Message | undefined, hasContent: boolean, open: boolean, key: string, messages: Message[]}) => void}} TimelineEntry */
 import * as wire from './contracts.js';
 import { errorMessage, storedValue } from './validation.js';
@@ -28,7 +27,6 @@ import { createApproval, commandTerminalProps } from './commands.js';
 import { tip } from './popups.js';
 import { fileButton, openFileFrom } from './file-links.js';
 import { formDialog } from './dialogs.js';
-import { questionReply, questionStatus } from './question-card.js';
 import { renderMessageAttachments } from './attachments.js';
 
 /** @param {{ text: string; }} block */
@@ -185,7 +183,7 @@ function createToolRow(onLayout, openTool, memoryKey) {
     const resultChanged = !block?.result && next.result;
     block = next;
     /** @type {Record<string, string>} */
-    const names = { glob: '查找路径', read_file: '读取文件', grep: '搜索', read_output: '读取输出', ask_user_question: '询问用户', write_file: '创建文件', edit: '编辑文件', delete_file: '删除文件', run: '执行命令' };
+    const names = { glob: '查找路径', read_file: '读取文件', grep: '搜索', read_output: '读取输出', write_file: '创建文件', edit: '编辑文件', delete_file: '删除文件', run: '执行命令' };
     setText(row.titleText, names[block.name] ?? block.name ?? '工具');
     /** @type {Record<string, string>} */
     const glyphs = { glob: 'folder-open-outline', grep: 'search-outline', read_file: 'browse-outline', read_output: 'api-outline', write_file: 'edit-outline', edit: 'edit-outline', delete_file: 'trash-outline', run: 'code-outline' };
@@ -280,26 +278,8 @@ function compactionRow(message, openSummary) {
   return { root, updateSnapshot };
 }
 
-/** @param {Question} question @param {TimelineOptions['openQuestion']} openQuestion */
-function questionTool(question, openQuestion) {
-  const root = element('div', 'chat-flowItem');
-  const button = element('button', 'question-tool');
-  button.type = 'button';
-  const status = element('span', 'question-toolStatus');
-  const prompt = element('span', 'question-toolPrompt', question.questions.map(item => item.question).join(' · '));
-  button.append(icon('question-outline', 16), status, prompt);
-  root.append(button);
-  button.addEventListener('click', () => openQuestion(question));
-  return { root,
-    /** @param {Question} next */
-    updateQuestion(next) {
-    question = next;
-    setText(status, questionStatus[next.state.kind]);
-  } };
-}
-
 /** @param {HTMLElement} host @param {TimelineOptions} options */
-export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () => false, onLayout, openTool, openSummary, openChanges, openQuestion }) {
+export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () => false, onLayout, openTool, openSummary, openChanges }) {
   /** @type {Map<string, TimelineEntry>} */ const entries = new Map([]);
   const status = element('div', 'chat-running'); status.dataset.chatRunning = '';
   const divider = element('span', 'chat-runningDivider'); divider.ariaHidden = 'true';
@@ -403,8 +383,6 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
     const pending = [];
     const active = snapshot.runs.at(-1)?.state.kind !== 'finished' ? snapshot.runs.at(-1) : null;
     const runs = new Map(snapshot.runs.map(run => [run.id, run]));
-    const questions = snapshot.experience?.questions ?? [];
-    const questionsByBlock = new Map(questions.map(question => [question.block_id, question]));
     const presentations = new Map(snapshot.runs.filter(run => run.state.kind === 'finished')
       .map(run => [run.id, turnPresentation(snapshot, run)]));
     /** @param {string} key @param {() => TimelineEntry} factory */
@@ -433,21 +411,6 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
       } else {
         message.blocks.forEach((block, index) => {
           const presentation = presentations.get(message.run_id);
-          if (block.kind === 'tool' && block.name === 'ask_user_question') {
-            const question = questionsByBlock.get(block.id);
-            const answers = wire.toolDetails(block.result) ? block.result.answers : undefined;
-            if (question) {
-              const row = get('question-tool-' + block.id, () => questionTool(question, openQuestion));
-              row.updateQuestion?.(question);
-              row.root.hidden = !!presentation && !presentation.open;
-              desired.push(row.root);
-            }
-            if (answers?.length) {
-              const reply = get('question-reply-' + block.id, () => ({ root: questionReply(answers, question?.answered_ms) }));
-              desired.push(reply.root);
-            }
-            if (question || answers?.length) return;
-          }
           const running = active?.id === message.run_id && message.finish_reason === null && index === message.blocks.length - 1;
           const row = get(block.id, () => {
             if (block.kind === 'reasoning') return createReasoningRow(onLayout, block.id);

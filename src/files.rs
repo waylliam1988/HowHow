@@ -158,7 +158,6 @@ pub enum ToolRequest {
     ReadOutput(OutputRequest),
     Mutation(MutationRequest),
     Run(crate::shell::RunRequest),
-    Question(Vec<crate::questions::Item>),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -176,12 +175,6 @@ pub fn decode_tool_args(
     name: &str,
     arguments: &str,
 ) -> anyhow::Result<(ToolRequest, Vec<ArgumentRepair>)> {
-    if name == crate::questions::TOOL_NAME {
-        return Ok((
-            ToolRequest::Question(crate::questions::decode(arguments)?),
-            Vec::new(),
-        ));
-    }
     let mut value: Value = serde_json::from_str(arguments)?;
     let map = value
         .as_object_mut()
@@ -366,12 +359,6 @@ pub fn execute(
             return Err(crate::errors::error(
                 ErrorCode::CommandApproval,
                 "命令必须经过审批拥有者",
-            ));
-        }
-        ToolRequest::Question(_) => {
-            return Err(crate::errors::error(
-                ErrorCode::InteractionOwner,
-                "交互工具必须经过会话所有者",
             ));
         }
     };

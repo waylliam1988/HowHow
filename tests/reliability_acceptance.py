@@ -167,7 +167,7 @@ def tokenizer_races():
         f.start()
         assert f.count_entered.wait(5)
         stale_request = f.count_requests[-1]
-        assert len(stale_request['tools']) == 9
+        assert len(stale_request['tools']) == 8
         assert 'PowerShell' in stale_request['messages'][0]['content']
         f.client.call(f'/api/sessions/{f.sid}/permission', 'read_only', 'PUT')
         f.count_release.set()
@@ -177,7 +177,7 @@ def tokenizer_races():
         fresh_request = f.requests[-1]
         assert fresh_request == f.count_requests[-1]
         assert {row['function']['name'] for row in fresh_request['tools']} == {
-            'glob', 'grep', 'read_file', 'read_output', 'ask_user_question',
+            'glob', 'grep', 'read_file', 'read_output',
         }
         assert 'PowerShell' not in fresh_request['messages'][0]['content']
         assert 'write_file' not in fresh_request['messages'][0]['content']

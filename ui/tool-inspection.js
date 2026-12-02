@@ -128,7 +128,7 @@ export function renderToolInspection(block, readOutput) {
     const result = wire.toolDetails(value.result) ? value.result : undefined;
     const search = wire.searchResult(value.result) ? value.result : undefined;
     /** @type {Record<string, string>} */
-    const names = { read_file: '读取文件', grep: '搜索内容', glob: '查找文件', write_file: '创建文件', edit: '编辑文件', delete_file: '删除文件', run: '执行命令', read_output: '读取输出', ask_user_question: '询问用户' };
+    const names = { read_file: '读取文件', grep: '搜索内容', glob: '查找文件', write_file: '创建文件', edit: '编辑文件', delete_file: '删除文件', run: '执行命令', read_output: '读取输出' };
     const outcome = value.command?.state.kind === 'finished' ? value.command.state.outcome : undefined;
     const state = outcome?.kind === 'exited' ? (outcome.code === 0 ? 'ok' : 'error') : outcome?.kind ?? value.command?.state.kind ?? value.state;
     const labels = { preparing: '准备中', launching: '正在启动', stopped: '已停止', pending: '等待执行', running: '执行中', succeeded: '已完成', completed: '已完成', ok: '已完成', failed: '失败', spawn_failed: '启动失败', error: '失败', awaiting_approval: '等待审批', finished: '已结束', cancelled: '已停止', interrupted: '已中断', timed_out: '已超时', denied: '未获批准', proposed: '准备中', done: '已完成' };

@@ -1,6 +1,5 @@
 //! Persisted conversation interactions and operator-owned configuration.
 use crate::errors::ErrorCode;
-pub use crate::questions::{Question, QuestionState};
 use crate::{application::Application, context, files, http::ApiResult, provider, session};
 use axum::{
     Json, Router,
@@ -72,8 +71,6 @@ pub struct Conversation {
     pub attachments: Vec<crate::attachments::Attachment>,
     #[serde(default)]
     pub message_attachments: HashMap<String, Vec<String>>,
-    #[serde(default)]
-    pub questions: Vec<Question>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,7 +98,6 @@ pub fn routes() -> Router<Arc<Application>> {
         .merge(fork::routes())
         .route("/api/sessions/{id}/files", post(list_files))
         .route("/api/sessions/{id}/context", get(context_info))
-        .merge(crate::questions::routes())
 }
 async fn list_files(
     State(app): State<Arc<Application>>,

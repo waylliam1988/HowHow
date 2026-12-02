@@ -141,18 +141,6 @@ const queueState = either(
   shape({ kind: choice('included'), run_id: string }),
 );
 export const queueItem = shape({ id: string, text: string, attachments: array(string), state: queueState });
-export const questionItem = shape({ question: string, options: array(string), multi_select: boolean });
-const questionArgument = shape({ question: string, options: optional(array(string)), multi_select: optional(boolean) });
-export const answer = shape({ selected: array(string), custom: optional(string) });
-const toolAnswer = shape({ question: string, selected: array(string), custom: optional(string), skipped: optional(boolean) });
-export const questionState = either(
-  shape({ kind: choice('pending', 'cancelled') }),
-  shape({ kind: choice('answered'), answers: array(answer) }),
-);
-export const question = shape({
-  id: string, run_id: string, block_id: string, questions: array(questionItem),
-  answered_ms: optional(count), state: questionState,
-});
 const compactionAttempt = either(
   shape({ kind: choice('none') }),
   shape({ kind: choice('running'), run_id: string }),
@@ -162,7 +150,7 @@ const compactionAttempt = either(
 const projection = shape({ summary_message_id: nullable(string), last_attempt: compactionAttempt });
 const experience = shape({
   origin: nullable(origin), profile_id: nullable(string), permission: nullable(permission), queue: array(queueItem),
-  attachments: array(attachment), message_attachments: record(array(string)), questions: array(question),
+  attachments: array(attachment), message_attachments: record(array(string)),
 });
 export const draft = shape({ text: string, restored_ids: array(string) });
 const turnOutline = record(shape({ prompt: optional(string), response: optional(string) }));
@@ -248,12 +236,10 @@ export const stoppedRun = nullable(run);
 export const toolArguments = shape({
   path: optional(string), command: optional(string), pattern: optional(string), output_id: optional(string),
   replacements: optional(array(shape({ old_string: string, new_string: string }))),
-  questions: optional(array(questionArgument)),
 });
 export const toolDetails = shape({
   range: optional(fileRange), version: optional(string), file_bytes: optional(count), notice: optional(string),
   error: optional(either(string, userError)),
-  answers: optional(array(toolAnswer)),
 });
 export const editMatches = shape({ matches: array(either(
   shape({ kind: choice('exact', 'line_end_whitespace', 'full_content') }),

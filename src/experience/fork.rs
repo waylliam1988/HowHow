@@ -60,7 +60,6 @@ async fn fork(
     child.model_selection = source.model_selection.clone();
     child.experience = source.experience.clone();
     child.experience.queue.clear();
-    child.experience.questions.clear();
     child.experience.origin = Some(Origin {
         session_id: source.id.clone(),
         message_id: boundary.id.clone(),

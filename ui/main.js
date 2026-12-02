@@ -10,7 +10,6 @@ import { element, icon, setText, displayPath, requiredElement } from './dom.js';
 import { mountIcons } from './icons.js';
 import { createTimeline, createScrollController, renderToolInspection } from './timeline.js';
 import { createComposer } from './composer.js';
-import { createQuestionComposer } from './question-card.js';
 import { renderMarkdown } from './markdown.js';
 import { createGitDocument } from './git-view.js';
 import { createChanges } from './changes.js';
@@ -206,7 +205,6 @@ history = createHistory({ getSessionId: () => current?.id,
   notify,
   canRead: () => !layout.geometry()?.drawerOpen && !layout.geometry()?.fullscreen && !document.querySelector('dialog[open]'),
 });
-const questionComposer = createQuestionComposer({ onRestoreFocus: composer.focus, onStop: composer.stop });
 const timeline = createTimeline(requiredElement('#timeline'), {
   onWithdraw: message => composer.withdraw(message), onRestore: message => composer.restore(message),
   hasRestored: composer.hasRestored,
@@ -218,7 +216,6 @@ const timeline = createTimeline(requiredElement('#timeline'), {
     rightbar.openSummary(message.id);
   },
   openChanges: id => rightbar.openChanges(id),
-  openQuestion: questionComposer.open,
 });
 const sessionViews = createSessionViews({
   notify, openTool: id => rightbar.openTool(id),
@@ -266,7 +263,6 @@ function clearSession() {
   setText(requiredElement('#hero-project-label'), '选择工作区');
   tip(requiredElement('#hero-project', HTMLButtonElement), '选择工作区');
   composer.close();
-  questionComposer.update(null);
   attachments.close();
   timeline.clear();
   turnNavigation.update(null);
@@ -335,7 +331,7 @@ function renderSnapshot(snapshot) {
   if(origin){if(!lineage){lineage=element('button','conversation-crumb');lineage.type='button';lineage.dataset.sessionLineage='';requiredElement('.conversation-crumbs').prepend(lineage);}lineage.textContent=`${origin.title} /`;lineage.onclick=()=>{void openSession(origin.session_id).catch(/** @param {unknown} error */ (error)=>notify(errorMessage(error)));};}else lineage?.remove();
   const profile=JSON.stringify([snapshot.id,snapshot.experience?.profile_id]);
   if(profile!==profileKey){profileKey=profile;sessionConnection=null;capabilityOverride=null;const generation=++profileGeneration;void request(wire.profileResult, `/api/sessions/${snapshot.id}/profile`).then(value=>{if(generation===profileGeneration){sessionConnection=value.connection;capabilityOverride=value.capability_override;modelUI?.connectionChanged(value.connection,value.model_name);}}).catch(/** @param {unknown} error */ (error)=>{if(snapshot.experience?.profile_id)notify(errorMessage(error));});}
-  composer.update();questionComposer.update(snapshot);modelUI?.update();
+  composer.update();modelUI?.update();
   rightbar.update(snapshot);
   for (const command of snapshot.commands ?? []) {
     if (!['launching', 'running'].includes(command.state.kind)) continue;

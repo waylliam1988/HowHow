@@ -78,7 +78,6 @@ const drawings = new Map([
   ['refresh-outline', { line: 'M13.5 7a5.6 5.6 0 0 0-10-2.4L2 7m0-4v4h4m-3.5 2a5.6 5.6 0 0 0 10 2.4L14 9m0 4V9h-4' }],
   ['database-outline', { line: database }],
   ['gauge-outline', { line: 'M3.3 13a6.2 6.2 0 1 1 9.4 0M8 9l3.5-3.5', fill: 'M9 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z' }],
-  ['question-outline', { line: circle + 'M6 6.2a2 2 0 1 1 3.1 1.7C8.3 8.5 8 8.6 8 9.5m0 1.5v1', round: true }],
   ['settings-medium', { line: 'M8 1.5 9 3.7l2 .6 2-.9 1.4 2.4-1.6 1.5v1.4l1.6 1.5-1.4 2.4-2-.9-2 .6L8 14.5l-1-2.2-2-.6-2 .9-1.4-2.4 1.6-1.5V7.3L1.6 5.8 3 3.4l2 .9 2-.6Zm1.8 6.5a1.8 1.8 0 1 1-3.6 0 1.8 1.8 0 0 1 3.6 0Z', weight: 1.3 }],
   ['data-medium', { line: 'M1.5 4v7c0 1.2 2.5 2.2 5.5 2.2h.5M1.5 8c0 1.2 2.5 2.2 5.5 2.2M12.5 4v3m0-3c0 1.2-2.5 2.2-5.5 2.2s-5.5-1-5.5-2.2S4 1.8 7 1.8s5.5 1 5.5 2.2Zm-.5 6v4m-2-2h4', weight: 1.3 }],
   ['primary-send', { line: 'M8 14V2m-5 5 5-5 5 5', weight: 2, round: true }],

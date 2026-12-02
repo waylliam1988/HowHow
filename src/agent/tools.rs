@@ -93,22 +93,7 @@ pub(super) async fn execute_tool_batch(
         .ok_or_else(|| crate::errors::error(ErrorCode::MessageNotFound, "MessageNotFound"))?
         .blocks
         .clone();
-    let mut calls = blocks.iter().filter_map(|block| match &block.content {
-        session::BlockContent::Tool { name, .. } => Some(name.as_str()),
-        _ => None,
-    });
-    let mixed_question = calls
-        .clone()
-        .any(|name| name == crate::questions::TOOL_NAME)
-        && calls.nth(1).is_some();
-    let question_batch_error = "请单独调用 ask_user_question，收到回答后再决定下一步";
-    let mut repeated_tool_failure =
-        (mixed_question && previous_failure.record(question_batch_error.to_owned())).then(|| {
-            crate::errors::error(
-                ErrorCode::RepeatedToolError,
-                "连续三次混合提问与其他调用，停止空转。",
-            )
-        });
+    let mut repeated_tool_failure = None;
     for block in blocks.iter().cloned() {
         let session::BlockContent::Tool {
             name,
@@ -141,25 +126,13 @@ pub(super) async fn execute_tool_batch(
             )?;
             app.publish(handle, &owner).await?;
         }
-        let decoded = if mixed_question {
-            Err(crate::errors::error(
-                ErrorCode::QuestionMustBeAlone,
-                question_batch_error,
-            ))
-        } else {
-            files::decode_tool_args(&name, &arguments)
-        };
+        let decoded = files::decode_tool_args(&name, &arguments);
         let mut repairs = Vec::new();
         let execution = match decoded {
             Err(error) => Err(error),
             Ok((request, normalized)) => {
                 repairs = normalized;
                 match request {
-                    files::ToolRequest::Question(questions) => {
-                        crate::questions::ask(app, handle, run_id, &block.id, questions, cancel)
-                            .await
-                            .map(files::ToolExecution::new)
-                    }
                     files::ToolRequest::Run(request) => {
                         shell::execute(
                             app,
@@ -268,7 +241,7 @@ pub(super) async fn execute_tool_batch(
             Err(error) => {
                 let result = files::error_result(&error);
                 let failure = format!("{name}\n{arguments}\n{result}");
-                if !mixed_question && previous_failure.record(failure.clone()) {
+                if previous_failure.record(failure.clone()) {
                     repeated_tool_failure = Some(crate::errors::error(
                         ErrorCode::RepeatedToolError,
                         format!("相同参数和错误连续三次，停止空转。\n{failure}"),

@@ -929,7 +929,6 @@ pub fn tool_schemas(set: ToolSet) -> Value {
             "{description} 也可查看项目内图片，传入 path 即可。"
         ));
     }
-    tools.push(crate::questions::schema());
     json!(tools)
 }
 

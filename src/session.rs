@@ -459,13 +459,6 @@ impl Session {
                 }
             }
         }
-        for question in &mut self.experience.questions {
-            if question.run_id == *run_id
-                && matches!(question.state, crate::experience::QuestionState::Pending)
-            {
-                question.state = crate::experience::QuestionState::Cancelled;
-            }
-        }
         for command in &mut self.commands {
             if command.run_id == *run_id
                 && !matches!(
@@ -511,7 +504,6 @@ pub struct SessionHandle {
     pub updates: broadcast::Sender<()>,
     pub cancellation: Mutex<Option<(RunId, CancellationToken)>>,
     pub command_decisions: Notify,
-    pub interaction: Notify,
 }
 
 impl SessionHandle {
@@ -522,7 +514,6 @@ impl SessionHandle {
             updates,
             cancellation: Mutex::new(None),
             command_decisions: Notify::new(),
-            interaction: Notify::new(),
         }
     }
 }

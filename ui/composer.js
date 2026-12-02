@@ -434,7 +434,6 @@ export function createComposer({ getSession, onSubmitted, onRunState, onDraftRes
     insert(value) {
       if (!currentSessionId) return; capture();const record=load(currentSessionId);record.text+=(record.text?'\n':'')+value;showText(record.text);persist(currentSessionId);updateControls();void save(currentSessionId).catch(/** @param {unknown} error */ (error) =>notify(errorMessage(error)));draft.focus();
     },
-    stop: stopRun,
     restore: restoreSteeringToDraft,
     focus() { draft.focus(); },
   };

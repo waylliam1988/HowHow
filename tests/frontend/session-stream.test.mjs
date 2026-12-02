@@ -13,7 +13,7 @@ const initial = checked(session, {
     status: { kind: 'idle' }, navigation: sessionNavigation },
   draft: { text: '', restored_ids: [] }, model_name: null, retry_run: null,
   experience: { origin: null, profile_id: null, permission: null,
-    queue: [], attachments: [], message_attachments: {}, questions: [] },
+    queue: [], attachments: [], message_attachments: {} },
 }, 'test snapshot');
 
 const message = { id: 'message', run_id: 'run', role: 'user', blocks: [], step: 0,
