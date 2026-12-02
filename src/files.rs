@@ -83,6 +83,14 @@ pub struct SearchRequest {
     #[serde(default)]
     pub regex: bool,
     #[serde(default)]
+    pub ignore_case: bool,
+    #[serde(default)]
+    pub glob: Option<String>,
+    #[serde(default)]
+    pub context: usize,
+    #[serde(default)]
+    pub include_ignored: bool,
+    #[serde(default)]
     pub offset: usize,
     #[serde(default = "search_limit")]
     pub limit: usize,
@@ -199,7 +207,10 @@ pub fn decode_tool_args(
         map.insert("path".into(), path);
         repairs.push(ArgumentRepair::FilePathAlias);
     }
-    for key in ["offset", "limit", "timeout_seconds"] {
+    for key in ["offset", "limit", "timeout_seconds"]
+        .into_iter()
+        .chain((name == "grep").then_some("context"))
+    {
         if let Some(Value::String(text)) = map.get(key) {
             crate::errors::require(
                 !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()),
@@ -454,11 +465,13 @@ pub fn present_error(error: &anyhow::Error) -> (crate::errors::ErrorKind, Value)
 
 mod mutation;
 mod sandbox;
+mod search;
 mod tools;
 use mutation::EditDiagnostic;
 pub use mutation::*;
 use sandbox::is_link;
 pub use sandbox::*;
+pub use search::search_files;
 pub use tools::*;
 #[cfg(test)]
 mod tests;

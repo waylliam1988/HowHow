@@ -208,8 +208,7 @@ class GitReview(ExperienceCase):
             expect(page.locator('#timeline')).to_contain_text('local review fixture')
             toggle = page.locator('[data-session-panel-toggle]')
             expect(toggle).to_be_enabled()
-            if not page.locator('#session-panel').is_visible():
-                toggle.click()
+            # At this width the panel opens when the initial docked layout settles.
             expect(page.locator('#session-panel')).to_be_visible()
             local = page.get_by_role('button',name=re.compile('本地变更.*个文件'))
             local.hover()

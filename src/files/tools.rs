@@ -14,7 +14,31 @@ pub fn glob_paths(root: &Path, request: &GlobRequest) -> anyhow::Result<Value> {
     list_paths(root, &normalized, true, &[], None, false)
 }
 
-fn validate_pattern_length(pattern: &str) -> anyhow::Result<()> {
+pub(super) fn compile_relative_glob(pattern: &str) -> anyhow::Result<globset::GlobMatcher> {
+    crate::errors::require(
+        !pattern.starts_with('/')
+            && !pattern.contains([':', '\0'])
+            && !pattern
+                .split('/')
+                .any(|part| matches!(part, "" | "." | "..")),
+        ErrorCode::InvalidPattern,
+        "使用相对于 path 的模式，例如 **/*.rs；不允许绝对路径、../ 或空的路径组件",
+    )?;
+    Ok(globset::GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .backslash_escape(false)
+        .case_insensitive(false)
+        .build()
+        .map_err(|error| {
+            crate::errors::error(
+                ErrorCode::InvalidPattern,
+                format!("{error}；示例：*、**/*.rs、src/**"),
+            )
+        })?
+        .compile_matcher())
+}
+
+pub(super) fn validate_pattern_length(pattern: &str) -> anyhow::Result<()> {
     crate::errors::require(
         !pattern.trim().is_empty() && pattern.len() <= 4096,
         ErrorCode::InvalidPattern,
@@ -43,27 +67,7 @@ pub fn list_paths(
     crate::errors::require(base.is_dir(), ErrorCode::WrongType, "path 必须是目录")?;
     let pattern = request.pattern.replace('\\', "/");
     let query = query.filter(|text| !text.is_empty()).map(str::to_lowercase);
-    crate::errors::require(
-        !pattern.starts_with('/')
-            && !pattern.contains([':', '\0'])
-            && !pattern
-                .split('/')
-                .any(|part| part.is_empty() || part == "." || part == ".."),
-        ErrorCode::InvalidPattern,
-        "使用相对于 path 的模式，例如 **/*.rs；不允许绝对路径或 ../，不要带前导 ./ 或末尾 /",
-    )?;
-    let matcher = globset::GlobBuilder::new(&pattern)
-        .literal_separator(true)
-        .backslash_escape(false)
-        .case_insensitive(false)
-        .build()
-        .map_err(|error| {
-            crate::errors::error(
-                ErrorCode::InvalidPattern,
-                format!("{error}；示例：*、**/*.rs、src/**"),
-            )
-        })?
-        .compile_matcher();
+    let matcher = compile_relative_glob(&pattern)?;
 
     let mut walk = ignore::WalkBuilder::new(&base);
     let searching = query.is_some();
@@ -296,7 +300,7 @@ fn read_text_bytes(root: &Path, relative: &str) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn validate_text_bytes(bytes: &[u8]) -> anyhow::Result<()> {
+pub(super) fn validate_text_bytes(bytes: &[u8]) -> anyhow::Result<()> {
     crate::errors::require(
         !bytes.contains(&0),
         ErrorCode::BinaryFile,
@@ -379,150 +383,6 @@ fn read_window(
         "file_bytes":bytes.len(),"complete":reference.complete,
         "instructions":instructions_for(root, relative)?});
     Ok((result, reference))
-}
-
-pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Value> {
-    crate::errors::require(
-        (1..=100).contains(&request.limit) && request.offset <= 100_000,
-        ErrorCode::InvalidPage,
-        "limit 为 1..100，offset 不超过 100000",
-    )?;
-    crate::errors::require(
-        !request.pattern.is_empty() && request.pattern.len() <= 4096,
-        ErrorCode::InvalidPattern,
-        "搜索词应为 1..4096 bytes",
-    )?;
-    let regex = if request.regex {
-        Some(
-            regex::RegexBuilder::new(&request.pattern)
-                .size_limit(1024 * 1024)
-                .build()
-                .map_err(|error| {
-                    crate::errors::error(
-                        ErrorCode::InvalidRegex,
-                        format!("{error}; 若需字面搜索，显式设置 regex=false"),
-                    )
-                })?,
-        )
-    } else {
-        None
-    };
-    let path = resolve_path(root, &request.path)?;
-    crate::errors::require(path.exists(), ErrorCode::NotFound, "搜索路径不存在")?;
-    let started = Instant::now();
-    let mut matches = Vec::new();
-    let mut errors = Vec::new();
-    let mut skipped = std::collections::BTreeMap::new();
-    let mut count = 0;
-    let mut scanned = 0;
-    let mut scanned_bytes = 0;
-    let mut stopped = None;
-    let mut walker = walkdir::WalkDir::new(path)
-        .follow_links(false)
-        .sort_by_file_name()
-        .into_iter();
-    while let Some(entry) = walker.next() {
-        if scanned >= 5000
-            || scanned_bytes > 64 * 1024 * 1024
-            || started.elapsed() > Duration::from_secs(5)
-        {
-            stopped = Some("scan_limit: 请将 path 缩小到子目录后搜索");
-            break;
-        }
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                errors.push(error.to_string());
-                continue;
-            }
-        };
-        let relative = entry
-            .path()
-            .strip_prefix(root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let metadata = match std::fs::symlink_metadata(entry.path()) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                errors.push(format!("{relative}: {error}"));
-                continue;
-            }
-        };
-        let excluded_directory = entry.depth() > 0
-            && entry.file_type().is_dir()
-            && matches!(
-                entry.file_name().to_str(),
-                Some(".git" | "target" | "node_modules" | ".venv")
-            );
-        if is_link(entry.path(), &metadata)? || excluded_directory {
-            if entry.file_type().is_dir() {
-                walker.skip_current_dir();
-            }
-            let reason = if excluded_directory {
-                "excluded_directory"
-            } else {
-                "link"
-            };
-            *skipped.entry(reason).or_insert(0usize) += 1;
-            continue;
-        }
-        if !metadata.is_file() {
-            continue;
-        }
-        scanned += 1;
-        let bytes = match read_bytes(entry.path()) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                errors.push(format!("{relative}: {error}"));
-                continue;
-            }
-        };
-        scanned_bytes += bytes.len();
-        let text = match std::str::from_utf8(&bytes) {
-            Ok(text) if !bytes.contains(&0) => text,
-            _ => {
-                *skipped.entry("binary_or_non_utf8").or_insert(0) += 1;
-                continue;
-            }
-        };
-        for (line_index, line) in text.lines().enumerate() {
-            let matched = regex
-                .as_ref()
-                .map_or_else(|| line.contains(&request.pattern), |re| re.is_match(line));
-            if !matched {
-                continue;
-            }
-            if count >= request.offset {
-                if matches.len() >= request.limit {
-                    stopped = Some("page_limit");
-                    break;
-                }
-                let snippet: String = line.chars().take(500).collect();
-                matches.push(
-                    json!({"path":relative,"line":line_index+1,"content":snippet,
-                    "line_truncated":snippet.len() < line.len()}),
-                );
-            }
-            count += 1;
-        }
-        if stopped.is_some() {
-            break;
-        }
-    }
-    let mut result = json!({"path":request.path,"pattern":request.pattern,"regex":request.regex,
-        "matches":matches,"errors":errors,"scanned_files":scanned,
-        "complete":stopped.is_none() && errors.is_empty(),
-        "truncation":stopped,
-        "instructions":instructions_for(root, &request.path)?});
-    if stopped == Some("page_limit") {
-        result["next"] = json!({
-            "path":request.path,"pattern":request.pattern,"regex":request.regex,
-            "offset":request.offset+matches.len(),"limit":request.limit});
-    }
-    if !skipped.is_empty() {
-        result["skipped"] = json!(skipped);
-    }
-    Ok(result)
 }
 
 pub fn instructions_for(root: &Path, relative: &str) -> anyhow::Result<Value> {
@@ -651,8 +511,12 @@ pub fn tool_schemas() -> Value {
         ),
         (
             "grep",
-            "搜索文件正文。默认按字面匹配，regex=true 时用正则。",
+            "搜索文件正文。默认按字面匹配，regex=true 用正则。ignore_case 忽略大小写，glob 过滤文件，context 附前后行。目录搜索默认遵守项目内 .gitignore。",
             json!({"path":{"type":"string"},"pattern":{"type":"string"},"regex":{"type":"boolean","default":false},
+                "ignore_case":{"type":"boolean","default":false},
+                "glob":{"type":"string","description":"*.rs 匹配任意深度的文件名；含 / 时相对于搜索目录"},
+                "context":{"type":"integer","minimum":0,"maximum":5,"default":0},
+                "include_ignored":{"type":"boolean","default":false,"description":"搜索 .gitignore 忽略的文件"},
                 "offset":page["offset"],"limit":{"type":"integer","minimum":1,"maximum":100}}),
             vec!["pattern"],
         ),

@@ -33,6 +33,14 @@ class ReadModel(MockModel):
                 calls = [('grep', {'path': 'src', 'pattern': 'pub fn measure_request'})]
             elif number == 2:
                 calls = [('read_file', {'path': 'src/context.rs', 'offset': 92, 'limit': 80})]
+        elif f.mode == 'grep-options':
+            if number == 1:
+                calls = [('grep', {'path': 'src', 'pattern': 'marker.', 'ignore_case': True,
+                                   'glob': './**/*.rs', 'context': '1', 'limit': 1})]
+            elif number == 2:
+                result = next(json.loads(m['content']) for m in request['messages']
+                              if m.get('tool_call_id') == 'call-1-0')
+                calls = [('grep', result['next'])]
         elif f.mode == 'repeat':
             calls = [('read_file', {'path': 'sample.py'})]
         elif f.mode == 'batch_progress':
@@ -136,6 +144,31 @@ def reads():
         finally:
             f.close()
     return reports
+
+
+def grep_options():
+    f = MutationFixture(mode='grep-options', model_handler=ReadModel, port=47845)
+    try:
+        (f.project/'src').mkdir()
+        (f.project/'.gitignore').write_bytes(b'/src/ignored.rs\n')
+        (f.project/'src/ignored.rs').write_bytes(b'MARKER.\n')
+        (f.project/'src/notes.txt').write_bytes(b'MARKER.\n')
+        (f.project/'src/a.rs').write_bytes(b'before\nMARKER.\nafter\n')
+        (f.project/'src/b.rs').write_bytes(b'MARKERx\nMARKER.\n')
+        f.start()
+        snapshot = f.client.wait_finished(f.sid)
+        results = [b['result'] for m in snapshot['messages'] for b in m['blocks'] if b['kind'] == 'tool']
+        assert snapshot['runs'][-1]['state']['outcome'] == 'completed'
+        assert [r['matches'][0]['path'] for r in results] == ['src/a.rs', 'src/b.rs']
+        first, last = results
+        assert first['next'] == {'path':'src', 'pattern':'marker.', 'regex':False, 'ignore_case':True,
+                                 'glob':'./**/*.rs', 'context':1, 'offset':1, 'limit':1}
+        assert [line['content'] for line in first['context_windows'][0]['lines']] == ['before', 'after']
+        assert last['complete'] and last['skipped'] == {'gitignore':1}
+        assert snapshot['read_references'] == []
+        return {'pages': len(results), 'paths': ['src/a.rs', 'src/b.rs'], 'read_authority': False}
+    finally:
+        f.close()
 
 
 class WaitingModel(MockModel):
@@ -396,7 +429,7 @@ def browser_stops():
 
 
 def main():
-    result = {'reads': reads(), 'summary_stop': summary_stop(),
+    result = {'reads': reads(), 'grep_options': grep_options(), 'summary_stop': summary_stop(),
         'serial_summary': [serial_summary(window) for window in (16384, 24576, 32768)],
         'idle_summary': serial_summary(32768, mode='idle'),
         'checkpoint_merge': checkpoint_merge(),

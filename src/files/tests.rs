@@ -446,6 +446,13 @@ fn junction_cannot_authorize_read_write_or_undo_outside_project() -> anyhow::Res
         );
         assert!(crate::run_backup::current_bytes(&root, path).is_err());
     }
+    let search = search_files(
+        &root,
+        &serde_json::from_value(json!({"pattern":"outside"}))?,
+    )?;
+    assert_eq!(search["matches"], json!([]));
+    assert_eq!(search["complete"], true);
+    assert_eq!(search["skipped"]["link"], 1);
     assert_eq!(
         std::fs::read(outside.path().join("private.txt"))?,
         b"outside"
@@ -815,13 +822,7 @@ fn decode_is_finite_and_search_does_not_hide_errors() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
     std::fs::write(root.join("a"), "[]\n命中\n命中\n")?;
-    let request = SearchRequest {
-        path: ".".into(),
-        pattern: "[".into(),
-        regex: true,
-        offset: 0,
-        limit: 1,
-    };
+    let request = serde_json::from_value(json!({"pattern":"[","regex":true,"limit":1}))?;
     assert!(search_files(&root, &request).is_err());
     let literal = search_files(
         &root,
@@ -870,6 +871,166 @@ fn search_distinguishes_filtered_entries_pagination_and_read_errors() -> anyhow:
     assert_eq!(
         incomplete["errors"].as_array().expect("errors array").len(),
         1
+    );
+    Ok(())
+}
+
+#[test]
+fn grep_options_inherit_project_ignores_and_merge_context() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    for path in ["src/hidden", "src/nested", ".github"] {
+        std::fs::create_dir_all(root.join(path))?;
+    }
+    std::fs::write(
+        root.join(".gitignore"),
+        "\u{feff}/src/hidden/\n/src/generated.rs\n*.log\n",
+    )?;
+    std::fs::write(root.join("src/.gitignore"), "!keep.log\n!hidden/never.rs\n")?;
+    std::fs::write(root.join("src/keep.log"), "a.B\n")?;
+    std::fs::write(root.join("src/drop.log"), "a.B\n")?;
+    std::fs::write(root.join("src/hidden/never.rs"), "A.B\n")?;
+    std::fs::write(root.join("src/generated.rs"), "A.B\n")?;
+    std::fs::write(root.join(".github/ci.rs"), "A.B\n")?;
+    std::fs::write(
+        root.join("src/nested/main.rs"),
+        "A.B\r\nfirst\r\nA.B\r\nlast\r\nAxB\r\n",
+    )?;
+    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?);
+
+    let first =
+        search(json!({"pattern":"a.b","ignore_case":true,"glob":"*.rs","context":1,"limit":1}))?;
+    assert_eq!(first["matches"][0]["path"], ".github/ci.rs");
+    assert_eq!(first["next"]["ignore_case"], true);
+    assert_eq!(first["next"]["context"], 1);
+    assert_eq!(first["next"]["glob"], "*.rs");
+    assert_eq!(first["next"]["offset"], 1);
+    let mut next = first["next"].clone();
+    next["limit"] = json!(2);
+    let last = search(next)?;
+    assert_eq!(last["matches"].as_array().expect("match rows").len(), 2);
+    assert_eq!(last["matches"][0]["path"], "src/nested/main.rs");
+    assert_eq!(last["complete"], true);
+    let windows = last["context_windows"].as_array().expect("merged windows");
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0]["start_line"], 1);
+    assert_eq!(windows[0]["end_line"], 4);
+    assert_eq!(
+        windows[0]["lines"],
+        json!([
+            {"line":2,"content":"first","line_truncated":false},
+            {"line":4,"content":"last","line_truncated":false}
+        ])
+    );
+    let scoped = search(
+        json!({"path":"src","pattern":"a\\.b","regex":true,"ignore_case":true,"glob":"./nested/**/*.rs"}),
+    )?;
+    assert_eq!(
+        scoped["matches"]
+            .as_array()
+            .expect("scoped match rows")
+            .len(),
+        2
+    );
+    let logs = search(json!({"path":"src","pattern":"a.B","glob":"*.log"}))?;
+    assert_eq!(logs["matches"].as_array().expect("log rows").len(), 1);
+    assert_eq!(logs["matches"][0]["path"], "src/keep.log");
+    let explicit = search(json!({"path":"src/generated.rs","pattern":"A.B","glob":"*.rs"}))?;
+    assert_eq!(explicit["matches"][0]["path"], "src/generated.rs");
+    let ignored_scope = search(json!({"path":"src/hidden","pattern":"A.B"}))?;
+    assert_eq!(ignored_scope["matches"], json!([]));
+    let included =
+        search(json!({"path":"src/hidden","pattern":"A.B","include_ignored":true,"limit":1}))?;
+    assert_eq!(included["matches"][0]["path"], "src/hidden/never.rs");
+    assert!(search(json!({"pattern":"A.B","glob":"../*.rs"})).is_err());
+    assert!(search(json!({"pattern":"A.B","context":6})).is_err());
+    let (ToolRequest::Search(request), _) =
+        decode_tool_args("grep", r#"{"pattern":"a","context":"2"}"#)?
+    else {
+        panic!("grep request")
+    };
+    assert_eq!(request.context, 2);
+    Ok(())
+}
+
+#[test]
+fn grep_page_budget_always_advances_and_never_returns_an_invalid_offset() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?);
+    let line = format!("needle {}\n", "🦀".repeat(500));
+    std::fs::write(root.join("dense"), line.repeat(40))?;
+    let mut page = search(
+        json!({"path":"dense","pattern":"needle","limit":100,"context":1,
+        "include_ignored":true}),
+    )?;
+    let mut lines = Vec::new();
+    while !page["matches"].is_null() {
+        assert!(page.to_string().len() <= MAX_PAGE_BYTES);
+        lines.extend(
+            page["matches"]
+                .as_array()
+                .expect("match rows")
+                .iter()
+                .map(|line| line["line"].as_u64().expect("line number")),
+        );
+        let Some(next) = page.get("next") else { break };
+        assert_eq!(page["truncation"], "output_limit");
+        assert_eq!(next["offset"], lines.len());
+        assert_eq!(next["include_ignored"], true);
+        page = search(next.clone())?;
+    }
+    assert_eq!(lines, (1..=40).collect::<Vec<_>>());
+    let context_body = format!("needle\n{}", format!("{}\n", "🦀".repeat(500)).repeat(8)).repeat(9);
+    std::fs::write(root.join("large-context"), context_body)?;
+    let context = search(json!({"path":"large-context","pattern":"needle","context":5}))?;
+    assert_eq!(context["complete"], true);
+    assert_eq!(context["context_truncated"], true);
+    assert!(
+        context["context_windows"][0]["lines"]
+            .as_array()
+            .is_some_and(|lines| !lines.is_empty())
+    );
+    assert!(context.to_string().len() <= MAX_PAGE_BYTES);
+    let oversized_query = "\u{1}".repeat(3000);
+    std::fs::write(
+        root.join("escaped"),
+        format!("{oversized_query}\n").repeat(2),
+    )?;
+    let first = search(json!({"path":"escaped","pattern":oversized_query}))?;
+    assert_eq!(first["matches"][0]["line"], 1);
+    assert_eq!(first["next"]["offset"], 1);
+    assert_eq!(search(first["next"].clone())?["matches"][0]["line"], 2);
+    std::fs::write(root.join("many"), "x\n".repeat(100_002))?;
+    let edge = search(json!({"path":"many","pattern":"x","offset":100_000,"limit":1}))?;
+    assert_eq!(edge["matches"][0]["line"], 100_001);
+    assert_eq!(edge["complete"], false);
+    assert!(edge.get("next").is_none());
+    assert!(
+        edge["truncation"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("offset_limit"))
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn grep_does_not_load_a_redirected_gitignore() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    std::fs::write(root.join("kept"), "marker\n")?;
+    let rule = outside.path().join("outside-rules");
+    std::fs::write(&rule, "kept\n")?;
+    std::os::windows::fs::symlink_file(&rule, root.join(".gitignore"))?;
+    let result = search_files(&root, &serde_json::from_value(json!({"pattern":"marker"}))?)?;
+    assert_eq!(result["matches"][0]["path"], "kept");
+    assert_eq!(result["complete"], false);
+    assert!(
+        result["errors"][0]
+            .as_str()
+            .is_some_and(|error| error.contains("LinkRejected"))
     );
     Ok(())
 }
