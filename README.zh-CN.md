@@ -1,5 +1,9 @@
 [English](README.md) | 简体中文
 
+<p>
+  <img src="howhow-logo.png" alt="HowHow" width="120">
+</p>
+
 # HowHow
 
 HowHow 是一个运行在自己电脑上的 Windows 本地 AI 编码小工作台。它由单个 Rust 程序启动，打开浏览器就能用，运行时不需要 Node.js 或任何前端打包工具。

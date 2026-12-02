@@ -173,7 +173,7 @@ async fn serve_asset(
         .unwrap_or("");
     if !matches!(
         extension,
-        "html" | "css" | "js" | "mjs" | "json" | "svg" | "png" | "woff2"
+        "html" | "css" | "js" | "mjs" | "json" | "svg" | "png" | "ico" | "woff2"
     ) {
         return Err(crate::errors::error(ErrorCode::InvalidAsset, "不支持的静态文件类型").into());
     }

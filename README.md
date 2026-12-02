@@ -1,5 +1,9 @@
 English | [简体中文](README.zh-CN.md)
 
+<p>
+  <img src="howhow-logo.png" alt="HowHow" width="120">
+</p>
+
 # HowHow
 
 HowHow is a personal, local-first coding assistant for Windows. It runs as a single Rust server and opens in your browser — no Node.js or frontend build step needed at runtime.
