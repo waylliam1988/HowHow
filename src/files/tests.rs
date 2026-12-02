@@ -1107,9 +1107,15 @@ async fn create_hints_at_the_first_missing_parent_without_touching_disk() -> any
     let fixture = MutationFixture::new().await?;
     let project = fixture.project.path();
     std::fs::create_dir_all(project.join("src/components"))?;
+    std::fs::create_dir(project.join("src/WidgetsPanel"))?;
     std::fs::write(project.join("src/blocker"), "file")?;
     for (path, hint) in [
         ("src/componets/ui/a.rs", "相近的现有目录：src/components"),
+        ("src/Componets/ui/a.rs", "相近的现有目录：src/components"),
+        (
+            "src/widgetspanl/ui/a.rs",
+            "相近的现有目录：src/WidgetsPanel",
+        ),
         ("src/blocker/ui/a.rs", "src/blocker 是文件"),
         ("src/unique-name/a.rs", "父目录 src/unique-name 不存在"),
     ] {

@@ -315,12 +315,13 @@ fn missing_parent_hint(root: &Path, relative: &str) -> anyhow::Result<Option<Str
                 )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let missing = component.as_os_str().to_string_lossy();
+                let missing = component.as_os_str().to_string_lossy().to_ascii_lowercase();
                 let mut suggestions = Vec::new();
                 for entry in std::fs::read_dir(&ancestor)?.take(512).flatten() {
                     let name = entry.file_name();
-                    if let Some(distance) =
-                        name.to_str().and_then(|name| similar_text(&missing, name))
+                    if let Some(distance) = name
+                        .to_str()
+                        .and_then(|name| similar_text(&missing, &name.to_ascii_lowercase()))
                         && let Ok(metadata) = std::fs::symlink_metadata(entry.path())
                         && metadata.is_dir()
                         && !is_link(&entry.path(), &metadata).unwrap_or(true)
