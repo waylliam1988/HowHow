@@ -12,6 +12,8 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellSpec {
     pub executable: PathBuf,
@@ -82,7 +84,18 @@ pub async fn resolve_powershell(explicit: Option<&Path>) -> anyhow::Result<Shell
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
-        let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await??;
+        let output = tokio::time::timeout(VERSION_PROBE_TIMEOUT, command.output())
+            .await
+            .map_err(|_| {
+                crate::errors::error(
+                    ErrorCode::ShellProbeFailed,
+                    format!(
+                        "探测 PowerShell 版本超过 {} 秒：{}",
+                        VERSION_PROBE_TIMEOUT.as_secs(),
+                        executable.display()
+                    ),
+                )
+            })??;
         let version = std::str::from_utf8(&output.stdout)?.trim().to_owned();
         crate::errors::require(
             output.status.success() && version.starts_with(['5', '7']),
