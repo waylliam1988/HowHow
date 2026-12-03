@@ -159,6 +159,13 @@ pub(super) fn is_link(path: &Path, metadata: &std::fs::Metadata) -> anyhow::Resu
 
 pub fn read_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
     let metadata = std::fs::metadata(path)?;
+    read_bytes_with_metadata(path, &metadata)
+}
+
+pub(super) fn read_bytes_with_metadata(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> anyhow::Result<Vec<u8>> {
     crate::errors::require(metadata.is_file(), ErrorCode::WrongType, "目标不是普通文件")?;
     crate::errors::require(
         metadata.len() <= MAX_FILE_BYTES as u64,

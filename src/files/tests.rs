@@ -446,6 +446,19 @@ fn junction_cannot_authorize_read_write_or_undo_outside_project() -> anyhow::Res
         );
         assert!(crate::run_backup::current_bytes(&root, path).is_err());
     }
+    let run = RunId::new();
+    for (path, code) in [
+        ("linked/private.txt", "LinkRejected"),
+        ("linkd/private.txt", "NotFound"),
+    ] {
+        let request = ToolRequest::ReadFile(serde_json::from_value(json!({"path":path}))?);
+        let error = execute(&root, &run, request, None)
+            .err()
+            .expect("unsafe or missing path");
+        let result = error_result(&error);
+        assert_eq!(result["error"]["code"], code);
+        assert!(result["error"].get("candidates").is_none());
+    }
     let search = search_files(
         &root,
         &serde_json::from_value(json!({"pattern":"outside"}))?,
@@ -1139,7 +1152,7 @@ fn multiline_edit_hint_accepts_half_the_probes_and_keeps_the_single_line_fallbac
     assert!(
         voted["context"][0]["content"]
             .as_str()
-            .unwrap()
+            .expect("voted context")
             .contains("return invoice_total")
     );
     let fallback = fail("fn actual_name() {;\n    wrong line")?;
@@ -1179,7 +1192,7 @@ fn edit_diagnostics_do_not_echo_unread_lines_or_detect_unread_new_text() -> anyh
     assert!(
         known["context"][0]["content"]
             .as_str()
-            .unwrap()
+            .expect("authorized excerpt")
             .contains("source_value")
     );
     assert_eq!(known["context"][0]["end_line"], 2);

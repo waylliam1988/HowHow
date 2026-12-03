@@ -205,8 +205,16 @@ pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Valu
         .transpose()?;
 
     let path = resolve_path(root, &request.path)?;
-    crate::errors::require(path.exists(), ErrorCode::NotFound, "搜索路径不存在")?;
-    let is_directory = path.is_dir();
+    let metadata = std::fs::metadata(&path).map_err(|error| {
+        path_diagnostic::missing_io(
+            root,
+            &request.path,
+            path_diagnostic::CandidateKind::Either,
+            "搜索路径不存在",
+            error,
+        )
+    })?;
+    let is_directory = metadata.is_dir();
     let glob_base = if is_directory {
         path.as_path()
     } else {

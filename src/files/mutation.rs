@@ -1,4 +1,5 @@
 //! File authority, prepared edits and durable backup-before-write ordering.
+use super::path_diagnostic::{CandidateKind, missing_path, similar_text};
 use super::*;
 use crate::errors::ErrorCode;
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -366,92 +367,6 @@ fn closest_edit_line(text: &str, old: &str) -> Option<usize> {
     best.filter(|_| !tied).map(|(_, line)| line)
 }
 
-// Compare one small differing region between common prefixes and suffixes.
-fn similar_text(wanted: &str, actual: &str) -> Option<usize> {
-    if wanted.len() > 320 || actual.len() > 320 {
-        return None;
-    }
-    let wanted_len = wanted.chars().count();
-    if wanted_len < 4 {
-        return None;
-    }
-    let shortest = wanted_len.min(actual.chars().count());
-    let longest = wanted_len.max(actual.chars().count());
-    let prefix = wanted
-        .chars()
-        .zip(actual.chars())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let suffix = wanted
-        .chars()
-        .rev()
-        .zip(actual.chars().rev())
-        .take(shortest - prefix)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let distance = longest - prefix - suffix;
-    (distance <= (wanted_len / 4).clamp(1, 8)).then_some(distance)
-}
-
-fn missing_parent_hint(root: &Path, relative: &str) -> anyhow::Result<Option<String>> {
-    let checked = resolve_path(root, relative)?;
-    let Some(parent) = checked.parent() else {
-        return Ok(None);
-    };
-    let display = |path: &Path| -> anyhow::Result<String> {
-        Ok(path
-            .strip_prefix(root)?
-            .to_string_lossy()
-            .replace('\\', "/"))
-    };
-    let mut ancestor = root.to_owned();
-    for component in parent.strip_prefix(root)?.components() {
-        let child = ancestor.join(component);
-        match std::fs::symlink_metadata(&child) {
-            Ok(metadata) if is_link(&child, &metadata)? => return Ok(None),
-            Ok(metadata) if metadata.is_dir() => ancestor = child,
-            Ok(_) => {
-                return Ok(Some(format!(
-                    "{} 是文件或特殊条目，需要目录。",
-                    display(&child)?
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let missing = component.as_os_str().to_string_lossy().to_ascii_lowercase();
-                let mut suggestions = Vec::new();
-                for entry in std::fs::read_dir(&ancestor)?.take(512).flatten() {
-                    let name = entry.file_name();
-                    if let Some(distance) = name
-                        .to_str()
-                        .and_then(|name| similar_text(&missing, &name.to_ascii_lowercase()))
-                        && let Ok(metadata) = std::fs::symlink_metadata(entry.path())
-                        && metadata.is_dir()
-                        && !is_link(&entry.path(), &metadata).unwrap_or(true)
-                    {
-                        suggestions.push((distance, display(&entry.path())?));
-                    }
-                }
-                suggestions.sort_unstable();
-                let names = suggestions
-                    .into_iter()
-                    .take(3)
-                    .map(|(_, path)| path)
-                    .collect::<Vec<_>>();
-                let mut message = format!("父目录 {} 不存在，不会自动建树。", display(&child)?);
-                if !names.is_empty() {
-                    message.push_str(&format!(
-                        "相近的现有目录：{}。请核对路径。",
-                        names.join("、")
-                    ));
-                }
-                return Ok(Some(message));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(None)
-}
-
 impl std::fmt::Display for EditDiagnostic {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.error.fmt(formatter)
@@ -480,7 +395,13 @@ pub fn prepare_mutation(
         }
         MutationRequest::Edit(request) => {
             let bytes = before.as_deref().ok_or_else(|| {
-                crate::errors::error(ErrorCode::NotFound, "文件不存在，请用 write_file 创建")
+                missing_path(
+                    root,
+                    &path,
+                    CandidateKind::File,
+                    ErrorCode::NotFound,
+                    "文件不存在，请用 write_file 创建",
+                )
             })?;
             let ranges = authorized_ranges(references, run, &path, bytes, false)?;
             match (request.content, request.replacements) {
@@ -576,13 +497,20 @@ pub async fn execute_mutation(
         let root = root.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let path = canonical_relative(&root, request.path()).map_err(|error| {
-                if matches!(request, MutationRequest::Create(_))
-                    && error
-                        .downcast_ref::<crate::errors::OperatorError>()
-                        .is_some_and(|error| error.code == ErrorCode::ParentMissing)
-                    && let Ok(Some(hint)) = missing_parent_hint(&root, request.path())
+                if matches!(
+                    request,
+                    MutationRequest::Create(_) | MutationRequest::Edit(_)
+                ) && let Some(problem) = error
+                    .downcast_ref::<crate::errors::OperatorError>()
+                    .filter(|error| error.code == ErrorCode::ParentMissing)
                 {
-                    return crate::errors::error(ErrorCode::ParentMissing, hint);
+                    return missing_path(
+                        &root,
+                        request.path(),
+                        CandidateKind::Directory,
+                        problem.code,
+                        &problem.message,
+                    );
                 }
                 error
             })?;

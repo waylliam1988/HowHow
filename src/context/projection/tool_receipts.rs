@@ -209,30 +209,30 @@ mod tests {
             "output_id":"log-1","error":null,
         });
         assert_eq!(
-            render("run", &ToolState::Ok, &command).unwrap(),
+            render("run", &ToolState::Ok, &command).expect("successful exit receipt"),
             "run · 退出码 0（无输出）"
         );
         command["error"] = json!({"code":"CommandFailed","message":"old detail"});
         command["state"]["outcome"]["code"] = json!(1);
         assert_eq!(
-            render("run", &ToolState::Error, &command).unwrap(),
+            render("run", &ToolState::Error, &command).expect("failed exit receipt"),
             "run · CommandFailed · 退出码 1（无输出）"
         );
         command["state"]["outcome"] = json!({"kind":"timed_out"});
         assert!(
             render("run", &ToolState::Error, &command)
-                .unwrap()
+                .expect("timeout receipt")
                 .contains("已超时")
         );
         command["state"]["outcome"] = json!({"kind":"cancelled"});
         assert!(
             render("run", &ToolState::Error, &command)
-                .unwrap()
+                .expect("cancellation receipt")
                 .contains("已取消")
         );
         command["output"] = json!({"tail":"stderr line\n","stderr_tail":"stderr line\n",
                                   "saved_bytes":8388608,"received_bytes":16777216,"truncated":true});
-        let capped = render("run", &ToolState::Error, &command).unwrap();
+        let capped = render("run", &ToolState::Error, &command).expect("capped log receipt");
         assert_eq!(capped.matches("stderr line").count(), 1);
         assert!(capped.contains("已保存日志不完整") && capped.contains("log-1"));
         command["state"]["outcome"] = json!({"kind":"spawn_failed","message":"unavailable"});
@@ -254,11 +254,14 @@ mod tests {
             ]}],
             "next":next,
         });
-        let wire = render("grep", &ToolState::Ok, &result).unwrap();
+        let wire = render("grep", &ToolState::Ok, &result).expect("search receipt");
         assert!(
             wire.contains("src/z.rs\n- 3 first\n> 4 let check = \"\\n\"; [行已截断]\n- 5 last")
         );
-        assert!(wire.find("src/z.rs").unwrap() < wire.find("src/a.rs").unwrap());
+        assert!(
+            wire.find("src/z.rs").expect("first path")
+                < wire.find("src/a.rs").expect("second path")
+        );
         assert!(!wire.contains("overlaps"));
         assert!(wire.contains("部分上下文行已省略"));
         assert!(wire.ends_with(&format!("[续页：grep {next}]")));
@@ -271,7 +274,8 @@ mod tests {
         let result = json!({"output_id":"current-receipt","content":body,"offset":8,
             "total_bytes":32,"complete":false,"next":next,
             "notice":"历史正文不签发当前文件的读取授权。"});
-        let wire = render("read_output", &ToolState::Ok, &result).unwrap();
+        let wire =
+            render("read_output", &ToolState::Ok, &result).expect("historical output receipt");
         assert!(wire.contains(&format!(
             "字节 8–{}，共留存 32 字节\n\n{body}",
             7 + body.len()

@@ -367,7 +367,7 @@ pub fn execute(
     let (mut result, reference) = match request {
         ToolRequest::Glob(request) => (glob_paths(root, &request)?, None),
         ToolRequest::ReadFile(request) => {
-            let bytes = read_bytes(&resolve_path(root, &request.path)?)?;
+            let bytes = path_diagnostic::model_read_bytes(root, &request.path)?;
             if let Some(format) = crate::image_resize::supported_format(&bytes) {
                 let directory = image_directory.ok_or_else(|| {
                     crate::errors::error(ErrorCode::UnsupportedImage, "当前模型未启用视觉能力")
@@ -422,6 +422,8 @@ pub fn error_result(error: &anyhow::Error) -> Value {
 pub fn present_error(error: &anyhow::Error) -> (crate::errors::ErrorKind, Value) {
     let (code, body) = if let Some(problem) = error.downcast_ref::<crate::errors::OperatorError>() {
         (problem.code, json!(problem))
+    } else if let Some(diagnostic) = error.downcast_ref::<path_diagnostic::PathDiagnostic>() {
+        (diagnostic.code, json!(diagnostic))
     } else if error.downcast_ref::<reqwest::Error>().is_some() {
         let code = ErrorCode::ModelConnectionFailed;
         (
@@ -473,6 +475,7 @@ pub fn present_error(error: &anyhow::Error) -> (crate::errors::ErrorKind, Value)
 }
 
 mod mutation;
+mod path_diagnostic;
 mod sandbox;
 mod search;
 mod tools;

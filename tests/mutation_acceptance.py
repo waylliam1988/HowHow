@@ -38,6 +38,26 @@ class EditModel(MockModel):
             elif number == 3:
                 error = json.loads(request['messages'][-1]['content'])['error']
                 calls = [('recover', 'read_file', error['next_action']['arguments'])]
+        elif fixture.mode == 'path-recovery':
+            if number == 1:
+                calls = [
+                    ('typo', 'read_file', {'path': 'src/conifg.ts'}),
+                    ('directory', 'read_file', {'path': 'src'}),
+                    ('parent-typo', 'edit', {'path': 'src/Componets/ui.ts', 'content': 'forbidden'}),
+                    ('grep-typo', 'grep', {'path': 'src/config.js', 'pattern': 'enabled'}),
+                    ('parent-read', 'read_file', {'path': 'src/Componets/ui.ts'}),
+                ]
+            elif number == 2:
+                errors = {message['tool_call_id']: json.loads(message['content'])['error']
+                          for message in request['messages'] if message['role'] == 'tool'}
+                candidate = errors['typo']['candidates'][0]
+                action = errors['directory']['next_action']
+                calls = [('correct', 'read_file', {'path': candidate}),
+                         ('list', action['tool'], action['arguments']),
+                         ('premature', 'edit', {'path': candidate, 'content': 'forbidden'})]
+            elif number == 3:
+                calls = [('edit-correct', 'edit', {'path': 'src/config.ts',
+                          'old_string': 'enabled = false', 'new_string': 'enabled = true'})]
         elif fixture.mode == 'guards' and number == 1:
             calls = [('first', 'read_file', {'path': 'sample.py', 'offset': 1, 'limit': 1}),
                      ('last', 'read_file', {'path': 'sample.py', 'offset': 3, 'limit': 1}),
@@ -194,6 +214,32 @@ class MutationFixture:
 
 
 class MutationAcceptance(unittest.TestCase):
+    def test_path_candidates_and_directory_hint_are_actionable(self):
+        fixture = self.fixture
+        fixture.mode = 'path-recovery'
+        (fixture.project / 'src/components').mkdir(parents=True)
+        target = fixture.project / 'src/config.ts'
+        target.write_bytes(b'export const enabled = false;\n')
+        fixture.start()
+        state = fixture.client.wait_finished(fixture.sid)
+        results = {block['call_id']: block['result'] for message in state['messages']
+                   for block in message['blocks'] if block['kind'] == 'tool'}
+        for identity, code, candidate in (
+                ('typo', 'NotFound', 'src/config.ts'),
+                ('grep-typo', 'NotFound', 'src/config.ts'),
+                ('parent-read', 'NotFound', 'src/components'),
+                ('parent-typo', 'ParentMissing', 'src/components')):
+            error = results[identity]['error']
+            self.assertEqual(error['code'], code)
+            self.assertEqual(error['candidates'], [candidate])
+            self.assertNotIn('next_action', error)
+        self.assertEqual(results['directory']['error']['code'], 'WrongType')
+        self.assertEqual(results['correct']['content'], 'export const enabled = false;\n')
+        self.assertEqual(results['list']['entries'][0]['path'], 'src/components')
+        self.assertEqual(results['premature']['error']['code'], 'ReadRequired')
+        self.assertEqual(results['edit-correct']['status'], 'modified')
+        self.assertEqual(target.read_bytes(), b'export const enabled = true;\n')
+
     def test_out_of_read_range_suggests_reading_the_entire_matched_block(self):
         fixture = self.fixture
         fixture.mode = 'recover-range'
