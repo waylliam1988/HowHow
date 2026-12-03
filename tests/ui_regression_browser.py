@@ -1,7 +1,7 @@
 """HowHow UI regressions in Edge against a disposable Rust service."""
 import json
 from urllib.error import HTTPError
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from mutation_acceptance import MutationFixture
 
 
@@ -58,6 +58,9 @@ def main():
         long_file = ''.join(f'// line {i}: ' + 'x' * 65 + '\n' for i in range(1, 1201))
         (f.project / 'long.rs').write_text(long_file, encoding='utf-8')
         (f.project / 'wide.txt').write_text(('x' * 3500 + '\n') * 50, encoding='utf-8')
+        markdown = f.project / 'preview.md'
+        markdown_text = '# 预览标题\n\n一段 **粗体**。\n\n- 列表项\n\n```text\n保留围栏代码\n```\n'
+        markdown.write_text(markdown_text, encoding='utf-8')
         before = f.client.snapshot(f.sid)['read_references']
         preview = f.client.call(f'/api/sessions/{f.sid}/file', {'path': 'long.rs', 'line': 900})
         assert preview['range']['start_line'] == 900 and preview['content'].startswith('// line 900:')
@@ -223,6 +226,36 @@ Forward[^a].`;
             assert f.client.snapshot(f.sid)['read_references'] == snapshot['read_references']
             links.evaluate('node=>node.remove()')
             checks.append('点击链接定位闭区间；同标签切换、清除高亮、文件末尾与分页边界、宽行回退通过')
+
+            page.evaluate("document.dispatchEvent(new CustomEvent('howhow-open-file',{detail:{path:'preview.md'}}))")
+            preview = page.locator('.file-document[data-document-id="file:preview.md"]')
+            viewer = preview.get_by_role('combobox', name='渲染方式')
+            body = preview.locator('.summary-body')
+            code = body.locator('code')
+            expect(code).to_contain_text('# 预览标题')
+            heading = body.get_by_role('heading', name='预览标题', exact=True)
+            for _ in range(2):
+                viewer.select_option('rendered')
+                heading.wait_for()
+                assert body.evaluate('node=>node.firstElementChild?.tagName') == 'H1'
+                expect(body.locator('strong')).to_have_text('粗体')
+                expect(body.get_by_role('listitem')).to_have_text('列表项')
+                expect(code).to_have_text('保留围栏代码')
+                viewer.select_option('source')
+                expect(heading).to_have_count(0)
+                expect(code).to_contain_text('# 预览标题')
+
+            viewer.select_option('rendered')
+            heading.evaluate('node=>{ window.markdownPreviewHeading=node; }')
+            viewer.dispatch_event('change')
+            expect(heading).to_be_visible()
+            markdown.write_text(markdown_text.replace('列表项', '刷新后的列表项'), encoding='utf-8')
+            preview.get_by_role('button', name='刷新文件', exact=True).click()
+            expect(body.get_by_role('listitem')).to_have_text('刷新后的列表项')
+            assert heading.evaluate('node=>node===window.markdownPreviewHeading')
+            expect(code).to_have_text('保留围栏代码')
+            checks.append('Markdown 源码与渲染来回切换，无重复源码块；同模式刷新保留未变的标题和围栏代码')
+
             selection_toolbar(page)
             checks.append('选区浮层在明暗主题均有实底圆角细边框，居中于首个可见选区并限制在视口内')
             # Select finalized assistant text. Quote appends instead of replacing or sending.

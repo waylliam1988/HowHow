@@ -221,19 +221,25 @@ export function createFileDocument(tab, initial, ready, { openFile, navigatorFor
 
   /** @type {AbortController} */
   let interactive;
+  let showingMarkdown = false;
   function renderText() {
     interactive?.abort();
     clearHighlight();
-    if (viewer.value === 'interactive' && html) {
+    const mode = viewer.value;
+    const wasMarkdown = showingMarkdown;
+    showingMarkdown = mode === 'rendered' && !html;
+    if (mode === 'interactive' && html) {
       interactive = new AbortController();
       const { signal } = interactive;
       content.replaceChildren(element('p', 'detail-metadata', '正在打开交互预览…'));
       void renderInteractiveHtml(content, initial.id, tab.reference, signal).catch(/** @param {unknown} error */ (error) => {
         if (!signal.aborted) content.replaceChildren(element('p', 'dialog-error', errorMessage(error)));
       });
-    } else if (viewer.value === 'rendered' && html) renderHtmlPreview(content, text);
-    else if (viewer.value === 'rendered') renderMarkdown(content, text);
-    else renderCode(content, text, tab.reference.split('.').at(-1));
+    } else if (mode === 'rendered' && html) renderHtmlPreview(content, text);
+    else if (showingMarkdown) {
+      if (!wasMarkdown) content.replaceChildren();
+      renderMarkdown(content, text);
+    } else renderCode(content, text, tab.reference.split('.').at(-1));
   }
 
   /** @param {number} line @param {number} last */
