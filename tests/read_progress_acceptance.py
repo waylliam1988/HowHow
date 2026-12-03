@@ -38,9 +38,10 @@ class ReadModel(MockModel):
                 calls = [('grep', {'path': 'src', 'pattern': 'marker.', 'ignore_case': True,
                                    'glob': './**/*.rs', 'context': '1', 'limit': 1})]
             elif number == 2:
-                result = next(json.loads(m['content']) for m in request['messages']
+                result = next(m['content'] for m in request['messages']
                               if m.get('tool_call_id') == 'call-1-0')
-                calls = [('grep', result['next'])]
+                next_page = re.search(r'^\[续页：grep (\{.*\})\]$', result, re.MULTILINE)
+                calls = [('grep', json.loads(next_page.group(1)))]
         elif f.mode == 'repeat':
             calls = [('read_file', {'path': 'sample.py'})]
         elif f.mode == 'batch_progress':

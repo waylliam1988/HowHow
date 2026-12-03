@@ -1,0 +1,283 @@
+use crate::session::ToolState;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write as _,
+};
+
+pub(super) fn render(name: &str, state: &ToolState, result: &Value) -> Option<String> {
+    if name == "run" && matches!(state, ToolState::Ok | ToolState::Error) {
+        return run(result);
+    }
+    if !matches!(state, ToolState::Ok) || !result["error"].is_null() {
+        return None;
+    }
+    match name {
+        "glob" => glob(result),
+        "grep" => grep(result),
+        "read_output" => read_output(result),
+        _ => None,
+    }
+}
+
+fn run(result: &Value) -> Option<String> {
+    let state = &result["state"];
+    if state["kind"] != "finished"
+        || (!result["error"].is_null() && result["error"]["code"] != "CommandFailed")
+    {
+        return None;
+    }
+    let outcome = &state["outcome"];
+    let status = match outcome["kind"].as_str()? {
+        "exited" if outcome.get("code")?.is_null() => "未取得退出码".to_owned(),
+        "exited" => format!("退出码 {}", outcome["code"].as_i64()?),
+        "timed_out" => "已超时".to_owned(),
+        "cancelled" => "已取消".to_owned(),
+        _ => return None,
+    };
+    let output = &result["output"];
+    let tail = output["tail"].as_str()?;
+    let saved_bytes = output["saved_bytes"].as_u64()?;
+    let truncated = output["truncated"].as_bool()?;
+    let error = if result["error"].is_null() {
+        ""
+    } else {
+        "CommandFailed · "
+    };
+    let mut content = format!("run · {error}{status}");
+    if tail.is_empty() {
+        content.push_str("（无输出）");
+    } else {
+        content.push_str("\n\n");
+        content.push_str(tail);
+    }
+    if truncated || saved_bytes > tail.len() as u64 {
+        let reason = if truncated {
+            "输出超过留存上限，已保存日志不完整。当前正文为进程末尾输出。"
+        } else {
+            "当前只显示日志末尾，前文已保存。"
+        };
+        let _ = write!(content, "\n\n[{reason}]");
+        if saved_bytes > 0 {
+            let next = serde_json::json!({"output_id":result["output_id"].as_str()?,
+                                          "offset":0,"limit":16384});
+            let _ = write!(content, "\n[查看已留存日志：read_output {next}]");
+        }
+    }
+    if output["encoding_loss"] == true {
+        content.push_str("\n[部分日志字符无法按原编码解码。]");
+    }
+    Some(content)
+}
+
+fn glob(result: &Value) -> Option<String> {
+    let entries = result["entries"].as_array()?;
+    let complete = result["complete"].as_bool()?;
+    let mut content = String::new();
+    for entry in entries {
+        let path = entry["path"].as_str()?;
+        match entry["kind"].as_str()? {
+            "directory" => writeln!(content, "{}/", path.trim_end_matches('/')).ok()?,
+            "file" => writeln!(content, "{path}").ok()?,
+            _ => return None,
+        }
+    }
+    if complete && entries.is_empty() {
+        content.push_str("没有匹配的文件或目录");
+    }
+    if !complete {
+        let reasons = result["truncation"]
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?
+            .join("、");
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        let action = result["next_action"]
+            .as_str()
+            .unwrap_or("请缩小 path 或 pattern。");
+        let _ = write!(content, "[结果不完整（{reasons}）。{action}]");
+    }
+    Some(content)
+}
+
+fn grep(result: &Value) -> Option<String> {
+    let matches = result["matches"].as_array()?;
+    let complete = result["complete"].as_bool()?;
+    let mut paths = Vec::new();
+    let mut groups = HashMap::<&str, BTreeMap<u64, (&Value, bool)>>::new();
+    for row in matches {
+        let path = row["path"].as_str()?;
+        let lines = groups.entry(path).or_insert_with(|| {
+            paths.push(path);
+            BTreeMap::new()
+        });
+        lines.insert(row["line"].as_u64()?, (row, true));
+    }
+    if let Some(windows) = result.get("context_windows") {
+        for window in windows.as_array()? {
+            let lines = groups.get_mut(window["path"].as_str()?)?;
+            for row in window["lines"].as_array()? {
+                lines.entry(row["line"].as_u64()?).or_insert((row, false));
+            }
+        }
+    }
+    let status = if complete {
+        ""
+    } else {
+        "（搜索未完成）"
+    };
+    let mut content = format!("{} 条命中{status}", matches.len());
+    for path in paths {
+        let _ = write!(content, "\n\n{path}");
+        let mut last = None;
+        for (&line, &(row, matched)) in &groups[path] {
+            if last.is_some_and(|last| line > last + 1) {
+                content.push('\n');
+            }
+            let marker = if matched { '>' } else { '-' };
+            let cut = if row["line_truncated"] == true {
+                " [行已截断]"
+            } else {
+                ""
+            };
+            let _ = write!(
+                content,
+                "\n{marker} {line} {}{cut}",
+                row["content"].as_str()?
+            );
+            last = Some(line);
+        }
+    }
+    if let Some(reason) = result["truncation"].as_str() {
+        let _ = write!(content, "\n\n[停止原因：{reason}]");
+    }
+    if let Some(errors) = result["errors"].as_array() {
+        for error in errors {
+            let _ = write!(content, "\n[扫描错误：{}]", error.as_str()?);
+        }
+    }
+    if result["errors_truncated"] == true {
+        content.push_str("\n[其余扫描错误已省略。]");
+    }
+    if result["context_truncated"] == true {
+        content.push_str("\n[部分上下文行已省略。]");
+    }
+    if result["next"].is_object() {
+        let _ = write!(content, "\n[续页：grep {}]", result["next"]);
+    }
+    Some(content)
+}
+
+fn read_output(result: &Value) -> Option<String> {
+    let body = result["content"].as_str()?;
+    let offset = result["offset"].as_u64()?;
+    let total = result["total_bytes"].as_u64()?;
+    let complete = result["complete"].as_bool()?;
+    let mut content = if body.is_empty() {
+        format!("read_output · 字节偏移 {offset} 处无内容，共留存 {total} 字节")
+    } else {
+        let last = offset.checked_add(body.len() as u64)?.checked_sub(1)?;
+        format!("read_output · 字节 {offset}–{last}，共留存 {total} 字节\n\n{body}")
+    };
+    if result["next"].is_object() {
+        let _ = write!(content, "\n\n[续页：read_output {}]", result["next"]);
+    } else if !complete {
+        content.push_str("\n[暂无更多已保存内容。]");
+    }
+    if result["truncated"] == true {
+        content.push_str("\n[输出超过留存上限，已保存日志不完整。]");
+    }
+    if let Some(notice) = result["notice"].as_str() {
+        let _ = write!(content, "\n[{notice}]");
+    }
+    Some(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn command_outcomes_keep_silent_exits_and_only_link_to_retained_logs() {
+        let mut command = json!({
+            "state":{"kind":"finished","outcome":{"kind":"exited","code":0}},
+            "output":{"tail":"","saved_bytes":0,"truncated":false},
+            "output_id":"log-1","error":null,
+        });
+        assert_eq!(
+            render("run", &ToolState::Ok, &command).unwrap(),
+            "run · 退出码 0（无输出）"
+        );
+        command["error"] = json!({"code":"CommandFailed","message":"old detail"});
+        command["state"]["outcome"]["code"] = json!(1);
+        assert_eq!(
+            render("run", &ToolState::Error, &command).unwrap(),
+            "run · CommandFailed · 退出码 1（无输出）"
+        );
+        command["state"]["outcome"] = json!({"kind":"timed_out"});
+        assert!(
+            render("run", &ToolState::Error, &command)
+                .unwrap()
+                .contains("已超时")
+        );
+        command["state"]["outcome"] = json!({"kind":"cancelled"});
+        assert!(
+            render("run", &ToolState::Error, &command)
+                .unwrap()
+                .contains("已取消")
+        );
+        command["output"] = json!({"tail":"stderr line\n","stderr_tail":"stderr line\n",
+                                  "saved_bytes":8388608,"received_bytes":16777216,"truncated":true});
+        let capped = render("run", &ToolState::Error, &command).unwrap();
+        assert_eq!(capped.matches("stderr line").count(), 1);
+        assert!(capped.contains("已保存日志不完整") && capped.contains("log-1"));
+        command["state"]["outcome"] = json!({"kind":"spawn_failed","message":"unavailable"});
+        assert!(render("run", &ToolState::Error, &command).is_none());
+    }
+
+    #[test]
+    fn search_projection_prefers_matches_and_preserves_positions_and_continuation() {
+        let next = json!({"path":"src","pattern":"check","regex":true,"ignore_case":true,
+                          "glob":"*.rs","context":2,"include_ignored":true,"offset":2,"limit":2});
+        let result = json!({
+            "complete":false,"truncation":"page_limit","context_truncated":true,
+            "matches":[
+                {"path":"src/z.rs","line":4,"content":"let check = \"\\n\";","line_truncated":true},
+                {"path":"src/a.rs","line":2,"content":"check();"},
+            ],
+            "context_windows":[{"path":"src/z.rs","lines":[
+                {"line":4,"content":"overlaps"},{"line":3,"content":"first"},{"line":5,"content":"last"}
+            ]}],
+            "next":next,
+        });
+        let wire = render("grep", &ToolState::Ok, &result).unwrap();
+        assert!(
+            wire.contains("src/z.rs\n- 3 first\n> 4 let check = \"\\n\"; [行已截断]\n- 5 last")
+        );
+        assert!(wire.find("src/z.rs").unwrap() < wire.find("src/a.rs").unwrap());
+        assert!(!wire.contains("overlaps"));
+        assert!(wire.contains("部分上下文行已省略"));
+        assert!(wire.ends_with(&format!("[续页：grep {next}]")));
+    }
+
+    #[test]
+    fn historical_output_is_copied_without_decoding_and_keeps_its_original_cursor() {
+        let body = r#"\r\n中\"xyz"#;
+        let next = json!({"output_id":"original","offset":8 + body.len(),"limit":16});
+        let result = json!({"output_id":"current-receipt","content":body,"offset":8,
+            "total_bytes":32,"complete":false,"next":next,
+            "notice":"历史正文不签发当前文件的读取授权。"});
+        let wire = render("read_output", &ToolState::Ok, &result).unwrap();
+        assert!(wire.contains(&format!(
+            "字节 8–{}，共留存 32 字节\n\n{body}",
+            7 + body.len()
+        )));
+        assert!(wire.contains(&format!("[续页：read_output {next}]")));
+        assert!(!wire.contains("current-receipt"));
+        assert!(wire.contains("历史正文不签发当前文件的读取授权。"));
+    }
+}

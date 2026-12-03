@@ -5,6 +5,9 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
+
+mod tool_receipts;
+
 fn system_prompt(
     project: &str,
     instructions: &str,
@@ -137,6 +140,12 @@ fn render_tool_content(
     mut result: Value,
     is_reduced: bool,
 ) -> String {
+    if !is_reduced
+        && result["kind"] != "image"
+        && let Some(content) = tool_receipts::render(name, state, &result)
+    {
+        return content;
+    }
     if matches!(state, session::ToolState::Ok)
         && !is_reduced
         && result["error"].is_null()

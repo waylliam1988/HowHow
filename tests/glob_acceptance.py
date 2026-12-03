@@ -28,10 +28,10 @@ class GlobModel(MockModel):
         index = len(fixture.requests) - 1
         call = CALLS[index] if index < len(CALLS) else None
         if index == len(CALLS):
-            recursive = next(json.loads(message['content']) for message in request['messages']
+            recursive = next(message['content'] for message in request['messages']
                              if message['role'] == 'tool' and message['tool_call_id'] == 'recursive')
             call = ('read-discovered', 'read_file', {
-                'path': recursive['entries'][-1]['path']})
+                'path': recursive.splitlines()[-1]})
         if call is None:
             fixture.at_final.set()
             fixture.release.wait(20)
@@ -87,13 +87,14 @@ def verify_http(fixture):
     assert results['read-discovered']['content'] == '// 中文结果\n'
     assert len(snapshot['read_references']) == 1
     assert snapshot['commands'] == []
-    forwarded = {message['tool_call_id']: json.loads(message['content'])
+    forwarded = {message['tool_call_id']: message['content']
                  for message in fixture.requests[-1]['messages']
-                 if message['role'] == 'tool' and message['tool_call_id'] in {'recursive', 'limited'}}
-    assert forwarded['recursive']['entries'] == results['recursive']['entries']
-    assert {'notice', 'truncation', 'excluded_directories', 'next_action'}.isdisjoint(forwarded['recursive'])
-    assert forwarded['limited']['truncation'] == ['result_limit']
-    assert forwarded['limited']['excluded_directories'] == results['limited']['excluded_directories']
+                 if message['role'] == 'tool'}
+    assert forwarded['recursive'].splitlines() == paths('recursive')
+    assert forwarded['children'].splitlines() == ['src/a.rs', 'src/empty/', 'src/模块 空格/']
+    assert 'result_limit' in forwarded['limited'] and '缩小 path 或 pattern' in forwarded['limited']
+    assert forwarded['empty'] == '没有匹配的文件或目录'
+    assert json.loads(forwarded['invalid'])['error']['code'] == 'InvalidPattern'
     return {'outcome': 'passed', 'tools': list(schemas),
             'results': {identity: {'state': block['state'],
                         'entry_count': len(block['result'].get('entries', [])),

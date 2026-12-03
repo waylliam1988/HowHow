@@ -68,6 +68,15 @@ class ShellModel(MockModel):
                 emit({'tool_calls': [{'index': 0, 'id': f'command-{number}', 'function': {'name': 'run', 'arguments': json.dumps({
                     'command': script, 'cwd': cwd, 'timeout_seconds': timeout})}}]})
                 emit({}, 'tool_calls')
+            elif getattr(fixture, 'recover_log', False) and number == len(fixture.scripts) + 1:
+                wire = next(message['content'] for message in value['messages']
+                            if message.get('tool_call_id') == 'command-1')
+                prefix = '[查看已留存日志：read_output '
+                next_page = next(line[len(prefix):-1] for line in wire.splitlines()
+                                 if line.startswith(prefix))
+                emit({'tool_calls': [{'index': 0, 'id': 'recover', 'function': {
+                    'name': 'read_output', 'arguments': next_page}}]})
+                emit({}, 'tool_calls')
             else:
                 emit({'content': '命令结果已核对。'})
                 emit({}, 'stop')
@@ -154,6 +163,29 @@ class ShellAcceptance(unittest.TestCase):
         self.assertEqual(log.encode('utf-8'), (f.data / 'outputs' / f"{record['id']}.log").read_bytes())
         self.assertEqual(len(log.encode('utf-8')), result['output']['saved_bytes'])
         self.assertEqual(len(f.requests), 2)
+
+    def test_model_can_recover_the_hidden_head_of_a_failed_command(self):
+        f = fixture([("Write-Output 'head sentinel'\nWrite-Output ('x' * 20000)\nStart-Sleep -Milliseconds 200\n"
+                      "[Console]::Error.WriteLine('stderr sentinel')\nexit 7", '.', 10)])
+        self.addCleanup(f.close)
+        f.recover_log = True
+        f.start()
+        decide(f, command(f, kind='awaiting_approval'))
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(len(final['commands']), 1)
+        results = {block['name']: block['result'] for message in final['messages']
+                   for block in message['blocks'] if block['kind'] == 'tool'}
+        self.assertEqual(results['run']['error']['code'], 'CommandFailed')
+        self.assertIn('stderr sentinel', results['run']['output']['stderr_tail'])
+        self.assertFalse(results['run']['output']['truncated'])
+        self.assertIn('head sentinel', results['read_output']['content'])
+        wire = {message.get('tool_call_id'): message['content']
+                for message in f.requests[-1]['messages'] if message['role'] == 'tool'}
+        self.assertTrue(wire['command-1'].startswith('run · CommandFailed · 退出码 7'))
+        self.assertEqual(wire['command-1'].count('stderr sentinel'), 1)
+        self.assertNotIn('head sentinel', wire['command-1'])
+        self.assertIn('head sentinel', wire['recover'])
+        self.assertIn('[续页：read_output ', wire['recover'])
 
     def test_stop_waits_for_children_and_grandchildren_and_preserves_steering(self):
         f = self.use([(heartbeat_script(), '.', 30)])
