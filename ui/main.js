@@ -438,7 +438,7 @@ requiredElement('#settings', HTMLButtonElement).addEventListener('click',()=>{vo
 document.addEventListener('howhow-load-image',async event=>{const session=current;if(!session)return;try{const path=projectRelativePath(event.detail.path,session.project);const response=await requestResource(`/api/sessions/${session.id}/resource`,{method:'POST',body:{path}});const blob=await response.blob();if(!blob.type.startsWith('image/'))throw new Error('引用内容不是图片');event.detail.resolve(blob);}catch(error){event.detail.reject(error);}});
 document.addEventListener('howhow-open-file', event => {
   if (!current) return;
-  try { rightbar.openFile(projectRelativePath(event.detail.path, current.project), event.detail.line); }
+  try { rightbar.openFile(projectRelativePath(event.detail.path, current.project), event.detail.line, event.detail.endLine); }
   catch (error) { notify(errorMessage(error)); }
 });
 window.addEventListener('howhow-profiles-changed',()=>{profileKey=undefined;if(current)renderSnapshot(current);});

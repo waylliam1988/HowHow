@@ -9,7 +9,7 @@
 /** @typedef {{open: boolean, width: number, folders: Set<string>, top: number, save(): void, browser?:ReturnType<typeof import('./file-browser.js').createFileBrowser>}} FileNavigator */
 /** @typedef {{ root: HTMLElement, scrollElement?: HTMLElement, update?: (session: Session) => void,
  * dispose?: () => void, visible?: (shown: boolean) => void, refresh?: () => unknown,
- * attachNavigator?: (navigator: FileNavigator) => void, locate?: (line: number) => unknown,
+ * attachNavigator?: (navigator: FileNavigator) => void, locate?: (line: number, endLine: number) => unknown,
  * focusFileSearch?: () => void, focusSearch?: () => void, focusNavigator?: () => void }} DocumentController */
 /** @typedef {{cell: HTMLDivElement, section: HTMLElement, header: HTMLDivElement, body: HTMLDivElement,
  * tab: DockTab, controller?: DocumentController, wasVisible?: boolean, resize?:HTMLDivElement}} TabHost */
@@ -579,12 +579,14 @@ export function createRightbar({ notify, renderContent, onPresentation, openProj
     /**
      * @param {string | undefined} id
      * @param {number} [line]
+     * @param {number} [endLine]
      */
-    openFile(id, line) {
+    openFile(id, line, endLine) {
       open('file', id);
       if (line !== undefined && Number.isSafeInteger(line) && line > 0) {
         restores.delete(key(`file:${id}`));
-        void hosts.get(key(`file:${id}`))?.controller?.locate?.(line);
+        const last = endLine !== undefined && Number.isSafeInteger(endLine) && endLine > line ? endLine : line;
+        void hosts.get(key(`file:${id}`))?.controller?.locate?.(line, last);
       }
     },
     /** @param {string} tabId @param {string} path */

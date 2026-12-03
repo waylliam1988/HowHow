@@ -11,6 +11,7 @@ def main():
     try:
         long_file = ''.join(f'// line {i}: ' + 'x' * 65 + '\n' for i in range(1, 1201))
         (f.project / 'long.rs').write_text(long_file, encoding='utf-8')
+        (f.project / 'wide.txt').write_text(('x' * 3500 + '\n') * 50, encoding='utf-8')
         before = f.client.snapshot(f.sid)['read_references']
         preview = f.client.call(f'/api/sessions/{f.sid}/file', {'path': 'long.rs', 'line': 900})
         assert preview['range']['start_line'] == 900 and preview['content'].startswith('// line 900:')
@@ -41,7 +42,15 @@ def main():
             page.evaluate('''async () => {
               const {parseFileLink, projectRelativePath}=await import('/file-links.js');
               const test=(value,label)=>{if(!value)throw new Error(label)};
-              for(const href of ['src/a.rs#L92','src/a.rs:92:5','src/a.rs:92-110','src/a.rs#L92-L110']) test(parseFileLink(href).line===92,href);
+              for(const href of ['src/a.rs#L92','src/a.rs:92:5','src/a.rs#L92-L92']) {
+                const file=parseFileLink(href);test(file.line===92&&!Object.hasOwn(file,'endLine'),href);
+              }
+              for(const href of ['src/a.rs:92-110','src/a.rs#L92-L110','D:/work/a.rs:92-110']) {
+                const file=parseFileLink(href);test(file.line===92&&file.endLine===110,href);
+              }
+              for(const href of ['src/a.rs:92-90','src/a.rs#L92-L9007199254740992']) {
+                const file=parseFileLink(href);test(file.path==='src/a.rs'&&file.line===undefined,href);
+              }
               test(parseFileLink('D:/work/a.rs:92').path==='D:/work/a.rs','drive suffix');
               test(parseFileLink('src/a%20b.rs:92').path==='src/a b.rs','decode suffix');
               test(parseFileLink('a.rs#L0').line===undefined,'invalid range');
@@ -116,6 +125,58 @@ Forward[^a].`;
             assert '// line 900:' in page.locator('.file-document code').inner_text()
             assert page.locator('#draft').inner_text() == '原草稿\n继续保留'
             checks.append('正文链接打开独立文件标签，直达长文件目标行；F5 保留预览窗口、滚动与草稿')
+
+            page.evaluate('''async () => {
+              const {renderMarkdown}=await import('/markdown.js');
+              const host=document.createElement('div');host.id='range-links';
+              host.style.cssText='position:fixed;top:16px;left:110px;z-index:900;background:var(--howhow-bg-base)';
+              document.body.append(host);
+              renderMarkdown(host,'[片段](long.rs#L900-L904) [冒号](./long.rs:904-906) [单行](long.rs#L905) '+
+                '[末尾](long.rs#L1198-L1220) [跨页](long.rs#L12-L1100) [宽行](wide.txt#L40-L42)');
+            }''')
+            links = page.locator('#range-links')
+            preview_requests = []
+            page.on('request', lambda request: preview_requests.append(request.post_data_json)
+                    if request.url.endswith('/file') else None)
+
+            def marks(first, last):
+                page.wait_for_function('''expected => {
+                  const actual=[...document.querySelectorAll('.file-document:not([hidden]) [data-file-target]')]
+                    .map(row=>Number(row.dataset.fileTarget));
+                  return JSON.stringify(actual)===JSON.stringify(expected);
+                }''', arg=list(range(first, last + 1)))
+
+            links.get_by_role('link', name='片段', exact=True).click()
+            marks(900, 904)
+            assert page.locator('[data-file-target="900"]').evaluate('''row => {
+              const pane=row.closest('.file-document-scroll');
+              const offset=row.getBoundingClientRect().top-pane.getBoundingClientRect().top;
+              return offset >= 0 && offset < 140;
+            }''')
+            links.get_by_role('link', name='冒号', exact=True).click()
+            marks(904, 906)
+            assert page.locator('[data-dock-tab="file:long.rs"]').count() == 1
+            links.get_by_role('link', name='单行', exact=True).click()
+            marks(905, 905)
+            links.get_by_role('link', name='末尾', exact=True).click()
+            marks(1198, 1200)
+            page.wait_for_function("()=>!document.querySelector('.file-document [data-file-target]')")
+
+            offset = len(preview_requests)
+            with page.expect_response(lambda response: response.url.endswith('/file')) as received:
+                links.get_by_role('link', name='跨页', exact=True).click()
+            end_line = received.value.json()['range']['end_line']
+            assert 12 < end_line < 1100
+            marks(12, end_line)
+            assert preview_requests[offset:] == [{'path': 'long.rs', 'line': 1}]
+
+            offset = len(preview_requests)
+            links.get_by_role('link', name='宽行', exact=True).click()
+            marks(40, 42)
+            assert [body.get('line') for body in preview_requests[offset:] if 'line' in body] == [20, 40]
+            assert f.client.snapshot(f.sid)['read_references'] == snapshot['read_references']
+            links.evaluate('node=>node.remove()')
+            checks.append('点击链接定位闭区间；同标签切换、清除高亮、文件末尾与分页边界、宽行回退通过')
             # Select finalized assistant text. Quote appends instead of replacing or sending.
             page.evaluate('''() => {
               const body=document.querySelector('.assistant-body [data-text-interaction-source]');

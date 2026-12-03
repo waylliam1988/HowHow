@@ -100,8 +100,8 @@ export function createFileDocument(tab, initial, ready, { openFile, navigatorFor
   let visible = false;
   /** @type {string | undefined} */
   let signature;
-  /** @type {Element | undefined} */
-  let highlighted;
+  /** @type {HTMLElement[]} */
+  const highlighted = [];
   /** @type {number | undefined} */
   let highlightTimer;
   /** @type {FileNavigator | undefined} */
@@ -215,8 +215,8 @@ export function createFileDocument(tab, initial, ready, { openFile, navigatorFor
 
   function clearHighlight() {
     clearTimeout(highlightTimer);
-    highlighted?.removeAttribute('data-file-target');
-    highlighted = undefined;
+    for (const row of highlighted) row.removeAttribute('data-file-target');
+    highlighted.length = 0;
   }
 
   /** @type {AbortController} */
@@ -236,20 +236,26 @@ export function createFileDocument(tab, initial, ready, { openFile, navigatorFor
     else renderCode(content, text, tab.reference.split('.').at(-1));
   }
 
-  /** @param {number} line */
-  function positionLine(line) {
-    const target = content.querySelector('code')?.children[line - startLine];
-    if (!(target instanceof HTMLElement)) return;
+  /** @param {number} line @param {number} last */
+  function positionLines(line, last) {
+    const code = content.querySelector('code');
+    const target = code?.children[line - startLine];
+    if (!code || !(target instanceof HTMLElement) || last < line) return;
     scrollElement.scrollTop += target.getBoundingClientRect().top - scrollElement.getBoundingClientRect().top - 36;
     clearHighlight();
-    highlighted = target;
-    target.dataset.fileTarget = String(line);
+    for (let number = line; number <= last; number++) {
+      const row = code.children[number - startLine];
+      if (row instanceof HTMLElement) {
+        row.dataset.fileTarget = String(number);
+        highlighted.push(row);
+      }
+    }
     highlightTimer = setTimeout(clearHighlight, 2000);
-    setText(status, `第 ${line} 行 · 只读`);
+    setText(status, `第 ${line === last ? line : `${line}–${last}`} 行 · 只读`);
   }
 
-  /** @param {PageRequest} [page] @param {{from?:number,target?:number}} [options] @returns {Promise<void>} */
-  async function load(page, { from, target } = {}) {
+  /** @param {PageRequest} [page] @param {{from?:number,target?:number,endLine?:number|undefined}} [options] @returns {Promise<void>} */
+  async function load(page, { from, target, endLine } = {}) {
     if (!page && !target && !getSelection()?.isCollapsed && content.contains(getSelection()?.anchorNode ?? null)) {
       state = { kind: 'outdated', next: state.next };
       setText(status, '文件需要更新，结束文本选择后刷新。');
@@ -286,7 +292,7 @@ export function createFileDocument(tab, initial, ready, { openFile, navigatorFor
       }
       if (page && result.version !== version) { await load(); return; }
       if (target && from !== undefined && from < target && result.range.end_line < target) {
-        await load(undefined, { from: target, target });
+        await load(undefined, { from: target, target, endLine });
         return;
       }
       version = result.version;
@@ -302,7 +308,7 @@ export function createFileDocument(tab, initial, ready, { openFile, navigatorFor
       setText(status, `第 ${startLine} 行起 · ${next ? '已读取部分文件' : '已到文件末尾'} · 只读`);
       scrollElement.scrollTop = top;
       ready();
-      if (target) positionLine(target);
+      if (target) positionLines(target, Math.min(endLine ?? target, result.range.end_line));
     } catch (error) {
       if (own !== serial) return;
       state = { kind: 'failed' };
@@ -327,12 +333,12 @@ export function createFileDocument(tab, initial, ready, { openFile, navigatorFor
   return {
     root,
     scrollElement,
-    /** @param {number} line */
-    locate(line) {
+    /** @param {number} line @param {number} endLine */
+    locate(line, endLine) {
       if (binary || viewer.value === 'rendered') return;
       if (content.contains(getSelection()?.anchorNode ?? null)) getSelection()?.removeAllRanges();
       clearHighlight();
-      return load(undefined, { from: Math.max(1, line - 20), target: line });
+      return load(undefined, { from: Math.max(1, line - 20), target: line, endLine });
     },
     refresh: refreshFile,
     attachNavigator,

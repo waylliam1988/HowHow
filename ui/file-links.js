@@ -29,7 +29,7 @@ export function parseFileLink(value) {
   const line = Number(position?.[1]);
   const last = Number(position?.[2] ?? line);
   if (line > 0 && Number.isSafeInteger(line) && Number.isSafeInteger(last) && last >= line) {
-    return { path, line };
+    return last > line ? { path, line, endLine: last } : { path, line };
   }
   return { path };
 }
@@ -59,9 +59,10 @@ export function projectRelativePath(path, project) {
   return parts.join('/');
 }
 
-/** @param {HTMLElement} node @param {string} path @param {number} [line] */
-export function openFileFrom(node, path, line) {
-  node.dispatchEvent(new CustomEvent('howhow-open-file', { bubbles: true, detail: { path, line } }));
+/** @param {HTMLElement} node @param {string} path @param {number} [line] @param {number} [endLine] */
+export function openFileFrom(node, path, line, endLine) {
+  const detail = endLine === undefined ? { path, line } : { path, line, endLine };
+  node.dispatchEvent(new CustomEvent('howhow-open-file', { bubbles: true, detail }));
 }
 
 /** @param {string} path @param {number | undefined} [line] */

@@ -96,7 +96,7 @@ function inline(tokens = []) {
         const file = parseFileLink(linkDestination(token));
         if (file) {
           const link = element('a', 'markdown-fileLink'); link.href = '#'; tip(link, token.title || token.href);
-          link.addEventListener('click', event => { event.preventDefault(); openFileFrom(link, file.path, file.line); });
+          link.addEventListener('click', event => { event.preventDefault(); openFileFrom(link, file.path, file.line, file.endLine); });
           link.append(inline(token.tokens)); node = link; break;
         }
         /** @type {URL | undefined} */
