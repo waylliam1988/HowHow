@@ -28,7 +28,17 @@ class EditModel(MockModel):
         fixture.requests.append(request)
         number = len(fixture.requests)
         calls = []
-        if fixture.mode == 'guards' and number == 1:
+        if fixture.mode == 'recover-range':
+            old = ''.join(f'行 {line:02d} before\n' for line in range(50, 62))
+            edit = {'path': 'target.txt', 'old_string': old, 'new_string': 'updated\n'}
+            if number == 1:
+                calls = [('head', 'read_file', {'path': 'target.txt', 'limit': 3})]
+            elif number in (2, 4):
+                calls = [('attempt', 'edit', edit)]
+            elif number == 3:
+                error = json.loads(request['messages'][-1]['content'])['error']
+                calls = [('recover', 'read_file', error['next_action']['arguments'])]
+        elif fixture.mode == 'guards' and number == 1:
             calls = [('first', 'read_file', {'path': 'sample.py', 'offset': 1, 'limit': 1}),
                      ('last', 'read_file', {'path': 'sample.py', 'offset': 3, 'limit': 1}),
                      ('early-edit', 'edit', {'path': 'sample.py', 'replacements': [
@@ -184,6 +194,31 @@ class MutationFixture:
 
 
 class MutationAcceptance(unittest.TestCase):
+    def test_out_of_read_range_suggests_reading_the_entire_matched_block(self):
+        fixture = self.fixture
+        fixture.mode = 'recover-range'
+        original = ''.join(f'行 {line:02d} before\r\n' for line in range(1, 81))
+        target = fixture.project / 'target.txt'
+        target.write_bytes(('\ufeff' + original).encode())
+        fixture.start()
+        state = fixture.client.wait_finished(fixture.sid)
+        blocks = [block for message in state['messages'] for block in message['blocks']
+                  if block['kind'] == 'tool']
+        head, failed, read, edited = blocks
+        self.assertEqual(head['result']['range']['end_line'], 3)
+        error = failed['result']['error']
+        self.assertEqual(error['code'], 'OutOfReadRange')
+        self.assertEqual(error['target_range'], {'start_line': 50, 'end_line': 61})
+        self.assertEqual(error['next_action']['arguments'],
+                         {'path': 'target.txt', 'offset': 50, 'limit': 12})
+        self.assertNotIn('context', error)
+        self.assertEqual(read['result']['range']['end_line'], 61)
+        self.assertEqual(edited['state'], 'ok')
+        lines = original.splitlines(keepends=True)
+        self.assertEqual(target.read_bytes(),
+                         ('\ufeff' + ''.join(lines[:49]) + 'updated\r\n' +
+                          ''.join(lines[61:])).encode())
+
     def setUp(self):
         self.fixture = MutationFixture()
         self.client = self.fixture.client

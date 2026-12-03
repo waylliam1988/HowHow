@@ -440,10 +440,19 @@ pub fn present_error(error: &anyhow::Error) -> (crate::errors::ErrorKind, Value)
         if !diagnostic.context.is_empty() {
             body["context"] = json!(diagnostic.context);
         }
+        if let Some((start_line, end_line)) = diagnostic.target_lines {
+            body["target_range"] = json!({"start_line":start_line,"end_line":end_line});
+            body["message"] = json!(format!(
+                "目标在第 {start_line}–{end_line} 行。读取至第 {end_line} 行后重试编辑。"
+            ));
+        }
+        if diagnostic.possibly_applied {
+            body["hint"] = json!("已读范围内已有 new_string，这项修改可能已应用，请核对目标位置。");
+        }
         if let Some((offset, limit)) = diagnostic.read_window {
             body["next_action"] = json!({"tool":"read_file","arguments":{
                 "path":diagnostic.path,"offset":offset,"limit":limit}});
-        } else if code == ErrorCode::NotFound {
+        } else if code == ErrorCode::NotFound && !diagnostic.possibly_applied {
             body["message"] =
                 json!("old_string 未命中。请用 grep 搜索稳定的函数名或标识符，再读取命中位置。");
         }

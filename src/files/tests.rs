@@ -1102,6 +1102,94 @@ fn edit_diagnostics_locate_the_failed_replacement_with_bounded_context() -> anyh
     Ok(())
 }
 
+#[test]
+fn multiline_edit_hint_accepts_half_the_probes_and_keeps_the_single_line_fallback()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let run = RunId::new();
+    let source = format!(
+        "{}fn actual_name() {{\n    return None;\n    let invoice_total = compute_total();\n    return invoice_total;\n}}\n",
+        "    return None;\n".repeat(65)
+    );
+    std::fs::write(root.join("sample"), &source)?;
+    let (_, reference) = read_file(
+        &root,
+        &run,
+        &serde_json::from_value(json!({"path":"sample"}))?,
+    )?;
+    let fail = |old: &str| -> anyhow::Result<Value> {
+        let request = MutationRequest::Edit(serde_json::from_value(json!({
+            "path":"sample","replacements":[{"old_string":old,"new_string":"replacement"}]
+        }))?);
+        let error = prepare_mutation(
+            &root,
+            &run,
+            std::slice::from_ref(&reference),
+            request,
+            Some(source.as_bytes().to_vec()),
+        )
+        .expect_err("no exact match");
+        Ok(error_result(&error)["error"].clone())
+    };
+    let voted = fail(
+        "unrelated first line\n    return None;\n    let invoice_total = compute_total();\n    return invoice_total;\n    extra bogus identifier();",
+    )?;
+    assert_eq!(voted["next_action"]["arguments"]["offset"], 64);
+    assert!(
+        voted["context"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("return invoice_total")
+    );
+    let fallback = fail("fn actual_name() {;\n    wrong line")?;
+    assert_eq!(fallback["next_action"]["arguments"]["offset"], 64);
+    Ok(())
+}
+
+#[test]
+fn edit_diagnostics_do_not_echo_unread_lines_or_detect_unread_new_text() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let run = RunId::new();
+    let source = "header\nlet token = source_value;\nprivate line not yet read\n";
+    std::fs::write(root.join("sample"), source)?;
+    let fail = |limit, old, new| -> anyhow::Result<Value> {
+        let (_, reference) = read_file(
+            &root,
+            &run,
+            &serde_json::from_value(json!({"path":"sample","limit":limit}))?,
+        )?;
+        let request = MutationRequest::Edit(serde_json::from_value(json!({
+            "path":"sample","replacements":[{"old_string":old,"new_string":new}]
+        }))?);
+        let error = prepare_mutation(
+            &root,
+            &run,
+            &[reference],
+            request,
+            Some(source.as_bytes().to_vec()),
+        )
+        .expect_err("no exact match");
+        Ok(error_result(&error)["error"].clone())
+    };
+    let known = fail(2, "let token = wrong_value;", "let token = source_value;")?;
+    assert_eq!(known["code"], "NotFound");
+    assert!(known["hint"].is_string());
+    assert!(
+        known["context"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("source_value")
+    );
+    assert_eq!(known["context"][0]["end_line"], 2);
+    let unknown = fail(1, "let token = wrong_value;", "let token = source_value;")?;
+    assert!(unknown.get("hint").is_none());
+    assert_eq!(unknown["context"][0]["content"], "header");
+    assert!(unknown["next_action"].is_object());
+    Ok(())
+}
+
 #[tokio::test]
 async fn create_hints_at_the_first_missing_parent_without_touching_disk() -> anyhow::Result<()> {
     let fixture = MutationFixture::new().await?;

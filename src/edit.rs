@@ -48,6 +48,8 @@ pub struct EditError {
     pub message: String,
     pub candidate_offsets: Vec<usize>,
     pub replacement_index: Option<usize>,
+    #[serde(skip)]
+    pub(crate) matched_span: Option<Range<usize>>,
 }
 
 impl std::fmt::Display for EditError {
@@ -64,6 +66,7 @@ fn error(code: ErrorCode, message: &str) -> EditError {
         message: message.into(),
         candidate_offsets: Vec::new(),
         replacement_index: None,
+        matched_span: None,
     }
 }
 
@@ -155,6 +158,7 @@ fn unique(candidates: Vec<(usize, usize)>) -> Result<Option<(usize, usize)>, Edi
                 .map(|(start, _)| start)
                 .collect(),
             replacement_index: None,
+            matched_span: None,
         }),
     }
 }
@@ -364,8 +368,9 @@ pub fn prepare(
             return Err(EditError {
                 code: ErrorCode::OutOfReadRange,
                 message: "唯一命中超出已读范围，请读取目标位置后再修改。".into(),
-                candidate_offsets: vec![start],
+                candidate_offsets: Vec::new(),
                 replacement_index: Some(index),
+                matched_span: Some(start..end),
             });
         }
         let new_bytes = replacement.new_string.as_bytes();

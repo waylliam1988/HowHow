@@ -1,7 +1,7 @@
 //! File authority, prepared edits and durable backup-before-write ordering.
 use super::*;
 use crate::errors::ErrorCode;
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 pub(super) fn authorized_ranges(
     references: &[ReadReference],
@@ -132,6 +132,8 @@ pub(super) struct EditDiagnostic {
     pub(super) candidate_lines: Vec<usize>,
     pub(super) context: Vec<Value>,
     pub(super) read_window: Option<(usize, usize)>,
+    pub(super) target_lines: Option<(usize, usize)>,
+    pub(super) possibly_applied: bool,
 }
 
 impl EditDiagnostic {
@@ -140,95 +142,195 @@ impl EditDiagnostic {
         path: String,
         bytes: &[u8],
         replacements: &[crate::edit::Replacement],
+        authorized: &[Range<usize>],
     ) -> Self {
-        let mut candidate_lines: Vec<_> = error
+        let line_at = |offset| {
+            bytes[..offset]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count()
+                + 1
+        };
+        let candidate_lines: Vec<_> = error
             .candidate_offsets
             .iter()
-            .map(|&offset| {
-                bytes[..offset]
-                    .iter()
-                    .filter(|&&byte| byte == b'\n')
-                    .count()
-                    + 1
-            })
+            .map(|&offset| line_at(offset))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
-        candidate_lines.sort_unstable();
-        candidate_lines.dedup();
-
-        let mut context = Vec::new();
-        let mut read_window = None;
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            let anchors = if error.code == ErrorCode::NotFound {
+        let target_lines = error
+            .matched_span
+            .as_ref()
+            .map(|span| (line_at(span.start), line_at(span.end - 1)));
+        let replacement = (error.code == ErrorCode::NotFound)
+            .then(|| {
                 error
                     .replacement_index
-                    .and_then(|index| closest_edit_line(text, &replacements[index].old_string))
-                    .into_iter()
-                    .collect()
+                    .and_then(|index| replacements.get(index))
+            })
+            .flatten();
+        let mut windows: Vec<Range<usize>> = Vec::new();
+        let mut context = Vec::new();
+        if target_lines.is_none()
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            if let Some(replacement) = replacement {
+                let old = &replacement.old_string;
+                windows.extend(multiline_edit_window(text, old).or_else(|| {
+                    closest_edit_line(text, old).map(|line| line.saturating_sub(2).max(1)..line + 3)
+                }));
             } else {
-                candidate_lines.clone()
-            };
-            let mut windows: Vec<Range<usize>> = Vec::new();
-            for line in anchors {
-                let start = line.saturating_sub(2).max(1);
-                let end = line + 3;
-                if let Some(previous) = windows.last_mut().filter(|window| start <= window.end) {
-                    previous.end = previous.end.max(end);
-                } else {
-                    windows.push(start..end);
-                }
-            }
-            read_window = windows.first().map(|window| (window.start, window.len()));
-            if error.code != ErrorCode::OutOfReadRange {
-                let mut budget = 1200usize;
-                let mut lines = text.lines().enumerate();
-                let mut consumed = 0;
-                for window in windows {
-                    let mut content = String::new();
-                    let mut last = window.start;
-                    for (index, text) in lines
-                        .by_ref()
-                        .skip(window.start - 1 - consumed)
-                        .take(window.len())
+                for &line in &candidate_lines {
+                    let start = line.saturating_sub(2).max(1);
+                    let end = line + 3;
+                    if let Some(previous) = windows.last_mut().filter(|window| start <= window.end)
                     {
-                        consumed = index + 1;
-                        last = consumed;
-                        if consumed > window.start {
-                            content.push('\n');
-                            budget -= 1;
-                        }
-                        let line_budget = budget.min(160);
-                        let mut chars = text.char_indices();
-                        if let Some((end, _)) = chars
-                            .nth(line_budget - 1)
-                            .filter(|(end, ch)| end + ch.len_utf8() < text.len())
-                        {
-                            content.push_str(&text[..end]);
-                            content.push('…');
-                            budget -= line_budget;
-                        } else {
-                            content.push_str(text);
-                            budget -= text.chars().count();
-                        }
-                        if budget <= 1 {
-                            break;
-                        }
-                    }
-                    context
-                        .push(json!({"start_line":window.start,"end_line":last,"content":content}));
-                    if budget <= 1 {
-                        break;
+                        previous.end = end;
+                    } else {
+                        windows.push(start..end);
                     }
                 }
             }
+            context = edit_excerpts(text, &windows, authorized);
         }
+        let read_window = target_lines
+            .map(|(first, last)| (first, (last - first + 1).min(MAX_READ_LINES)))
+            .or_else(|| windows.first().map(|window| (window.start, window.len())));
         Self {
             error,
             path,
             candidate_lines,
             context,
             read_window,
+            target_lines,
+            possibly_applied: replacement.is_some_and(|replacement| {
+                already_applied(bytes, authorized, &replacement.new_string)
+            }),
         }
     }
+}
+
+fn edit_excerpts(text: &str, windows: &[Range<usize>], authorized: &[Range<usize>]) -> Vec<Value> {
+    let mut excerpts: Vec<(usize, usize, String)> = Vec::new();
+    let mut window = windows.iter().peekable();
+    let mut offset = 0;
+    let mut budget = 1200;
+    for (index, raw_line) in text.split_inclusive('\n').enumerate() {
+        let line = index + 1;
+        while window.next_if(|range| range.end <= line).is_some() {}
+        let Some(range) = window.peek() else { break };
+        let start = offset;
+        offset += raw_line.len();
+        if line < range.start
+            || !authorized
+                .iter()
+                .any(|range| range.start <= start && offset <= range.end)
+        {
+            continue;
+        }
+        let body = raw_line.lines().next().unwrap_or_default();
+        let excerpt = match excerpts.last_mut() {
+            Some(excerpt) if excerpt.1 + 1 == line => {
+                excerpt.1 = line;
+                excerpt.2.push('\n');
+                budget -= 1;
+                excerpt
+            }
+            _ => {
+                excerpts.push((line, line, String::new()));
+                excerpts.last_mut().expect("just added excerpt")
+            }
+        };
+        let limit = budget.min(160);
+        if let Some((end, _)) = body.char_indices().nth(limit).filter(|_| limit > 0) {
+            let ellipsis = body[..end]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(at, _)| at);
+            excerpt.2.push_str(&body[..ellipsis]);
+            excerpt.2.push('…');
+            budget -= limit;
+        } else {
+            excerpt.2.push_str(body);
+            budget -= body.chars().count();
+        }
+        if budget <= 1 {
+            break;
+        }
+    }
+    excerpts
+        .into_iter()
+        .map(|(first, last, content)| json!({"start_line":first,"end_line":last,"content":content}))
+        .collect()
+}
+
+fn multiline_edit_window(text: &str, old: &str) -> Option<Range<usize>> {
+    const MAX_PROBES: usize = 24;
+    const MAX_HITS: usize = 64;
+    let mut probes = HashMap::new();
+    for (index, line) in old.lines().take(32_768).enumerate() {
+        let line = line.trim();
+        if line.len() <= 320 && line.chars().any(char::is_alphanumeric) {
+            probes.entry(line).or_insert((index, Vec::new()));
+            if probes.len() == MAX_PROBES {
+                break;
+            }
+        }
+    }
+    if probes.len() < 2 {
+        return None;
+    }
+    for (index, line) in text.lines().take(32_768).enumerate() {
+        if line.len() <= 320
+            && let Some((_, hits)) = probes.get_mut(line.trim().trim_start_matches('\u{feff}'))
+            && hits.len() <= MAX_HITS
+        {
+            hits.push(index);
+        }
+    }
+    let mut wanted = 0;
+    let mut votes = HashMap::<usize, (usize, usize)>::new();
+    for (offset, hits) in probes
+        .into_values()
+        .filter(|(_, hits)| hits.len() <= MAX_HITS)
+    {
+        wanted += 1;
+        for index in hits {
+            if let Some(first) = index.checked_sub(offset) {
+                let (count, last) = votes.entry(first + 1).or_default();
+                *count += 1;
+                *last = (*last).max(index + 1);
+            }
+        }
+    }
+    let mut ranked: Vec<_> = votes.into_iter().collect();
+    ranked.sort_unstable_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+    let &(first, (count, last)) = ranked.first()?;
+    if count < 2
+        || count * 2 < wanted
+        || ranked.get(1).is_some_and(|(_, (other, _))| *other == count)
+    {
+        return None;
+    }
+    let start = first.saturating_sub(2).max(1);
+    Some(start..(last + 3).min(start + 12))
+}
+
+fn already_applied(bytes: &[u8], authorized: &[Range<usize>], new: &str) -> bool {
+    let new = new.trim().replace("\r\n", "\n");
+    if new.chars().take(20).count() < 20 {
+        return false;
+    }
+    let mut hits = 0;
+    for range in authorized {
+        if let Ok(text) = std::str::from_utf8(&bytes[range.clone()]) {
+            hits += text.replace("\r\n", "\n").matches(&new).take(2).count();
+            if hits > 1 {
+                return false;
+            }
+        }
+    }
+    hits == 1
 }
 
 fn closest_edit_line(text: &str, old: &str) -> Option<usize> {
@@ -401,7 +503,7 @@ pub fn prepare_mutation(
                 (None, Some(replacements)) => {
                     let edit =
                         crate::edit::prepare(bytes, &replacements, &ranges).map_err(|error| {
-                            EditDiagnostic::new(error, path.clone(), bytes, &replacements)
+                            EditDiagnostic::new(error, path.clone(), bytes, &replacements, &ranges)
                         })?;
                     let ranges = remap_ranges(ranges, &edit.replacements);
                     (
