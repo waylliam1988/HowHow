@@ -1,9 +1,85 @@
 """Real Edge verification of stage-two diffs, Undo, conflicts, and stale responses."""
 
 import json
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
+from acceptance import MockModel
 from mutation_acceptance import MutationFixture, ORIGINAL, DELETED
+
+
+class RoundModel(MockModel):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        fixture = self.server.fixture
+        fixture.requests.append(request)
+        number = len(fixture.requests)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        if number in (1, 3):
+            delta = {'tool_calls': [{'index': 0, 'id': f'edit-round-{number}', 'type': 'function', 'function': {
+                'name': 'write_file', 'arguments': json.dumps({'path': f'round-{number}.txt', 'content': '回归测试\n'}),
+            }}]}
+            finish = 'tool_calls'
+        else:
+            delta, finish = {'content': '完成。'}, 'stop'
+        self.wfile.write(('data: ' + json.dumps({'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]})
+                          + '\n\ndata: [DONE]\n\n').encode())
+
+
+def changes_menu(browser):
+    fixture = MutationFixture(model_handler=RoundModel)
+    try:
+        page = browser.new_page(viewport={'width': 1440, 'height': 900})
+        page.add_init_script(f"localStorage.setItem('howhow.last-session',{json.dumps(fixture.sid)})")
+        page.goto(fixture.client.url)
+        page.locator('#draft').wait_for()
+        page.locator('#rightbar-open').click()
+        if page.locator('.dock-addTab').count():
+            page.locator('.dock-addTab').first.click()
+        page.get_by_role('button', name='文件改动', exact=True).click()
+        page.get_by_text('暂无文件改动记录', exact=True).wait_for()
+        assert page.locator('#changes-run').is_hidden()
+        assert page.locator('#changes-actions').is_hidden()
+        assert page.get_by_role('menu').count() == 0
+
+        first = fixture.start()
+        fixture.client.wait_finished(fixture.sid)
+        expect(page.locator('#changes-run-label')).to_have_text('第 1 轮改动 · 1 个文件')
+        page.locator('#changes-body').get_by_role('button', name='round-1.txt', exact=True).wait_for()
+        assert page.locator('#changes-run').is_hidden()
+        assert page.get_by_role('button', name='刷新', exact=True).is_visible()
+        page.wait_for_function("()=>!document.querySelector('#undo-run').disabled")
+
+        second = fixture.start()
+        fixture.client.wait_finished(fixture.sid)
+        choose = page.get_by_role('button', name='第 1 轮改动 · 1 个文件', exact=True)
+        choose.wait_for()
+        choose.click()
+        popup = page.locator('.changes-run-menu')
+        options = popup.get_by_role('menuitemradio')
+        assert options.all_inner_texts() == ['第 2 轮改动 · 1 个文件', '第 1 轮改动 · 1 个文件']
+        assert options.nth(1).get_attribute('aria-checked') == 'true'
+        choose.click()
+        popup.wait_for(state='detached')
+        choose.press('Enter')
+        options.first.press('Enter')
+        page.locator(f'[data-dock-tab="changes:{second}"][aria-selected="true"]').wait_for()
+        page.locator('#changes-body').get_by_role('button', name='round-3.txt', exact=True).wait_for()
+        with page.expect_request(f'**/api/runs/{second}/changes'):
+            page.get_by_role('button', name='刷新', exact=True).click()
+        page.wait_for_function("()=>!document.querySelector('#undo-run').disabled")
+        page.locator('#undo-run').click()
+        expect(page.locator('#changes-status')).to_have_text('本轮文件工具改动已恢复。')
+        assert (fixture.project / 'round-1.txt').is_file()
+        assert not (fixture.project / 'round-3.txt').exists()
+        page.get_by_role('button', name='第 2 轮改动 · 1 个文件', exact=True).click()
+        options.get_by_text('第 1 轮改动 · 1 个文件', exact=True).click()
+        page.locator(f'[data-dock-tab="changes:{first}"][aria-selected="true"]').wait_for()
+        page.close()
+        return {'check': '文件改动面板零轮静态空态、单轮标题、多轮菜单与指定轮次的刷新和 Undo'}
+    finally:
+        fixture.close()
 
 
 def main():
@@ -11,6 +87,7 @@ def main():
     errors = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel='msedge', headless=True)
+        checks.append(changes_menu(browser))
         for mode in ('cycle', 'external'):
             fixture = MutationFixture(mode)
             try:

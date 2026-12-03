@@ -3,11 +3,11 @@
  * disabled?: boolean, icon?: string, description?: string, tooltip?: string, shortcut?: string,
  * searchText?: string, searchKeys?: {title: string, path: string}, run?: (event: MouseEvent) => unknown }} MenuItem */
 /** @typedef {{ point?: Point | undefined, className?: string, onClose?: () => void,
- * align?: 'start' | 'end', search?: string, searchRank?: (keys: {title: string, path: string} | undefined, words: string[]) => number }} MenuOptions */
+ * align?: 'start' | 'end', toggleAnchor?: boolean, search?: string, searchRank?: (keys: {title: string, path: string} | undefined, words: string[]) => number }} MenuOptions */
 import { resolveShortcut } from './preferences.js';
 import { element, icon, focusWithoutRing, isMobileDevice } from './dom.js';
 
-/** @type {{ root: HTMLDivElement, anchor: HTMLElement, onClose: (() => void) | undefined } | undefined} */ let popup;
+/** @type {{ root: HTMLDivElement, anchor: HTMLElement, toggleAnchor: boolean, onClose: (() => void) | undefined } | undefined} */ let popup;
 /** @type {{bubble:HTMLDivElement, observer:MutationObserver} | undefined} */ let hint;
 /** @type {number | undefined} */ let hintTimer;
 /** @type {{anchor: HTMLElement, open: number, close: number, node?: HTMLDivElement} | undefined} */
@@ -61,7 +61,7 @@ function position(root, anchor, point) {
 }
 
 /** @param {HTMLElement} anchor @param {MenuItem[]} items @param {MenuOptions} [options] */
-export function menu(anchor, items, { point, className = '', onClose, align = 'start', search, searchRank } = {}) {
+export function menu(anchor, items, { point, className = '', onClose, align = 'start', toggleAnchor = false, search, searchRank } = {}) {
   dismissPopup(); hideHint();
   const root = element('div', `menu-list ${className}`);
   root.role = 'menu'; root.dataset.menuPopup = ''; root.dataset.menuMaterial = 'translucent';
@@ -97,7 +97,7 @@ export function menu(anchor, items, { point, className = '', onClose, align = 's
   document.body.append(root);
   if (!point && align === 'end') { const rect = anchor.getBoundingClientRect(); point = { x: rect.right - root.getBoundingClientRect().width, y: rect.bottom + 4 }; }
   position(root, anchor, point);
-  popup = { root, anchor, onClose }; anchor.setAttribute('aria-expanded', 'true');
+  popup = { root, anchor, onClose, toggleAnchor }; anchor.setAttribute('aria-expanded', 'true');
   const rows = () => [...root.querySelectorAll('button:not(:disabled):not([hidden])')].filter(row => row instanceof HTMLButtonElement);
   if (field) {
     field.addEventListener('input', () => {
@@ -247,7 +247,8 @@ export function hoverCard(anchor, content) {
 export function installPopups() {
   document.addEventListener('pointerdown', event => {
     document.documentElement.dataset.inputModality = 'pointer'; hideHint(); hidePreview();
-    if (popup && !(event.target instanceof Node && popup.root.contains(event.target))) dismissPopup();
+    if (popup && !(event.target instanceof Node && (popup.root.contains(event.target)
+      || (popup.toggleAnchor && popup.anchor.contains(event.target))))) dismissPopup();
   }, true);
   document.addEventListener('keydown', event => {
     if (['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) document.documentElement.dataset.inputModality = 'keyboard';

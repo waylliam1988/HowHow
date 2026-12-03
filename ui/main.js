@@ -167,7 +167,7 @@ rightbar = createRightbar({ notify, openProjectFile: () => openProjectFile(), on
       const controller = createChanges({ panel, getSession: () => data, notify, fixedRunId: tab.reference,
         isVisible: () => rightbar.isVisible(tab.id, initial.id), onSelectRun: id => rightbar.openChanges(id),
         onContentReady: () => rightbar.contentReady(tab.id, initial.id) });
-      return { root, update(next) { data = next; controller.update(next); }, visible: shown => controller.visible(shown, tab.reference),
+      return { root, update(next) { data = next; controller.update(next); }, visible: controller.visible,
         dispose: controller.dispose, refresh: () => requiredElement('[data-changes="refresh-changes"]', HTMLButtonElement, panel).click() };
     }
     const root = element('div', 'summary-body');

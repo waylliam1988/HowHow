@@ -13,7 +13,7 @@ import { element, setText, icon, requiredElement } from './dom.js';
 import { createCodeToolbar } from './code-card.js';
 import { highlightTokens, tokenSpans, languageForHint } from './highlight.js';
 import { fileButton } from './file-links.js';
-import { tip, hoverCard } from './popups.js';
+import { dismissPopup, hoverCard, menu, tip } from './popups.js';
 
 /** @param {{ diff: string; }} file */
 export function diffRows(file) {
@@ -273,12 +273,17 @@ export function createChangeSummary(run, openChanges) {
 
 /** @param {ChangeOptions} options */
 export function createChanges({ panel, getSession, notify, isVisible, onSelectRun, onContentReady, fixedRunId }) {
-  const choose = requiredElement('[data-changes="changes-run"]', HTMLSelectElement, panel);
+  const choose = requiredElement('[data-changes="changes-run"]', HTMLButtonElement, panel);
+  const choiceLabel = requiredElement('span', HTMLElement, choose);
+  const label = requiredElement('[data-changes="changes-run-label"]', HTMLElement, panel);
+  const actions = requiredElement('[data-changes="changes-actions"]', HTMLElement, panel);
   const body = requiredElement('[data-changes="changes-body"]', HTMLElement, panel);
   const notice = requiredElement('[data-changes="changes-notice"]', HTMLElement, panel);
   const undo = requiredElement('[data-changes="undo-run"]', HTMLButtonElement, panel);
   const status = requiredElement('[data-changes="changes-status"]', HTMLElement, panel);
   const refresh = requiredElement('[data-changes="refresh-changes"]', HTMLButtonElement, panel);
+  choose.append(icon('chevron-down-outline', 12));
+  refresh.append(icon('refresh-outline', 14));
   tip(refresh, '重新检查文件状态与差异', 'Ctrl+Alt+R');
   tip(undo, '恢复本轮跟踪的文件工具改动；外部修改会跳过。');
   /** @type {{kind:'closed'} | {kind:'loading'|'failed'|'undoing'|'ready',runId:string}} */
@@ -292,32 +297,48 @@ export function createChanges({ panel, getSession, notify, isVisible, onSelectRu
   let lastSessionId;
   /** @type {string | undefined} */
   let rendered;
+  /** @type {{id:string,label:string}[]} */
+  let choices = [];
+  /** @type {string | undefined} */
+  let selectedRunId;
+
+  function closeRunMenu() {
+    if (choose.ariaExpanded === 'true') dismissPopup();
+  }
 
   function refreshChoices() {
     const session = getSession(); if (!session) return;
-    const previous = choose.value;
-    const runs = session.runs.filter(run => run.files?.length).toReversed();
-    choose.replaceChildren(...runs.map((run, index) => {
-      const option = element('option', '', `${index === 0 ? '最近一轮' : `较早一轮 ${index + 1}`} · ${run.files.length} 个文件`); option.value = run.id; return option;
-    }));
-    if (runs.some(run => run.id === previous)) choose.value = previous;
-    if (fixedRunId && runs.some(run => run.id === fixedRunId)) choose.value = fixedRunId;
-    if (!runs.length) {
+    const next = session.runs.flatMap((run, index) => !run.files?.length ? [] : [
+      { id: run.id, label: `第 ${index + 1} 轮改动 · ${run.files.length} 个文件` },
+    ]).reverse();
+    if (choose.ariaExpanded === 'true' && (next.length !== choices.length || next.some((choice, index) =>
+      choice.id !== choices[index]?.id || choice.label !== choices[index]?.label))) closeRunMenu();
+    choices = next;
+    const selected = choices.find(choice => choice.id === (fixedRunId || selectedRunId)) ?? choices[0];
+    selectedRunId = selected?.id;
+    const multiple = choices.length > 1;
+    choose.hidden = !multiple;
+    label.hidden = multiple;
+    actions.hidden = !selected;
+    setText(label, selected?.label ?? '暂无文件改动记录');
+    setText(choiceLabel, selected?.label);
+    if (!selected) {
+      generation++; clearTimeout(timer); state = { kind: 'closed' }; rendered = undefined;
+      setText(notice, ''); setText(status, ''); body.replaceChildren();
       undo.disabled = true;
-      if (!body.firstChild) body.append(element('p', 'detail-metadata', '本轮没有文件工具改动。'));
     }
   }
 
   async function refreshChanges() {
     clearTimeout(timer);
-    const session = getSession(); const runId = choose.value;
+    const session = getSession(); const runId = selectedRunId;
     if (!session || !runId || !isVisible()) return;
     const own = ++generation; const sessionId = session.id;
     undo.disabled = true;
     if (state.kind !== 'undoing') state = { kind: 'loading', runId };
     try {
       const result = await request(wire.changes, `/api/runs/${runId}/changes`);
-      if (own !== generation || getSession()?.id !== sessionId || choose.value !== runId || !isVisible()) return;
+      if (own !== generation || getSession()?.id !== sessionId || selectedRunId !== runId || !isVisible()) return;
       state = { kind: 'ready', runId };
       setText(notice, result.notice);
       setText(status, result.undo ? ({ complete: '本轮文件工具改动已恢复。', conflict: '存在冲突，未覆盖文件。', partial: '仅恢复部分文件，请检查未恢复项。' })[result.undo.outcome] : '');
@@ -366,7 +387,16 @@ export function createChanges({ panel, getSession, notify, isVisible, onSelectRu
   }
 
   refresh.addEventListener('click', () => { void refreshChanges(); });
-  choose.addEventListener('change', () => { const id = choose.value; if (fixedRunId) choose.value = fixedRunId; onSelectRun(id); if (!fixedRunId) void refreshChanges(); });
+  choose.addEventListener('click', () => {
+    if (choose.ariaExpanded === 'true') return closeRunMenu();
+    if (choices.length < 2) return;
+    menu(choose, choices.map(({ id, label }) => ({ label, checked: id === selectedRunId, run: () => {
+      if (id === selectedRunId) return;
+      if (!fixedRunId) { selectedRunId = id; refreshChoices(); }
+      onSelectRun(id);
+      if (!fixedRunId) void refreshChanges();
+    } })), { className: 'changes-run-menu', toggleAnchor: true });
+  });
   undo.addEventListener('click', () => { void undoRun(); });
 
   return {
@@ -374,14 +404,14 @@ export function createChanges({ panel, getSession, notify, isVisible, onSelectRu
     update(snapshot) {
     if (lastSessionId !== snapshot.id) {
       lastSessionId = snapshot.id; generation++; clearTimeout(timer); lastSignature = undefined;
-      state = { kind: 'closed' }; choose.replaceChildren(); body.replaceChildren(); rendered = undefined;
+      closeRunMenu(); state = { kind: 'closed' }; selectedRunId = undefined; body.replaceChildren(); rendered = undefined;
     }
     const signature = JSON.stringify(snapshot.runs.map(run => ({ id: run.id, state: run.state.kind, files: run.files, undo: run.undo })));
     if (signature !== lastSignature) { lastSignature = signature; refreshChoices(); if (isVisible() && state.kind !== 'undoing') void refreshChanges(); }
-  }, dispose() { generation++; clearTimeout(timer); },
-  /** @param {boolean} shown @param {string} [runId] */
-  visible(shown, runId) {
-    if (shown) { panel.hidden = false; refreshChoices(); if (runId && [...choose.options].some(option => option.value === runId)) choose.value = runId; void refreshChanges(); }
-    else { generation++; clearTimeout(timer); state = { kind: 'closed' }; }
+  }, dispose() { closeRunMenu(); generation++; clearTimeout(timer); },
+  /** @param {boolean} shown */
+  visible(shown) {
+    if (shown) { panel.hidden = false; refreshChoices(); void refreshChanges(); }
+    else { closeRunMenu(); generation++; clearTimeout(timer); state = { kind: 'closed' }; }
   } };
 }

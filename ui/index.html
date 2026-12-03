@@ -135,7 +135,14 @@
   <div id="rightbar-resize" class="frame-handle" data-side="rightbar" hidden></div>
   </div></div>
   <div id="changes-panel" hidden>
-    <div class="changes-toolbar"><select id="changes-run" aria-label="选择运行"></select><button id="refresh-changes" class="button-button button-outline button-sm">刷新</button><button id="undo-run" class="button-button button-primary button-sm" disabled>Undo 本轮</button></div>
+    <div class="changes-toolbar">
+      <span id="changes-run-label" class="changes-run-label">暂无文件改动记录</span>
+      <button id="changes-run" class="changes-run-trigger" type="button" aria-haspopup="menu" aria-expanded="false" hidden><span></span></button>
+      <div id="changes-actions" class="changes-actions" hidden>
+        <button id="refresh-changes" class="button-button button-ghost button-sm" type="button" aria-label="刷新"></button>
+        <button id="undo-run" class="button-button button-ghost button-sm" type="button" disabled>Undo 本轮</button>
+      </div>
+    </div>
     <p id="changes-notice"></p><div id="changes-status" role="status"></div><div id="changes-body"></div>
   </div>
   <dialog id="project-dialog"><form id="project-form">

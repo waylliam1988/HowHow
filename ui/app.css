@@ -1,5 +1,5 @@
 /* Application shell and shared dialog defaults. */
-dialog, dialog input, dialog select, .changes-toolbar select { box-sizing: border-box; }
+dialog, dialog input, dialog select { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
@@ -55,8 +55,24 @@ button svg { display: block; }
 .menu-rowPath { display:block; color:var(--howhow-label-tertiary); overflow:hidden; text-overflow:ellipsis; }
 .right-view { display: block; overflow: auto; }
 .summary-body { padding: 16px 20px; }
-.changes-toolbar { display: flex; gap: 4px; padding: 8px; align-items: center; }
-.changes-toolbar select { flex: 1; min-width: 0; border: 0; border-radius: 8px; padding: 4px; color: var(--howhow-label-primary); background: var(--howhow-input-major); }
+.changes-toolbar { display:flex; align-items:center; gap:4px; padding:4px 8px; border-block-end:.5px solid var(--howhow-border-l2); }
+.changes-run-label, .changes-run-trigger { min-inline-size:0; font:var(--howhow-font-xxs-12); }
+.changes-run-label, .changes-run-trigger span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.changes-run-label { padding:0 8px; line-height:28px; }
+.changes-run-trigger {
+  display:inline-flex; align-items:center; gap:4px; block-size:28px; padding:0 6px 0 8px;
+  border:0; border-radius:var(--howhow-radius-sm); background:transparent; color:inherit; cursor:pointer;
+}
+.changes-run-trigger svg { flex:none; }
+.changes-run-trigger[aria-expanded="true"] { background:var(--howhow-interactive-bg-hover); }
+.changes-actions { display:flex; flex:none; margin-inline-start:auto; gap:2px; }
+.changes-actions .button-button { padding-inline:8px; }
+@media (hover: hover) {
+  .changes-run-trigger:hover, .changes-actions button:hover:enabled { background:var(--howhow-interactive-bg-hover); }
+}
+.menu-list.changes-run-menu { border-radius:var(--howhow-radius-sm); background:var(--howhow-bg-layer-1); }
+.changes-run-menu .popup-backdrop { display:none; }
+.changes-run-menu .menu-item { min-block-size:28px; border-radius:var(--howhow-radius-xs); font-size:12px; }
 [data-changes="changes-notice"], [data-changes="changes-status"] { padding: 0 16px; margin: 4px 0; font-size: 12px; line-height: 18px; color: var(--howhow-label-tertiary); }
 [data-changes="changes-body"] { padding: 8px 12px; }
 .change-entry { margin-bottom: 16px; }
@@ -145,9 +161,6 @@ dialog .field-wrap .field-input { width:100%; height:100%; padding:0; border:0; 
 dialog .field-wrap:has(:disabled) { opacity:.5; }
 dialog .field-wrap:has(:invalid:focus) { border-color:var(--howhow-state-error-primary); }
 dialog .field-wrap select { cursor:pointer; }
-.changes-toolbar select { height:32px; border:0.5px solid var(--howhow-border-l4); border-radius:var(--howhow-radius-md); background:var(--howhow-bg-layer-1); font:inherit; }
-.changes-toolbar { flex-wrap:wrap; border-bottom:0.5px solid var(--howhow-border-l2); }
-.changes-toolbar button { flex-shrink:0; }
 .change-path, .details-location { border:0; padding:0; background:none; color:var(--howhow-link); text-align:start; cursor:pointer; font:inherit; }
 .change-path:hover, .details-location:hover { text-decoration:underline; }
 .search-lineNumber:is(button) { border:0; background:none; font:inherit; cursor:pointer; padding:0; }
