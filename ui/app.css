@@ -178,8 +178,28 @@ dialog .field-wrap select { cursor:pointer; }
 button.howhow-connection-indicator {cursor:pointer;}
 span.howhow-connection-indicator {color:var(--howhow-state-success-primary);background:var(--howhow-state-success-tertiary);}
 #notice { max-height:144px; overflow:auto; }
-.text-selection-actions { position:fixed; z-index:1050; display:flex; padding:4px; gap:4px; box-shadow:var(--howhow-elevation-panel); }
-.text-selection-actions .button-button { padding-inline:8px; }
+.text-selection-actions {
+  position: fixed;
+  z-index: 1050;
+  display: flex;
+  inline-size: max-content;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--howhow-border-l3);
+  border-radius: 999px;
+  background: var(--howhow-button-floating-fill);
+  --howhow-elevation-stroke-color: transparent;
+  box-shadow: var(--howhow-elevation-panel);
+}
+.text-selection-actions .button-button {
+  --button-radius: 999px;
+  padding-inline: 8px;
+  font: var(--howhow-font-xs-13);
+}
+.text-selection-actions .button-button:focus-visible { background: var(--howhow-button-floating-hover); }
+@media (hover: hover) {
+  .text-selection-actions .button-button:hover { background: var(--howhow-button-floating-hover); }
+}
 .markdown-math { overflow-x:auto; overflow-y:hidden; }
 span.markdown-math { display:inline-block; vertical-align:middle; max-width:100%; }
 .markdown-footnotes { margin-top:24px; padding-top:12px; border-top:0.5px solid var(--howhow-border-l2); font-size:13px; }

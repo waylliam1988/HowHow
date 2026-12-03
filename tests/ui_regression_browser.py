@@ -5,6 +5,52 @@ from playwright.sync_api import sync_playwright
 from mutation_acceptance import MutationFixture
 
 
+def selection_toolbar(page):
+    page.evaluate('''() => {
+      const clip=document.createElement('div');clip.className='output-page';clip.id='selection-fixture';
+      clip.style.cssText='position:fixed;top:180px;left:0;width:300px;height:96px;overflow:auto;z-index:1040';
+      const source=document.createElement('div');source.dataset.textInteractionSource='';
+      source.innerHTML='<div>已滚出视口的首行</div><div style="margin-left:120px">引用示例。</div><div style="height:120px"></div>';
+      clip.append(source);document.body.append(clip);clip.scrollTop=32;
+      const range=new Range();range.setStart(source.firstChild.firstChild,0);
+      range.setEnd(source.children[1].firstChild,4);getSelection().removeAllRanges();getSelection().addRange(range);
+      source.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));
+    }''')
+    bar = page.get_by_role('toolbar', name='所选文本')
+    bar.wait_for()
+    assert bar.get_by_role('button', name='复制', exact=True).count() == 1
+    assert bar.get_by_role('button', name='引用', exact=True).count() == 1
+    theme = page.evaluate("async()=> (await import('/theme.js')).preference()")
+    try:
+        for name, expected in [('light', 'rgb(255, 255, 255)'), ('dark', 'rgb(44, 44, 46)')]:
+            page.evaluate("async theme=> (await import('/theme.js')).setTheme(theme)", name)
+            assert bar.evaluate('''(node, fill) => {
+              const style=getComputedStyle(node);
+              return style.backgroundColor===fill&&parseFloat(style.borderRadius)>=node.offsetHeight/2&&
+                parseFloat(style.borderTopWidth)>0&&style.borderTopStyle==='solid';
+            }''', expected), name
+        assert bar.evaluate('''node => {
+          const clip=document.querySelector('#selection-fixture').getBoundingClientRect();
+          const [first, ...rest]=getSelection().getRangeAt(0).getClientRects();
+          const visible=rest.find(rect=>rect.bottom>clip.top&&rect.top<clip.bottom&&rect.width>0);
+          const box=node.getBoundingClientRect();
+          return first.bottom<=clip.top&&visible&&Math.abs(box.left+box.width/2-(visible.left+visible.width/2))<1;
+        }''')
+        page.evaluate('''() => {
+          const clip=document.querySelector('#selection-fixture');clip.style.left='auto';clip.style.right='0';
+          const row=clip.firstChild.children[1];row.style.marginLeft='0';row.style.textAlign='right';
+          window.dispatchEvent(new Event('resize'));
+        }''')
+        assert bar.evaluate('node=>Math.abs(node.getBoundingClientRect().right-(innerWidth-8))<1')
+        page.keyboard.press('Escape')
+        bar.wait_for(state='detached')
+    finally:
+        page.evaluate('''async theme => {
+          getSelection().removeAllRanges();document.querySelector('#selection-fixture').remove();
+          (await import('/theme.js')).setTheme(theme);
+        }''', theme)
+
+
 def main():
     f = MutationFixture(port=47847)
     checks = []
@@ -177,6 +223,8 @@ Forward[^a].`;
             assert f.client.snapshot(f.sid)['read_references'] == snapshot['read_references']
             links.evaluate('node=>node.remove()')
             checks.append('点击链接定位闭区间；同标签切换、清除高亮、文件末尾与分页边界、宽行回退通过')
+            selection_toolbar(page)
+            checks.append('选区浮层在明暗主题均有实底圆角细边框，居中于首个可见选区并限制在视口内')
             # Select finalized assistant text. Quote appends instead of replacing or sending.
             page.evaluate('''() => {
               const body=document.querySelector('.assistant-body [data-text-interaction-source]');

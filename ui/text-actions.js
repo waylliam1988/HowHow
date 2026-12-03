@@ -23,7 +23,7 @@ export function installTextActions({ quote, notify }) {
     const value = selection.toString(); if (!value.trim()) return dismiss();
     if (surface && value === selected && owner === source) return position();
     dismiss(); selected = value; source = owner;
-    surface = element('div', 'surface-surface text-selection-actions'); surface.role = 'toolbar'; surface.ariaLabel = '所选文本';
+    surface = element('div', 'text-selection-actions'); surface.role = 'toolbar'; surface.ariaLabel = '所选文本';
     const copy = copyButton(() => source && available() ? selectedText(source) : '', 'button-button button-ghost button-sm');
     const insert = element('button', 'button-button button-ghost button-sm', '引用'); insert.type = 'button'; tip(insert, '引用到草稿');
     insert.addEventListener('click', () => {
@@ -34,22 +34,28 @@ export function installTextActions({ quote, notify }) {
     surface.append(copy, insert); document.body.append(surface);
     position();
   }
-  function position(){
+  function position() {
     const selection = getSelection();
     if (!surface || !source || !selection?.rangeCount || !available()) return dismiss();
-    const range=selection.getRangeAt(0);const owner=source.getBoundingClientRect();
-    const scroller=source.closest('#scroller,.right-document,.output-page')??source;const clip=scroller.getBoundingClientRect();
-    const composer=document.querySelector('#composer-seat')?.getBoundingClientRect();
-    const left=Math.max(8,clip.left,owner.left),right=Math.min(innerWidth-8,clip.right,owner.right);
-    const top=Math.max(8,clip.top),bottom=Math.min(innerHeight-8,clip.bottom,source.closest('#timeline')&&composer?composer.top-8:innerHeight-8);
-    const rects=[...range.getClientRects()].filter(rect=>rect.bottom>top&&rect.top<bottom&&rect.right>left&&rect.left<right);
-    const rect = rects[0];
+    const gap = 8;
+    const owner = source.getBoundingClientRect();
+    const scroller = source.closest('#scroller,.file-document-scroll,.output-page') ?? source;
+    const clip = scroller.getBoundingClientRect();
+    const composer = source.closest('#timeline') ? document.querySelector('#composer-seat')?.getBoundingClientRect() : undefined;
+    const left = Math.max(gap, clip.left, owner.left);
+    const right = Math.min(innerWidth - gap, clip.right, owner.right);
+    const top = Math.max(gap, clip.top);
+    const bottom = Math.min(innerHeight - gap, clip.bottom, composer ? composer.top - gap : Infinity);
+    const rect = [...selection.getRangeAt(0).getClientRects()].find(rect =>
+      rect.width > 0 && rect.height > 0 && rect.bottom > top && rect.top < bottom && rect.right > left && rect.left < right);
     if (!rect) { surface.hidden = true; return; }
     surface.hidden = false;
-    const bounds = surface.getBoundingClientRect();
-    if(right-left<bounds.width||bottom-top<bounds.height){surface.hidden=true;return;}
-    surface.style.left=`${Math.max(left,Math.min(rect.left,right-bounds.width))}px`;
-    const above=rect.top-bounds.height-8;surface.style.top=`${Math.max(top,Math.min(above>=top?above:rect.bottom+8,bottom-bounds.height))}px`;
+    const { width, height } = surface.getBoundingClientRect();
+    if (right - left < width || bottom - top < height) { surface.hidden = true; return; }
+    const center = (Math.max(left, rect.left) + Math.min(right, rect.right)) / 2;
+    const above = rect.top - height - gap;
+    surface.style.left = `${Math.max(left, Math.min(center - width / 2, right - width))}px`;
+    surface.style.top = `${Math.max(top, Math.min(above >= top ? above : rect.bottom + gap, bottom - height))}px`;
   }
 
   document.addEventListener('pointerup', event => { if (!(event.target instanceof Node && surface?.contains(event.target))) setTimeout(show, 0); });
