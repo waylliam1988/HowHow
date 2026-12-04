@@ -3,9 +3,19 @@ use crate::{
     approval::{
         CommandBinding, CommandId, CommandOutcome, CommandRecord, CommandState, OutputProgress,
     },
+    context::{self, CompactionAttempt, ContextCheckpoint, TokenCounting},
+    experience::PermissionPreset,
+    files::{
+        self, ByteReadRequest, FileVersion, OutputRequest, ReadRequest, ToolMetadata, ToolRequest,
+    },
     http::navigation::parse_navigation_sample,
+    models::{Capability, Control, Reasoning},
     navigation::SessionAction,
-    provider::Connection,
+    provider::{Connection, Protocol},
+    run_backup::{
+        BackupFile, Confirmation, FileChange, FileDiff, UndoEligibility, UndoOutcome, UndoProblem,
+        UndoReport,
+    },
     session::{
         Block, BlockContent, BlockId, Message, MessageId, Role, Run, RunId, RunOutcome, RunState,
         Session, ToolState,
@@ -53,26 +63,143 @@ fn run_states() -> impl Iterator<Item = RunState> {
 
 fn response_blocks() -> Vec<Block> {
     use BlockContent::*;
+    let [ok, preparing, running, error, stopped] = variants![ToolState;
+        ToolState::Ok => ToolState::Ok,
+        ToolState::Preparing => ToolState::Preparing,
+        ToolState::Running => ToolState::Running,
+        ToolState::Error => ToolState::Error,
+        ToolState::Stopped => ToolState::Stopped,
+    ];
     variants![BlockContent;
         Text { .. } => Text { text: "Partial response".into() },
         Reasoning { .. } => Reasoning { text: "Working through the task".into() },
-        Tool { .. } => Tool {
-            call_id: "call-1".into(),
-            name: "read_file".into(),
-            arguments: r#"{"path":"notes.md"}"#.into(),
-            state: ToolState::Ok,
-            result: Some(json!({"content": "Notes"})),
-            metadata: None,
-            output_id: Some("output-1".into()),
-            timing: Some(crate::session::ToolTiming { started_ms: 100, elapsed_ms: Some(20) }),
-        },
+        Tool { .. } => edit_block(ok),
     ]
     .into_iter()
+    .chain([preparing, running, error, stopped].map(edit_block))
     .map(|content| Block {
         id: BlockId::new(),
         content,
     })
     .collect()
+}
+
+fn edit_block(state: ToolState) -> BlockContent {
+    let edited = state == ToolState::Ok;
+    let result = match state {
+        ToolState::Ok => Some(json!({"path": "notes.md", "status": "modified"})),
+        ToolState::Error => {
+            Some(json!({"error": {"code": "NotFound", "message": "Text not found"}}))
+        }
+        _ => None,
+    };
+    BlockContent::Tool {
+        call_id: BlockId::new().0,
+        name: "edit".into(),
+        arguments: r#"{"path":"notes.md","old_string":"Old","new_string":"New"}"#.into(),
+        state,
+        result,
+        metadata: edited.then(|| {
+            Box::new(ToolMetadata {
+                change: Some(FileDiff {
+                    path: "notes.md".into(),
+                    eligibility: UndoEligibility::Tracked,
+                    confirmation: Confirmation::Confirmed,
+                    before_version: Some(FileVersion("old-version".into())),
+                    after_version: Some(FileVersion("new-version".into())),
+                    added: 1,
+                    removed: 1,
+                    diff: "@@ -1 +1 @@\n-Old\n+New\n".into(),
+                }),
+                ..ToolMetadata::default()
+            })
+        }),
+        output_id: edited.then(|| "output-1".into()),
+        timing: edited.then_some(crate::session::ToolTiming {
+            started_ms: 100,
+            elapsed_ms: Some(20),
+        }),
+    }
+}
+
+fn fill_run_samples(runs: &mut [Run]) {
+    use Capability::*;
+    let capabilities = variants![Capability;
+        Unknown => Unknown,
+        Toggle { .. } => Toggle { template_hash: "toggle-template".into(), control: Control::ChatTemplate },
+        Levels { .. } => Levels { levels: vec![Reasoning::Low, Reasoning::High], parameters: BTreeMap::new(), template_hash: "levels-template".into(), control: Control::OpenAi },
+    ];
+    for (run, capability) in runs.iter_mut().zip(capabilities) {
+        run.connection.reasoning_capability = capability;
+    }
+    for (run, protocol) in runs.iter_mut().zip(variants![Protocol;
+        Protocol::ChatCompletions => Protocol::ChatCompletions,
+        Protocol::Messages => Protocol::Messages,
+    ]) {
+        run.connection.protocol = protocol;
+    }
+
+    let countings = variants![TokenCounting;
+        TokenCounting::LegacyBytes => TokenCounting::LegacyBytes,
+        TokenCounting::Estimated => TokenCounting::Estimated,
+        TokenCounting::KoboldTemplate => TokenCounting::KoboldTemplate,
+    ];
+    let outcomes = variants![UndoOutcome;
+        UndoOutcome::Complete => UndoOutcome::Complete,
+        UndoOutcome::Conflict => UndoOutcome::Conflict,
+        UndoOutcome::Partial => UndoOutcome::Partial,
+    ];
+    for (run, (counting, outcome)) in runs
+        .iter_mut()
+        .filter(|run| !run.state.active())
+        .zip(countings.into_iter().zip(outcomes))
+    {
+        let mut budget = context::measure_request(&run.connection, &json!({}));
+        budget.counting = counting;
+        run.budget = Some(budget);
+        let mut report = UndoReport {
+            outcome,
+            restored: Vec::new(),
+            conflicts: Vec::new(),
+            failed: Vec::new(),
+        };
+        match report.outcome {
+            UndoOutcome::Complete => report.restored.push("notes.md".into()),
+            UndoOutcome::Conflict => report.conflicts.push(UndoProblem {
+                path: "external.md".into(),
+                reason: "File changed outside HowHow".into(),
+            }),
+            UndoOutcome::Partial => {
+                report.restored.push("notes.md".into());
+                report.failed.push(UndoProblem {
+                    path: "locked.md".into(),
+                    reason: "Access denied".into(),
+                });
+            }
+        }
+        run.undo = Some(report);
+    }
+
+    let changes = variants![UndoEligibility;
+        UndoEligibility::Tracked => UndoEligibility::Tracked,
+        UndoEligibility::ExternallyModified => UndoEligibility::ExternallyModified,
+    ];
+    let completed = runs.iter_mut().filter(|run| !run.state.active());
+    for (run, (eligibility, path)) in
+        completed.zip(changes.into_iter().zip(["notes.md", "external.md"]))
+    {
+        run.files.push(FileChange {
+            path: path.into(),
+            key: path.into(),
+            before: BackupFile::Absent,
+            after: Some(BackupFile::Present {
+                file_name: format!("{path}.after"),
+                version: FileVersion("new-version".into()),
+            }),
+            eligibility,
+            confirmation: Confirmation::Confirmed,
+        });
+    }
 }
 
 fn command_outcomes() -> impl Iterator<Item = CommandOutcome> {
@@ -124,7 +251,13 @@ fn session_samples() -> Value {
         .map(|state| Run {
             id: RunId::new(),
             state,
-            connection: Connection::default(),
+            connection: Connection {
+                base_url: "http://127.0.0.1:5001/v1".into(),
+                model: "fixture".into(),
+                context_capacity: 16_384,
+                max_output_tokens: 2_048,
+                ..Connection::default()
+            },
             vision_enabled: false,
             error: None,
             provider_failure: None,
@@ -135,7 +268,17 @@ fn session_samples() -> Value {
             final_message_id: None,
         })
         .collect();
-    let run_id = before.runs.last().expect("streamed run").id.clone();
+    fill_run_samples(&mut before.runs);
+    let active = before.runs.last_mut().expect("streamed run");
+    let run_id = active.id.clone();
+    let mut budget = context::measure_request(&active.connection, &json!({}));
+    let (input_before, input_after) = (13_120, 7_800);
+    budget.input_tokens = input_before;
+    let trigger = budget.trigger;
+    active.budget = Some(budget.clone());
+    before.projection.last_attempt = CompactionAttempt::Running {
+        run_id: run_id.clone(),
+    };
     let earlier_run = before.runs[0].id.clone();
 
     before.messages = vec![
@@ -160,7 +303,11 @@ fn session_samples() -> Value {
             step: 2,
             finish_reason: None,
             created_ms: Some(100),
-            usage: None,
+            usage: Some(json!({
+                "prompt_tokens": 120, "completion_tokens": 32, "total_tokens": 152,
+                "prompt_tokens_details": {"cached_tokens": 40},
+                "completion_tokens_details": {"reasoning_tokens": 12},
+            })),
         },
     ];
     before.commands = command_outcomes()
@@ -171,6 +318,8 @@ fn session_samples() -> Value {
         .push(command(&before, &run_id, CommandState::Running { pid: 7 }));
 
     let mut after = before.clone();
+    budget.input_tokens = input_after;
+    after.runs.last_mut().expect("streamed run").budget = Some(budget);
     after.messages[2].blocks_mut()[0].content = BlockContent::Text {
         text: "Longer response".into(),
     };
@@ -180,6 +329,28 @@ fn session_samples() -> Value {
         "Follow-up".into(),
         true,
     ));
+    let summary_id = MessageId::new();
+    let mut summary = Message::user(
+        summary_id.clone(),
+        run_id.clone(),
+        "Earlier work summarized".into(),
+        false,
+    );
+    summary.role = Role::Summary;
+    summary.finish_reason = Some("stop".into());
+    after.messages.push(summary);
+    after.projection.checkpoints.push(ContextCheckpoint {
+        summary_id: summary_id.clone(),
+        source_ids: vec![before.messages[0].id.clone()],
+    });
+    after.projection.last_attempt = CompactionAttempt::Committed {
+        run_id: run_id.clone(),
+        summary_id: Some(summary_id),
+        covered_messages: 1,
+        input_before,
+        input_after,
+        trigger,
+    };
     let running = after.commands.last_mut().expect("running command");
     running.output.tail = "new output".into();
     after
@@ -188,6 +359,12 @@ fn session_samples() -> Value {
 
     let query = HistoryQuery::from_offset(1);
     json!({
+        "permissions": variants![PermissionPreset;
+            PermissionPreset::ReadOnly => PermissionPreset::ReadOnly,
+            PermissionPreset::AskEveryCommand => PermissionPreset::AskEveryCommand,
+            PermissionPreset::RememberExact => PermissionPreset::RememberExact,
+            PermissionPreset::AllowCommands => PermissionPreset::AllowCommands,
+        ],
         "snapshot": session_view(&before),
         "history": history_view(&before, &query),
         "updatedHistory": history_view(&after, &query),
@@ -202,6 +379,49 @@ fn session_samples() -> Value {
     })
 }
 
+fn page_samples() -> anyhow::Result<Value> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    std::fs::create_dir(root.join("docs"))?;
+    std::fs::write(root.join("docs/AGENTS.md"), "Keep UTF-8 text unchanged.")?;
+    let path = "docs/notes.md";
+    std::fs::write(root.join(path), "甲乙\n结束\n")?;
+    let run_id = RunId::new();
+    let lines = files::execute(
+        &root,
+        &run_id,
+        ToolRequest::ReadFile(ReadRequest {
+            path: path.into(),
+            offset: 1,
+            limit: 1,
+        }),
+        None,
+    )?;
+    assert_eq!(lines.metadata.instruction_paths, ["docs/AGENTS.md"]);
+    let (bytes, _) = files::read_file_bytes(
+        &root,
+        &run_id,
+        &ByteReadRequest {
+            path: path.into(),
+            offset: 0,
+            limit: 4,
+        },
+    )?;
+    let output = files::output_page(
+        "甲ok",
+        &OutputRequest {
+            output_id: "output-1".into(),
+            offset: 0,
+            limit: 4,
+        },
+    )?;
+    let next = serde_json::from_value(output["next"].clone())?;
+    let final_output = files::output_page("甲ok", &next)?;
+    Ok(
+        json!({"lines": lines.result, "bytes": bytes, "output": output, "finalOutput": final_output}),
+    )
+}
+
 #[derive(Deserialize)]
 struct Requests {
     session: BTreeMap<String, String>,
@@ -209,7 +429,9 @@ struct Requests {
 }
 
 #[test]
-fn rust_and_js_agree_on_session_wire_contracts() {
+fn rust_and_js_agree_on_wire_contracts() {
+    let mut samples = session_samples();
+    samples["pages"] = page_samples().expect("build Rust pagination samples");
     let mut node = Command::new("node")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .arg("tests/frontend/wire-contracts.mjs")
@@ -218,7 +440,7 @@ fn rust_and_js_agree_on_session_wire_contracts() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("Node.js on PATH is required for wire contract tests");
-    let samples = serde_json::to_vec(&session_samples()).expect("serialize Rust wire samples");
+    let samples = serde_json::to_vec(&samples).expect("serialize Rust wire samples");
     let written = node.stdin.take().expect("Node stdin").write_all(&samples);
     let output = node.wait_with_output().expect("wait for Node");
     assert!(
