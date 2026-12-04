@@ -35,13 +35,18 @@ class ReadModel(MockModel):
                 calls = [('read_file', {'path': 'src/context.rs', 'offset': 92, 'limit': 80})]
         elif f.mode == 'grep-options':
             if number == 1:
-                calls = [('grep', {'path': 'src', 'pattern': 'marker.', 'ignore_case': True,
+                calls = [('grep', {'path': 'src', 'pattern': r'marker\.|fallback', 'ignore_case': True,
                                    'glob': './**/*.rs', 'context': '1', 'limit': 1})]
             elif number == 2:
                 result = next(m['content'] for m in request['messages']
                               if m.get('tool_call_id') == 'call-1-0')
                 next_page = re.search(r'^\[续页：grep (\{.*\})\]$', result, re.MULTILINE)
-                calls = [('grep', json.loads(next_page.group(1)))]
+                if next_page:
+                    calls = [('grep', json.loads(next_page.group(1)))]
+            elif number == 3:
+                calls = [('grep', {'path': 'src/b.rs', 'pattern': 'call(a, b)'})]
+            elif number == 4:
+                calls = [('grep', {'path': 'src/b.rs', 'pattern': 'call(a, b)', 'regex': False})]
         elif f.mode == 'repeat':
             calls = [('read_file', {'path': 'sample.py'})]
         elif f.mode == 'batch_progress':
@@ -155,19 +160,31 @@ def grep_options():
         (f.project/'src/ignored.rs').write_bytes(b'MARKER.\n')
         (f.project/'src/notes.txt').write_bytes(b'MARKER.\n')
         (f.project/'src/a.rs').write_bytes(b'before\nMARKER.\nafter\n')
-        (f.project/'src/b.rs').write_bytes(b'MARKERx\nMARKER.\n')
+        (f.project/'src/b.rs').write_bytes(b'MARKERx\nMARKER.\ncall(a, b)\n')
         f.start()
         snapshot = f.client.wait_finished(f.sid)
         results = [b['result'] for m in snapshot['messages'] for b in m['blocks'] if b['kind'] == 'tool']
         assert snapshot['runs'][-1]['state']['outcome'] == 'completed'
-        assert [r['matches'][0]['path'] for r in results] == ['src/a.rs', 'src/b.rs']
-        first, last = results
-        assert first['next'] == {'path':'src', 'pattern':'marker.', 'regex':False, 'ignore_case':True,
+        assert len(results) == 4, results
+        first, last, miss, literal = results
+        assert [r['matches'][0]['path'] for r in (first, last)] == ['src/a.rs', 'src/b.rs']
+        assert last['matches'][0]['line'] == 2
+        schema = next(tool['function']['parameters'] for tool in f.requests[0]['tools']
+                      if tool['function']['name'] == 'grep')
+        assert schema['properties']['regex']['default'] is True
+        assert first['next'] == {'path':'src', 'pattern':r'marker\.|fallback', 'regex':True, 'ignore_case':True,
                                  'glob':'./**/*.rs', 'context':1, 'offset':1, 'limit':1}
         assert [line['content'] for line in first['context_windows'][0]['lines']] == ['before', 'after']
         assert last['complete'] and last['skipped'] == {'gitignore':1}
+        assert miss['regex'] and miss['complete'] and miss['matches'] == []
+        assert not literal['regex'] and literal['matches'][0]['content'] == 'call(a, b)'
+        receipts = {m['tool_call_id']: m['content'] for m in f.requests[-1]['messages']
+                    if m['role'] == 'tool'}
+        assert 'regex=false' in receipts['call-3-0']
+        assert 'regex=false' not in receipts['call-4-0']
         assert snapshot['read_references'] == []
-        return {'pages': len(results), 'paths': ['src/a.rs', 'src/b.rs'], 'read_authority': False}
+        return {'pages': 2, 'paths': ['src/a.rs', 'src/b.rs'], 'read_authority': False,
+                'default_regex': True, 'literal_recovery': True}
     finally:
         f.close()
 

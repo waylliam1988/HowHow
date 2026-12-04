@@ -835,8 +835,10 @@ fn decode_is_finite_and_search_does_not_hide_errors() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
     std::fs::write(root.join("a"), "[]\n命中\n命中\n")?;
-    let request = serde_json::from_value(json!({"pattern":"[","regex":true,"limit":1}))?;
-    assert!(search_files(&root, &request).is_err());
+    let request = serde_json::from_value(json!({"pattern":"[","limit":1}))?;
+    let error = search_files(&root, &request).expect_err("default regex rejects an unclosed class");
+    assert_eq!(error_result(&error)["error"]["code"], "InvalidRegex");
+    assert!(error.to_string().contains("regex=false"));
     let literal = search_files(
         &root,
         &SearchRequest {
@@ -911,8 +913,9 @@ fn grep_options_inherit_project_ignores_and_merge_context() -> anyhow::Result<()
     )?;
     let search = |args: Value| search_files(&root, &serde_json::from_value(args)?);
 
-    let first =
-        search(json!({"pattern":"a.b","ignore_case":true,"glob":"*.rs","context":1,"limit":1}))?;
+    let first = search(
+        json!({"pattern":"a.b","regex":false,"ignore_case":true,"glob":"*.rs","context":1,"limit":1}),
+    )?;
     assert_eq!(first["matches"][0]["path"], ".github/ci.rs");
     assert_eq!(first["next"]["ignore_case"], true);
     assert_eq!(first["next"]["context"], 1);

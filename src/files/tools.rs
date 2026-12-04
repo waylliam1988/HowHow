@@ -511,8 +511,8 @@ pub fn tool_schemas() -> Value {
         ),
         (
             "grep",
-            "搜索文件正文。默认按字面匹配，regex=true 用正则。ignore_case 忽略大小写，glob 过滤文件，context 附前后行。目录搜索默认遵守项目内 .gitignore。",
-            json!({"path":{"type":"string"},"pattern":{"type":"string"},"regex":{"type":"boolean","default":false},
+            "搜索文件正文。默认按正则匹配，regex=false 按字面匹配。ignore_case 忽略大小写，glob 过滤文件，context 附前后行。目录搜索默认遵守项目内 .gitignore。",
+            json!({"path":{"type":"string"},"pattern":{"type":"string"},"regex":{"type":"boolean","default":search_regex_default()},
                 "ignore_case":{"type":"boolean","default":false},
                 "glob":{"type":"string","description":"*.rs 匹配任意深度的文件名；含 / 时相对于搜索目录"},
                 "context":{"type":"integer","minimum":0,"maximum":5,"default":0},

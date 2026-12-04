@@ -130,6 +130,17 @@ fn grep(result: &Value) -> Option<String> {
         "（搜索未完成）"
     };
     let mut content = format!("{} 条命中{status}", matches.len());
+    if complete
+        && matches.is_empty()
+        && result["regex"] == true
+        && result["pattern"]
+            .as_str()
+            .is_some_and(|pattern| pattern.contains(['(', ')', '[', ']', '+', '$', '?', '*']))
+    {
+        content.push_str(
+            "\n[当前按正则搜索（regex=true）。如需按字面匹配原样代码，请设 regex=false。]",
+        );
+    }
     for path in paths {
         let _ = write!(content, "\n\n{path}");
         let mut last = None;

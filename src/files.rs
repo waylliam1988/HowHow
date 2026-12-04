@@ -80,7 +80,7 @@ pub struct SearchRequest {
     #[serde(default = "dot")]
     pub path: String,
     pub pattern: String,
-    #[serde(default)]
+    #[serde(default = "search_regex_default")]
     pub regex: bool,
     #[serde(default)]
     pub ignore_case: bool,
@@ -166,6 +166,10 @@ fn read_lines() -> usize {
 }
 fn search_limit() -> usize {
     50
+}
+
+fn search_regex_default() -> bool {
+    true
 }
 
 #[derive(Debug)]
