@@ -68,9 +68,13 @@ pub fn resolve_path(root: &Path, relative: &str) -> anyhow::Result<PathBuf> {
                     .unwrap_or("")
                     .to_ascii_uppercase();
                 let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                    || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-                        && stem.len() == 4
-                        && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+                    || stem
+                        .strip_prefix("COM")
+                        .or_else(|| stem.strip_prefix("LPT"))
+                        .is_some_and(|suffix| {
+                            matches!(suffix.as_bytes(), [b'1'..=b'9'])
+                                || matches!(suffix, "¹" | "²" | "³")
+                        });
                 crate::errors::require(
                     !reserved
                         && !name_text.ends_with(['.', ' '])

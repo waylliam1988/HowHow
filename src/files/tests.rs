@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn windows_device_names_include_superscript_digits() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    for prefix in ["com", "LpT"] {
+        for digit in ['¹', '²', '³'] {
+            for extension in ["", ".txt"] {
+                let path = format!("{prefix}{digit}{extension}");
+                let error = resolve_path(&root, &path).expect_err("reserved Windows name");
+                assert_eq!(
+                    error
+                        .downcast_ref::<crate::errors::OperatorError>()
+                        .map(|error| error.code),
+                    Some(ErrorCode::InvalidPath)
+                );
+            }
+        }
+    }
+    for path in ["com0.txt", "lpt10", "COM⁴"] {
+        assert_eq!(resolve_path(&root, path)?, root.join(path));
+    }
+    Ok(())
+}
+
+#[test]
 fn model_reads_use_grep_lines_and_preserve_original_bytes() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
@@ -479,6 +503,32 @@ struct MutationFixture {
     app: std::sync::Arc<crate::application::Application>,
     handle: crate::session::SessionHandle,
     run: RunId,
+}
+
+#[tokio::test]
+async fn undo_does_not_hold_session_lock_while_waiting_for_project() -> anyhow::Result<()> {
+    let fixture = MutationFixture::new().await?;
+    let handle = std::sync::Arc::new(fixture.handle);
+    handle.owner.lock().await.runs[0].state = crate::session::RunState::Finished {
+        outcome: crate::session::RunOutcome::Completed,
+    };
+
+    // New-run admission acquires the project lock before the session lock.
+    let projects = fixture.app.projects.lock().await;
+    let undo = crate::run_backup::undo(fixture.app.clone(), handle.clone(), fixture.run);
+    tokio::pin!(undo);
+    assert!(futures_util::poll!(&mut undo).is_pending());
+    assert!(
+        handle.owner.try_lock().is_ok(),
+        "Undo and new-run admission can wait on each other"
+    );
+
+    drop(projects);
+    assert_eq!(
+        undo.await?.outcome,
+        crate::run_backup::UndoOutcome::Complete
+    );
+    Ok(())
 }
 
 impl MutationFixture {
