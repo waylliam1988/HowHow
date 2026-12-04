@@ -186,11 +186,19 @@ export function createComposer({ getSession, onSubmitted, onRunState, onDraftRes
     if (plain !== undefined) {
       event.preventDefault();
       // insertText is still the browser compatibility path that preserves native Undo.
-      if(document.execCommand?.('insertText',false,plain))return;
-      const selection=getSelection();if(!selection?.rangeCount)return;
-      const range=selection.getRangeAt(0);if(!draft.contains(range.commonAncestorContainer))return;
-      range.deleteContents();const node=document.createTextNode(plain);range.insertNode(node);range.setStartAfter(node);range.collapse(true);
-      selection.removeAllRanges();selection.addRange(range);draft.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:plain}));
+      if (document.execCommand?.('insertText', false, plain)) return;
+      const selection = getSelection();
+      if (!selection?.rangeCount) return;
+      const range = selection.getRangeAt(0);
+      if (!draft.contains(range.commonAncestorContainer)) return;
+      range.deleteContents();
+      const node = document.createTextNode(plain);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      draft.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: plain }));
     }
   });
   requiredElement('[data-composer-card]').addEventListener('mousedown', event => {
@@ -202,7 +210,7 @@ export function createComposer({ getSession, onSubmitted, onRunState, onDraftRes
   async function stopRun() {
     const snapshot = getSession();
     const run = snapshot?.runs.at(-1);
-    if (!snapshot || !snapshot || !run || run.state.kind === 'finished') return;
+    if (!snapshot || !run || run.state.kind === 'finished') return;
     if (stopAttempt?.runId === run.id && stopAttempt.phase !== 'unconfirmed') return;
     /** @type {NonNullable<typeof stopAttempt>} */
     const operation = { sessionId: snapshot.id, runId: run.id, phase: 'requesting' };
