@@ -23,6 +23,8 @@ use crate::{
     shell::ShellSpec,
 };
 use serde::Deserialize;
+#[cfg(windows)]
+mod windows_verify;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,

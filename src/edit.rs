@@ -1,5 +1,7 @@
 //! Pure, bounded text matching. Coordinates map back to untouched original UTF-8 bytes.
 use crate::errors::ErrorCode;
+#[cfg(all(test, windows))]
+mod windows_verify;
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;

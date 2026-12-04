@@ -1,6 +1,10 @@
 use super::{projection::ClosedSpan, *};
 use crate::{provider, session};
 use serde_json::{Value, json};
+
+#[cfg(windows)]
+mod windows_verify;
+
 #[test]
 fn vision_transport_size_does_not_masquerade_as_text_tokens() {
     let image = json!({"role":"user","content":[{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}", "a".repeat(1024*1024))}}]});

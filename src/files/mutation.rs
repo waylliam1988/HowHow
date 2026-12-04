@@ -3,6 +3,8 @@ use super::path_diagnostic::{CandidateKind, missing_path, similar_text};
 use super::*;
 use crate::errors::ErrorCode;
 use std::{collections::HashMap, ops::Range, sync::Arc};
+#[cfg(all(test, windows))]
+mod windows_verify;
 
 pub(super) fn authorized_ranges(
     references: &[ReadReference],

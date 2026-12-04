@@ -25,5 +25,7 @@ mod terminal;
 mod text_diff;
 mod trajectory;
 mod ui_assets;
+#[cfg(all(test, windows))]
+mod windows_verify;
 
 pub mod server;

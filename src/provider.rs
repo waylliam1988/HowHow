@@ -355,6 +355,9 @@ impl Generation {
     }
 }
 
+#[cfg(all(test, windows))]
+mod windows_verify;
+
 #[derive(Default)]
 pub struct Accumulator {
     pub generation: Generation,

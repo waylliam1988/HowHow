@@ -1,5 +1,7 @@
 use crate::managed_process::{PREVIEW_TAIL_BYTES, preview_head};
 use crate::session::ToolState;
+#[cfg(all(test, windows))]
+mod windows_verify;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},

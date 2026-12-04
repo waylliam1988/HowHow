@@ -46,3 +46,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [lints.clippy]
 unwrap_used = "warn"
 
+[dev-dependencies]
+proptest = "1"
+stateright = "0.31"
+
