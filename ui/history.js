@@ -421,7 +421,6 @@ export function createHistory({ onOpen, getSessionId, canRead, onAddProject, onN
     if (!nodes.length) nodes.push(element('p', 'browser-empty', navigation.archived_filter === 'only' ? '还没有已归档的对话' : '还没有对话'));
     reconcile(host, nodes);
   }
-  /** @param {EventTarget | null} anchor */
   /** @param {HTMLElement} anchor */
   function viewOptions(anchor) {
     /** @param {'group_by' | 'order_by' | 'archived_filter'} key @param {string} value */

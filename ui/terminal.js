@@ -8,7 +8,6 @@ import { preferences } from './preferences.js';
 
 export const terminalClient = crypto.randomUUID();
 
-/** @param {{ reference: string; }} tab */
 /** @param {import('./dock.js').DockTab} tab @param {{onTitle:(title:string,agent:boolean)=>void,onAgentExit:()=>void,newTerminal:()=>unknown}} options */
 export function createTerminalDocument(tab, { onTitle, onAgentExit, newTerminal }) {
   const root = element('div', 'howhow-terminal-document');
@@ -82,10 +81,6 @@ export function createTerminalDocument(tab, { onTitle, onAgentExit, newTerminal 
     }).catch(() => { /* The next poll reconciles ownership and connection. */ });
   }
 
-  /**
-   * @param {string} next
-   * @param {string | number | null | undefined} text
-   */
   /** @param {'connecting'|'running'|'disconnected'|'exited'} next @param {string} text */
   function state(next, text, canWrite = false) {
     const admitted = next === 'running' && canWrite;

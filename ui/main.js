@@ -347,8 +347,6 @@ function renderSnapshot(snapshot) {
     }
   }
   history.observe(snapshot.summary);
-  const run = snapshot.runs.at(-1);
-  const budget = run?.budget;
   scroll.changed(ownInput);
 }
 
@@ -358,7 +356,7 @@ async function refreshSessions() {
   return result.sessions;
 }
 
-/** @param {string | undefined} [state] */
+/** @param {import('./api.js').ConnectionState} [state] */
 function updateConnectionStatus(state) {
   clearTimeout(connectionRecoveryTimer);
   if (!state) {
