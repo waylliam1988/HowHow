@@ -65,8 +65,11 @@ class ShellModel(MockModel):
         try:
             if number <= len(fixture.scripts):
                 script, cwd, timeout = fixture.scripts[number - 1]
-                emit({'tool_calls': [{'index': 0, 'id': f'command-{number}', 'function': {'name': 'run', 'arguments': json.dumps({
-                    'command': script, 'cwd': cwd, 'timeout_seconds': timeout})}}]})
+                arguments = {'command': script, 'cwd': cwd, 'timeout_seconds': timeout}
+                if getattr(fixture, 'interactive', False):
+                    arguments['mode'] = 'interactive'
+                emit({'tool_calls': [{'index': 0, 'id': f'command-{number}', 'function': {
+                    'name': 'run', 'arguments': json.dumps(arguments)}}]})
                 emit({}, 'tool_calls')
             elif getattr(fixture, 'recover_log', False) and number == len(fixture.scripts) + 1:
                 wire = next(message['content'] for message in value['messages']
@@ -164,8 +167,9 @@ class ShellAcceptance(unittest.TestCase):
         self.assertEqual(len(log.encode('utf-8')), result['output']['saved_bytes'])
         self.assertEqual(len(f.requests), 2)
 
-    def test_model_can_recover_the_hidden_head_of_a_failed_command(self):
-        f = fixture([("Write-Output 'head sentinel'\nWrite-Output ('x' * 20000)\nStart-Sleep -Milliseconds 200\n"
+    def test_failed_command_previews_both_ends_and_recovers_the_middle(self):
+        f = fixture([("Write-Output 'head sentinel'\nWrite-Output ('x' * 4000)\n"
+                      "Write-Output 'middle sentinel'\nWrite-Output ('x' * 16000)\nStart-Sleep -Milliseconds 200\n"
                       "[Console]::Error.WriteLine('stderr sentinel')\nexit 7", '.', 10)])
         self.addCleanup(f.close)
         f.recover_log = True
@@ -178,14 +182,40 @@ class ShellAcceptance(unittest.TestCase):
         self.assertEqual(results['run']['error']['code'], 'CommandFailed')
         self.assertIn('stderr sentinel', results['run']['output']['stderr_tail'])
         self.assertFalse(results['run']['output']['truncated'])
-        self.assertIn('head sentinel', results['read_output']['content'])
+        self.assertEqual(results['read_output']['offset'], 2048)
+        self.assertIn('middle sentinel', results['read_output']['content'])
         wire = {message.get('tool_call_id'): message['content']
                 for message in f.requests[-1]['messages'] if message['role'] == 'tool'}
         self.assertTrue(wire['command-1'].startswith('run · CommandFailed · 退出码 7'))
         self.assertEqual(wire['command-1'].count('stderr sentinel'), 1)
-        self.assertNotIn('head sentinel', wire['command-1'])
-        self.assertIn('head sentinel', wire['recover'])
+        self.assertEqual(wire['command-1'].count('head sentinel'), 1)
+        self.assertIn('中间输出已省略', wire['command-1'])
+        self.assertNotIn('middle sentinel', wire['command-1'])
+        self.assertNotIn('head sentinel', wire['recover'])
         self.assertIn('[续页：read_output ', wire['recover'])
+
+    def test_interactive_preview_keeps_head_after_terminal_buffer_wraps(self):
+        f = fixture([("Write-Output 'terminal-head'\n1..14000 | ForEach-Object { "
+                      "Write-Output ('log ' + ('x' * 100)) }\n"
+                      "Write-Output 'terminal-tail'\nStart-Sleep -Milliseconds 300\nexit 7", '.', 15)])
+        self.addCleanup(f.close)
+        f.interactive = True
+        f.recover_log = True
+        f.start()
+        decide(f, command(f, kind='awaiting_approval'))
+        final = f.client.wait_finished(f.sid)
+        output = final['commands'][0]['output']
+        self.assertTrue(output['truncated'], output['received_bytes'])
+        self.assertIn('terminal-head', output['preview_head'])
+        self.assertIn('terminal-tail', output['tail'])
+        results = {block['name']: block['result'] for message in final['messages']
+                   for block in message['blocks'] if block['kind'] == 'tool'}
+        self.assertEqual(results['read_output']['offset'], 0)
+        self.assertNotIn('terminal-head', results['read_output']['content'])
+        wire = next(message['content'] for message in f.requests[-1]['messages']
+                    if message.get('tool_call_id') == 'command-1')
+        self.assertIn('terminal-head', wire)
+        self.assertIn('terminal-tail', wire)
 
     def test_stop_waits_for_children_and_grandchildren_and_preserves_steering(self):
         f = self.use([(heartbeat_script(), '.', 30)])

@@ -1,3 +1,4 @@
+use crate::managed_process::{PREVIEW_TAIL_BYTES, preview_head};
 use crate::session::ToolState;
 use serde_json::Value;
 use std::{
@@ -39,28 +40,52 @@ fn run(result: &Value) -> Option<String> {
     let tail = output["tail"].as_str()?;
     let saved_bytes = output["saved_bytes"].as_u64()?;
     let truncated = output["truncated"].as_bool()?;
+    let preview_cut = truncated || saved_bytes > tail.len() as u64;
+    let head = output["preview_head"]
+        .as_str()
+        .map(preview_head)
+        .filter(|head| preview_cut && !head.is_empty());
     let error = if result["error"].is_null() {
         ""
     } else {
         "CommandFailed · "
     };
     let mut content = format!("run · {error}{status}");
-    if tail.is_empty() {
+    if let Some(head) = head {
+        let tail_limit = if truncated {
+            PREVIEW_TAIL_BYTES
+        } else {
+            PREVIEW_TAIL_BYTES.min((saved_bytes as usize).saturating_sub(head.len()))
+        };
+        let start = tail.ceil_char_boundary(tail.len().saturating_sub(tail_limit));
+        let _ = write!(
+            content,
+            "\n\n{head}\n\n[中间输出已省略]\n\n{}",
+            &tail[start..]
+        );
+    } else if tail.is_empty() {
         content.push_str("（无输出）");
     } else {
         content.push_str("\n\n");
         content.push_str(tail);
     }
-    if truncated || saved_bytes > tail.len() as u64 {
+    if preview_cut {
         let reason = if truncated {
-            "输出超过留存上限，已保存日志不完整。当前正文为进程末尾输出。"
+            "输出超过留存上限，已保存日志不完整，可从留存窗口的起点查看。"
+        } else if head.is_some() {
+            "省略的中间内容已保存。"
         } else {
             "当前只显示日志末尾，前文已保存。"
         };
         let _ = write!(content, "\n\n[{reason}]");
         if saved_bytes > 0 {
+            let offset = if truncated {
+                0
+            } else {
+                head.map_or(0, str::len)
+            };
             let next = serde_json::json!({"output_id":result["output_id"].as_str()?,
-                                          "offset":0,"limit":16384});
+                                          "offset":offset,"limit":16384});
             let _ = write!(content, "\n[查看已留存日志：read_output {next}]");
         }
     }

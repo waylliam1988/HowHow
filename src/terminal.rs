@@ -29,6 +29,7 @@ enum TerminalState {
 struct Output {
     start: u64,
     data: VecDeque<u8>,
+    head: Vec<u8>,
 }
 struct Terminal {
     id: String,
@@ -318,6 +319,7 @@ async fn launch(
             output: Mutex::new(Output {
                 start: 0,
                 data: VecDeque::new(),
+                head: Vec::new(),
             }),
             #[cfg(windows)]
             tree,
@@ -342,6 +344,15 @@ async fn launch(
                         if let Ok(mut target) = output.output.lock() {
                             target.data.extend(chunk);
                             if target.data.len() > 1024 * 1024 {
+                                if agent && target.start == 0 {
+                                    // Keep lookahead for UTF-8 characters crossing the preview limit.
+                                    target.head = target
+                                        .data
+                                        .iter()
+                                        .copied()
+                                        .take(crate::managed_process::PREVIEW_HEAD_BYTES + 3)
+                                        .collect();
+                                }
                                 let remove = target.data.len() - 1024 * 1024;
                                 target.data.drain(..remove);
                                 target.start += remove as u64;
@@ -678,11 +689,22 @@ pub async fn run_agent(
         while !text.is_char_boundary(start) {
             start += 1;
         }
+        let preview_head = if output.start != 0 {
+            Some(
+                crate::managed_process::preview_head(&String::from_utf8_lossy(&output.head))
+                    .to_owned(),
+            )
+        } else if start != 0 {
+            Some(crate::managed_process::preview_head(&text).to_owned())
+        } else {
+            None
+        };
         (
             OutputProgress {
                 received_bytes: output.start + bytes.len() as u64,
                 saved_bytes: text.len() as u64,
                 tail: text[start..].to_owned(),
+                preview_head,
                 truncated: output.start != 0,
                 ..OutputProgress::default()
             },

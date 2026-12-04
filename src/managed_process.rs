@@ -14,6 +14,12 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TAIL_BYTES: usize = 8192;
+pub(crate) const PREVIEW_HEAD_BYTES: usize = 2048;
+pub(crate) const PREVIEW_TAIL_BYTES: usize = MAX_TAIL_BYTES - PREVIEW_HEAD_BYTES;
+
+pub(crate) fn preview_head(text: &str) -> &str {
+    &text[..text.floor_char_boundary(PREVIEW_HEAD_BYTES.min(text.len()))]
+}
 
 pub enum ProcessEvent {
     Spawned { pid: u32 },
@@ -97,8 +103,16 @@ async fn drain(
 async fn append_log(
     log: &mut tokio::fs::File,
     progress: &mut OutputProgress,
+    head: &mut String,
     chunk: Chunk,
 ) -> anyhow::Result<()> {
+    if progress.saved_bytes == head.len() as u64 && head.len() < PREVIEW_HEAD_BYTES {
+        // Once a scalar crosses the limit, retain a contiguous prefix.
+        let end = chunk
+            .text
+            .floor_char_boundary((PREVIEW_HEAD_BYTES - head.len()).min(chunk.text.len()));
+        head.push_str(&chunk.text[..end]);
+    }
     progress.received_bytes += chunk.source_bytes as u64;
     progress.encoding_loss |= chunk.encoding_loss;
     tail_push(&mut progress.tail, &chunk.text);
@@ -180,6 +194,7 @@ pub async fn run(
     let stderr_task = tokio::spawn(drain(stderr, Pipe::Stderr, sender));
     let deadline = Instant::now() + timeout;
     let mut progress = OutputProgress::default();
+    let mut head = String::new();
     let mut next_publish = Instant::now();
     let settled = async {
         let outcome = loop {
@@ -189,7 +204,7 @@ pub async fn run(
                 _ = tokio::time::sleep_until(deadline) => break ProcessOutcome::TimedOut,
                 status = child.wait() => break ProcessOutcome::Exited { code: status?.code() },
                 Some(chunk) = chunks.recv() => {
-                    append_log(&mut log, &mut progress, chunk).await?;
+                    append_log(&mut log, &mut progress, &mut head, chunk).await?;
                     if Instant::now() >= next_publish {
                         let _ = updates.send(ProcessEvent::Output(progress.clone())).await;
                         next_publish = Instant::now() + Duration::from_millis(100);
@@ -204,7 +219,7 @@ pub async fn run(
     tree.stop_and_wait().await?;
     let _ = child.wait().await?;
     while let Some(chunk) = chunks.recv().await {
-        if let Err(error) = append_log(&mut log, &mut progress, chunk).await {
+        if let Err(error) = append_log(&mut log, &mut progress, &mut head, chunk).await {
             stdout_task.abort();
             stderr_task.abort();
             return Err(error);
@@ -215,6 +230,9 @@ pub async fn run(
     log.flush().await?;
     // The field is the actual readable log length, including at a multibyte cap boundary.
     progress.saved_bytes = log.metadata().await?.len();
+    if progress.truncated || progress.saved_bytes > progress.tail.len() as u64 {
+        progress.preview_head = Some(head);
+    }
     Ok(ProcessResult {
         outcome: settled?,
         output: progress,
@@ -547,7 +565,7 @@ mod tests {
         let spec = shell::resolve_powershell(None).await?;
         let result = execute(
             &spec,
-            "[Console]::Out.Write(('x' * (9*1024*1024))); [Console]::Out.Write('最终尾部')",
+            "[Console]::Out.Write(('x' * 2047)); [Console]::Out.Write('中文'); [Console]::Out.Write(('y' * (9*1024*1024))); [Console]::Out.Write('最终尾部')",
             project.path(),
             Duration::from_secs(20),
             &CancellationToken::new(),
@@ -557,6 +575,10 @@ mod tests {
         assert!(result.output.received_bytes > MAX_LOG_BYTES as u64);
         assert!(result.output.saved_bytes <= MAX_LOG_BYTES as u64);
         assert!(result.output.tail.ends_with("最终尾部"));
+        assert_eq!(
+            result.output.preview_head.as_deref(),
+            Some("x".repeat(2047).as_str())
+        );
         assert!(matches!(
             result.outcome,
             ProcessOutcome::Exited { code: Some(0) }

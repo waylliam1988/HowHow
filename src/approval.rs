@@ -69,6 +69,8 @@ pub struct OutputProgress {
     pub received_bytes: u64,
     pub saved_bytes: u64,
     pub tail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_head: Option<String>,
     pub stderr_tail: String,
     pub truncated: bool,
     pub encoding_loss: bool,
