@@ -50,25 +50,12 @@ let sessionConnection = null;
 let capabilityOverride = null;
 /** @type {string | undefined} */
 let profileKey;
-let profileGeneration=0;
-const activeConnection=()=>sessionConnection??connection;
+let profileGeneration = 0;
+const activeConnection = () => sessionConnection ?? connection;
 /** @type {(() => void) & { reconnect: () => void; }} */
 let unsubscribe;
 let connectionGeneration = 0;
-const connectionStatus = requiredElement('#connection-status');
-const connectionRetry = requiredElement('button', HTMLButtonElement, connectionStatus);
-const connectionMessage = requiredElement('[role="status"]', HTMLElement, connectionStatus);
-connectionRetry.addEventListener('click', () => {
-  if (connectionStatus.dataset.state === 'refresh-required') {
-    location.reload();
-  } else {
-    unsubscribe?.reconnect();
-  }
-});
-/** @type {number | undefined} */
-let connectionRecoveryTimer;
-/** @type {number | undefined} */
-let reconnectStarted;
+const connectionBanner = createConnectionBanner(requiredElement('#connection-status'), () => unsubscribe?.reconnect());
 /** @type {ReturnType<typeof createRightbar>} */
 let rightbar;
 /** @type {ReturnType<typeof createHistory>} */
@@ -252,7 +239,7 @@ function clearSession() {
   ++connectionGeneration;
   ++profileGeneration;
   unsubscribe?.();
-  updateConnectionStatus();
+  connectionBanner.reset();
   current = null;
   profileKey = undefined;
   sessionConnection = null;
@@ -290,6 +277,24 @@ function setConversationPhase(hasMessages) {
 }
 
 /** @param {Session} snapshot */
+function syncSessionProfile(snapshot) {
+  const profile = JSON.stringify([snapshot.id, snapshot.experience?.profile_id]);
+  if (profile === profileKey) return;
+  profileKey = profile;
+  sessionConnection = null;
+  capabilityOverride = null;
+  const generation = ++profileGeneration;
+  void request(wire.profileResult, `/api/sessions/${snapshot.id}/profile`).then(value => {
+    if (generation !== profileGeneration) return;
+    sessionConnection = value.connection;
+    capabilityOverride = value.capability_override;
+    modelUI?.connectionChanged(value.connection, value.model_name);
+  }).catch(/** @param {unknown} error */ error => {
+    if (snapshot.experience?.profile_id) notify(errorMessage(error));
+  });
+}
+
+/** @param {Session} snapshot */
 function renderSnapshot(snapshot) {
   const previous = current;
   if (!previous || snapshot.id !== previous.id) return;
@@ -323,15 +328,27 @@ function renderSnapshot(snapshot) {
   turnNavigation.update(snapshot); contextMeter.update(snapshot); performanceDock.update(snapshot);
   sessionViews.update(snapshot);
   sessionPanel.update(snapshot);
-  attachments.update(snapshot);queuedInput.update(snapshot);
-  const origin=snapshot.experience?.origin;
+  attachments.update(snapshot);
+  queuedInput.update(snapshot);
+  const origin = snapshot.experience?.origin;
   const crumbs = requiredElement('.conversation-crumbs');
   const existing = crumbs.querySelector('[data-session-lineage]');
   let lineage = existing instanceof HTMLButtonElement ? existing : null;
-  if(origin){if(!lineage){lineage=element('button','conversation-crumb');lineage.type='button';lineage.dataset.sessionLineage='';requiredElement('.conversation-crumbs').prepend(lineage);}lineage.textContent=`${origin.title} /`;lineage.onclick=()=>{void openSession(origin.session_id).catch(/** @param {unknown} error */ (error)=>notify(errorMessage(error)));};}else lineage?.remove();
-  const profile=JSON.stringify([snapshot.id,snapshot.experience?.profile_id]);
-  if(profile!==profileKey){profileKey=profile;sessionConnection=null;capabilityOverride=null;const generation=++profileGeneration;void request(wire.profileResult, `/api/sessions/${snapshot.id}/profile`).then(value=>{if(generation===profileGeneration){sessionConnection=value.connection;capabilityOverride=value.capability_override;modelUI?.connectionChanged(value.connection,value.model_name);}}).catch(/** @param {unknown} error */ (error)=>{if(snapshot.experience?.profile_id)notify(errorMessage(error));});}
-  composer.update();modelUI?.update();
+  if (origin) {
+    if (!lineage) {
+      lineage = element('button', 'conversation-crumb');
+      lineage.type = 'button';
+      lineage.dataset.sessionLineage = '';
+      crumbs.prepend(lineage);
+    }
+    lineage.textContent = `${origin.title} /`;
+    lineage.onclick = () => {
+      void openSession(origin.session_id).catch(/** @param {unknown} error */ error => notify(errorMessage(error)));
+    };
+  } else lineage?.remove();
+  syncSessionProfile(snapshot);
+  composer.update();
+  modelUI?.update();
   rightbar.update(snapshot);
   for (const command of snapshot.commands ?? []) {
     if (!['launching', 'running'].includes(command.state.kind)) continue;
@@ -356,33 +373,53 @@ async function refreshSessions() {
   return result.sessions;
 }
 
-/** @param {import('./api.js').ConnectionState} [state] */
-function updateConnectionStatus(state) {
-  clearTimeout(connectionRecoveryTimer);
-  if (!state) {
-    connectionStatus.hidden = true;
+/** @param {HTMLElement} status @param {() => void} retryConnection */
+function createConnectionBanner(status, retryConnection) {
+  const retry = requiredElement('button', HTMLButtonElement, status);
+  const message = requiredElement('[role="status"]', HTMLElement, status);
+  /** @type {number | undefined} */
+  let recoveryTimer;
+  /** @type {number | undefined} */
+  let reconnectStarted;
+  retry.addEventListener('click', () => {
+    if (status.dataset.state === 'refresh-required') {
+      location.reload();
+    } else {
+      retryConnection();
+    }
+  });
+
+  function reset() {
+    clearTimeout(recoveryTimer);
+    status.hidden = true;
     reconnectStarted = undefined;
-    return;
   }
-  if (state === 'connected' && connectionStatus.hidden) return;
-  const remaining = reconnectStarted === undefined ? 0 : 800 - (performance.now() - reconnectStarted);
-  if (state === 'connected' && remaining > 0) {
-    connectionRecoveryTimer = setTimeout(() => updateConnectionStatus(state), remaining);
-    return;
+
+  /** @param {import('./api.js').ConnectionState} state */
+  function update(state) {
+    clearTimeout(recoveryTimer);
+    if (state === 'connected' && status.hidden) return;
+    const remaining = reconnectStarted === undefined ? 0 : 800 - (performance.now() - reconnectStarted);
+    if (state === 'connected' && remaining > 0) {
+      recoveryTimer = setTimeout(() => update(state), remaining);
+      return;
+    }
+    reconnectStarted = state === 'connecting' ? performance.now() : undefined;
+    status.dataset.state = state;
+    status.hidden = false;
+    const recovered = state === 'connected';
+    retry.hidden = recovered;
+    message.hidden = !recovered;
+    const label = recovered ? '连接成功' : state === 'connecting' ? '重新连接中'
+      : state === 'refresh-required' ? '凭据已失效，刷新页面' : '连接异常，刷新重试';
+    const graphic = icon(recovered ? 'check-circle-outline' : 'refresh-outline', 14);
+    const target = recovered ? message : retry;
+    target.replaceChildren(graphic, element('span', '', label));
+    if (!recovered) retry.ariaLabel = label;
+    if (recovered) recoveryTimer = setTimeout(() => { status.hidden = true; }, 2000);
   }
-  reconnectStarted = state === 'connecting' ? performance.now() : undefined;
-  connectionStatus.dataset.state = state;
-  connectionStatus.hidden = false;
-  const recovered = state === 'connected';
-  connectionRetry.hidden = recovered;
-  connectionMessage.hidden = !recovered;
-  const label = recovered ? '连接成功' : state === 'connecting' ? '重新连接中'
-    : state === 'refresh-required' ? '凭据已失效，刷新页面' : '连接异常，刷新重试';
-  const graphic = icon(recovered ? 'check-circle-outline' : 'refresh-outline', 14);
-  const target = recovered ? connectionMessage : connectionRetry;
-  target.replaceChildren(graphic, element('span', '', label));
-  if (!recovered) connectionRetry.ariaLabel = label;
-  if (recovered) connectionRecoveryTimer = setTimeout(() => { connectionStatus.hidden = true; }, 2000);
+
+  return { reset, update };
 }
 
 /** @param {string} id */
@@ -393,7 +430,7 @@ async function openSession(id) {
   const snapshot = await request(wire.session, `/api/sessions/${id}?turns=12`);
   if (generation !== connectionGeneration) return;
   if (snapshot.navigation?.visibility === 'archived') throw new Error('此对话已归档，请先取消归档。');
-  updateConnectionStatus();
+  connectionBanner.reset();
   timeline.clear(); current = snapshot;
   conversationHistory.prepareSession();
   // Preserve the outgoing pane's scroll before clearing its asynchronous Diff body.
@@ -405,7 +442,7 @@ async function openSession(id) {
   unsubscribe = subscribe(id, snapshot => {
     if (generation === connectionGeneration) renderSnapshot(snapshot);
   }, state => {
-    if (generation === connectionGeneration) updateConnectionStatus(state);
+    if (generation === connectionGeneration) connectionBanner.update(state);
   }, snapshot.history_offset);
   if (!await conversationHistory.restoreBookmark(snapshot, generation)) return;
   await refreshSessions();
@@ -429,18 +466,53 @@ const openConnection = createConnectionDialog({
   },
   focusComposer: composer.focus,
 });
-function updateProjectLabels(){if(!current||!history)return;for(const selector of ['#project','#hero-project-label'])setText(document.querySelector(selector),history.projectTitle(current.project));}
-modelUI=createModelMenu({getSession:()=>current,getConnection:activeConnection,getCapabilityOverride:()=>capabilityOverride,onSession:renderSnapshot,openConnection,notify});
+function updateProjectLabels() {
+  if (!current || !history) return;
+  const title = history.projectTitle(current.project);
+  for (const selector of ['#project', '#hero-project-label']) {
+    setText(document.querySelector(selector), title);
+  }
+}
+modelUI = createModelMenu({ getSession: () => current, getConnection: activeConnection,
+  getCapabilityOverride: () => capabilityOverride, onSession: renderSnapshot, openConnection, notify });
 settingsUI = createSettings({ getSession: () => current, getConnection: activeConnection, openConnection, onSession: renderSnapshot, notify, deliveryMode: queuedInput });
-requiredElement('#settings', HTMLButtonElement).addEventListener('click',()=>{void settingsUI.show().catch(/** @param {unknown} error */ (error)=>notify(errorMessage(error)));});
-document.addEventListener('howhow-load-image',async event=>{const session=current;if(!session)return;try{const path=projectRelativePath(event.detail.path,session.project);const response=await requestResource(`/api/sessions/${session.id}/resource`,{method:'POST',body:{path}});const blob=await response.blob();if(!blob.type.startsWith('image/'))throw new Error('引用内容不是图片');event.detail.resolve(blob);}catch(error){event.detail.reject(error);}});
+requiredElement('#settings', HTMLButtonElement).addEventListener('click', () => {
+  void settingsUI.show().catch(/** @param {unknown} error */ error => notify(errorMessage(error)));
+});
+document.addEventListener('howhow-load-image', async event => {
+  const session = current;
+  if (!session) return;
+  try {
+    const path = projectRelativePath(event.detail.path, session.project);
+    const response = await requestResource(`/api/sessions/${session.id}/resource`, { method: 'POST', body: { path } });
+    const blob = await response.blob();
+    if (!blob.type.startsWith('image/')) throw new Error('引用内容不是图片');
+    event.detail.resolve(blob);
+  } catch (error) {
+    event.detail.reject(error);
+  }
+});
 document.addEventListener('howhow-open-file', event => {
   if (!current) return;
   try { rightbar.openFile(projectRelativePath(event.detail.path, current.project), event.detail.line, event.detail.endLine); }
   catch (error) { notify(errorMessage(error)); }
 });
-window.addEventListener('howhow-profiles-changed',()=>{profileKey=undefined;if(current)renderSnapshot(current);});
-document.addEventListener('howhow-fork',async event=>{const source=current?.id;if(!source)return;try{const child=await request(wire.session, `/api/sessions/${source}/fork`,{method:'POST',body:{message_id:event.detail.message_id}});await refreshSessions();await openSession(child.id);}catch(error){notify(errorMessage(error));}});
+window.addEventListener('howhow-profiles-changed', () => {
+  profileKey = undefined;
+  if (current) renderSnapshot(current);
+});
+document.addEventListener('howhow-fork', async event => {
+  const source = current?.id;
+  if (!source) return;
+  try {
+    const child = await request(wire.session, `/api/sessions/${source}/fork`,
+      { method: 'POST', body: { message_id: event.detail.message_id } });
+    await refreshSessions();
+    await openSession(child.id);
+  } catch (error) {
+    notify(errorMessage(error));
+  }
+});
 installTextActions({ quote: text => composer.quote(text), notify });
 document.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => button.closest('dialog')?.close()));
 try {
