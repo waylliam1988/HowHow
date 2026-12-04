@@ -8,7 +8,7 @@ English | [简体中文](README.zh-CN.md)
 
 HowHow is a personal, local-first coding assistant for Windows. It runs as a single Rust server and opens in your browser — no Node.js or frontend build step needed at runtime.
 
-It is built for working calmly with local models (including smaller ones like 12B): files are checked before editing, commands wait for your approval, and every turn's file edits can be undone cleanly.
+It is built for working calmly with local models (including smaller ones like 12B). HowHow checks files before editing, asks before running unfamiliar commands by default, and supports Undo for each turn's file edits.
 
 ## Why I built this
 
@@ -20,10 +20,11 @@ It is built for working calmly with local models (including smaller ones like 12
 
 - **Works with local models**: Auto-detects common local model ports, reads reported context sizes, and exposes reasoning controls when the server advertises them. Supports OpenAI Chat Completions and Anthropic Messages endpoints, plus per-session model selection and multi-profile settings.
 - **Safe file editing and per-run Undo**: The model can edit ranges it read or successfully wrote in the same turn. Deletion requires a read of the current version. Before touching a file, HowHow checks its version and saves a backup so you can undo an entire turn's file edits in one click — no Git required. Detected external changes require a fresh read and block automatic Undo for the affected turn.
-- **Explicit command approval**: Running PowerShell commands requires your decision in place (deny, allow once, or remember this exact command for the current session). Stopping a run cleans up the entire Windows process tree before releasing the project.
-- **Flexible conversation flow**: Steer a running task mid-flight, queue follow-up messages, withdraw or restore drafts, attach files/images, reference project files with `@`, or fork a conversation from any finished reply. Long sessions compact context automatically while keeping the full original history intact.
+- **Search project files**: `grep` uses regular expressions by default. Set `regex=false` to search for literal source text.
+- **Command permissions and logs**: With the default permissions, you can deny a PowerShell command, allow it once, or remember that exact command for the session. You can also require approval every time or allow commands to run automatically. Long command previews show up to 2 KiB from the start and 6 KiB from the end. The retained log remains available through `read_output`. Stopping a run cleans up the process tree before releasing the project.
+- **Flexible conversation flow**: Steer a running task mid-flight, queue follow-up messages, withdraw or restore drafts, attach files/images, reference project files with `@`, or fork a conversation from any finished reply. When a request exceeds the input budget, HowHow trims older tool results first and summarizes history if more space is needed. The original history remains available.
 - **Built-in browser workbench**: Use the docked or floating right pane to browse project files, inspect diffs, review local Git changes, open interactive Windows ConPTY terminals, preview images/PDFs/spreadsheets/HTML, and inspect request timing and token stats.
-- **Local data, easy export**: Everything lives in a local `data/` folder (`howhow.sqlite3`, backups, command logs, and attachments). You can export any session (including sub-tasks and attachments) as a ZIP archive at any time.
+- **Local data, easy export**: Everything lives in a local `data/` folder (`howhow.sqlite3`, backups, command logs, and attachments). A session ZIP contains that session's messages and the attachments referenced by those messages.
 
 ## Quick start
 
@@ -53,6 +54,7 @@ Copy `howhow.exe` and the `ui/` folder into any standalone directory (for exampl
 - **Windows only** for now (built around PowerShell, ConPTY, and Windows Job Objects).
 - **Local network endpoints only by default**: Model connections are restricted to `localhost` or private LAN IPs. If you want to use a remote/cloud model, point it at a local or LAN proxy.
 - **Undo covers file tools only**: Per-run Undo restores changes made by file tools (`write_file`, `edit`, `delete_file`). It does not undo arbitrary side effects from approved shell commands or interactive terminals.
+- **Project instructions**: The root `AGENTS.md` is fixed for the conversation. HowHow saves scoped copies of nested rules as it checks directories and appends updates or removals after the tool results.
 - **Personal project**: Built mainly for my own daily workflow and maintained at a relaxed pace.
 
 ## Development
