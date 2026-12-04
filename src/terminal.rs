@@ -45,6 +45,13 @@ struct Terminal {
     #[cfg(windows)]
     tree: crate::managed_process::ProcessTree,
 }
+impl Terminal {
+    fn is_active(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| matches!(*state, TerminalState::Running | TerminalState::Closing))
+    }
+}
 struct InputOwner {
     client: uuid::Uuid,
     seen: Instant,
@@ -64,7 +71,16 @@ pub struct Registry {
     creation: tokio::sync::Mutex<()>,
 }
 impl Registry {
-    pub fn close_all(&self) {
+    pub fn is_active(&self) -> bool {
+        self.items
+            .lock()
+            .is_ok_and(|items| items.values().any(|item| item.is_active()))
+    }
+    pub async fn stop(&self) {
+        let _creation = self.creation.lock().await;
+        self.close_all();
+    }
+    fn close_all(&self) {
         if let Ok(items) = self.items.lock() {
             for item in items.values() {
                 #[cfg(windows)]
@@ -243,6 +259,11 @@ async fn launch(
     gate: Option<PathBuf>,
 ) -> anyhow::Result<Arc<Terminal>> {
     let _creation = app.terminals.creation.lock().await;
+    crate::errors::require(
+        !app.shutdown.is_cancelled(),
+        ErrorCode::Stopping,
+        "服务正在退出，无法打开终端",
+    )?;
     {
         let mut items = app
             .terminals
@@ -250,22 +271,13 @@ async fn launch(
             .lock()
             .map_err(|_| crate::errors::error(ErrorCode::TerminalStore, "终端状态不可用"))?;
         if items.len() >= 128 {
-            items.retain(|_, item| {
-                item.state.lock().is_ok_and(|state| {
-                    matches!(*state, TerminalState::Running | TerminalState::Closing)
-                })
-            });
+            items.retain(|_, item| item.is_active());
         }
         crate::errors::require(
             items.len() < 128
                 && items
                     .values()
-                    .filter(|item| {
-                        item.session == session
-                            && item.state.lock().is_ok_and(|state| {
-                                matches!(*state, TerminalState::Running | TerminalState::Closing)
-                            })
-                    })
+                    .filter(|item| item.session == session && item.is_active())
                     .count()
                     < 16,
             ErrorCode::TooManyTerminals,

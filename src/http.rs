@@ -12,7 +12,8 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
+use tokio::net::TcpListener;
 mod commands;
 mod connection;
 mod events;
@@ -23,7 +24,7 @@ mod session_view;
 mod sessions;
 
 pub(crate) use session_view::session_view;
-pub async fn serve(app: Arc<Application>) -> anyhow::Result<()> {
+pub async fn serve(listener: TcpListener, app: Arc<Application>) -> anyhow::Result<()> {
     let router = Router::new()
         .merge(crate::experience::routes())
         .merge(crate::attachments::routes())
@@ -41,34 +42,9 @@ pub async fn serve(app: Arc<Application>) -> anyhow::Result<()> {
         .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), boundary))
         .with_state(app.clone());
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, app.port)).await?;
-    println!(
-        "HowHow: http://127.0.0.1:{}\nUI: {}\nData: {}",
-        app.port,
-        app.ui_dir.display(),
-        app.data_dir.display()
-    );
-    let shutdown_app = app.clone();
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            shutdown_app.shutdown.cancel();
-            shutdown_app.terminals.close_all();
-            let handles: Vec<_> = shutdown_app
-                .sessions
-                .read()
-                .await
-                .values()
-                .cloned()
-                .collect();
-            for handle in handles {
-                if let Some((_, cancellation)) = &*handle.cancellation.lock().await {
-                    cancellation.cancel();
-                }
-            }
-            while !shutdown_app.projects.lock().await.is_empty() {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
+            app.shutdown.cancelled().await;
         })
         .await?;
     Ok(())

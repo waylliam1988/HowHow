@@ -90,6 +90,11 @@ async fn start_run_inner(
     };
     let mut projects = app.projects.lock().await;
     let mut owner = handle.owner.lock().await;
+    crate::errors::require(
+        !app.shutdown.is_cancelled(),
+        ErrorCode::Stopping,
+        "服务正在退出，输入保留",
+    )?;
     if let Some(message) = owner.messages.iter().find(|message| message.id == id) {
         crate::errors::require(
             message.text() == text,
@@ -159,7 +164,7 @@ async fn start_run_inner(
     app.index_session(&owner).await;
     projects.insert(owner.project.clone(), run_id.clone());
     drop(projects);
-    let cancellation = CancellationToken::new();
+    let cancellation = app.shutdown.child_token();
     *handle.cancellation.lock().await = Some((run_id.clone(), cancellation.clone()));
     let _ = handle.updates.send(());
     let _ = app.session_updates.send(());

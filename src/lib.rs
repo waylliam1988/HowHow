@@ -1,0 +1,28 @@
+mod agent;
+mod anthropic;
+mod application;
+mod approval;
+mod associations;
+mod attachments;
+mod context;
+mod directories;
+mod edit;
+mod errors;
+mod experience;
+mod files;
+mod git_changes;
+mod http;
+mod image_resize;
+mod managed_process;
+mod models;
+mod navigation;
+mod provider;
+mod run_backup;
+mod session;
+mod shell;
+mod store;
+mod terminal;
+mod text_diff;
+mod trajectory;
+
+pub mod server;

@@ -52,6 +52,7 @@ pub struct Application {
     pub terminals: crate::terminal::Registry,
     run_owners: RwLock<HashMap<String, session::SessionId>>,
     command_owners: RwLock<HashMap<String, session::SessionId>>,
+    _data_lock: std::fs::File,
 }
 
 fn default_data_dir(install_dir: &Path, source_dir: &Path) -> anyhow::Result<PathBuf> {
@@ -114,6 +115,20 @@ impl Application {
             .await
             .with_context(data_error)?;
         let data_dir = data.canonicalize().with_context(data_error)?;
+        let data_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data_dir.join("howhow.lock"))
+            .with_context(data_error)?;
+        match data_lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                anyhow::bail!("HowHow 已经在使用此数据目录：{}", data_dir.display());
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error).with_context(data_error),
+        }
         let backup_dir = data_dir.join("backups");
         let output_dir = data_dir.join("outputs");
         let shell = shell::resolve_powershell(options.powershell.as_deref()).await?;
@@ -229,6 +244,7 @@ impl Application {
             terminals: crate::terminal::Registry::default(),
             run_owners: RwLock::new(run_owners),
             command_owners: RwLock::new(command_owners),
+            _data_lock: data_lock,
         }))
     }
 

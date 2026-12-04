@@ -1,39 +1,28 @@
-mod agent;
-mod anthropic;
-mod application;
-mod approval;
-mod associations;
-mod attachments;
-mod context;
-mod directories;
-mod edit;
-mod errors;
-mod experience;
-mod files;
-mod git_changes;
-mod http;
-mod image_resize;
-mod managed_process;
-mod models;
-mod navigation;
-mod provider;
-mod run_backup;
-mod session;
-mod shell;
-mod store;
-mod terminal;
-mod text_diff;
-mod trajectory;
-
-use clap::Parser;
+use howhow::server::{Server, parse_launch};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let options = application::Options::parse();
-    if let Some(kind) = options.native_picker.clone() {
-        return directories::native(kind, options.picker_initial.clone());
+    let launch = match parse_launch() {
+        Err(error) if error.is::<clap::Error>() => error.downcast::<clap::Error>()?.exit(),
+        result => result?,
+    };
+    let Some(options) = launch else {
+        return Ok(());
+    };
+    let mut server = Server::start(options).await?;
+    let control = server.control();
+    println!(
+        "HowHow: {}\nUI: {}\nData: {}",
+        control.url(),
+        control.ui_source(),
+        control.data_dir().display()
+    );
+    tokio::select! {
+        result = server.wait() => result,
+        signal = tokio::signal::ctrl_c() => {
+            control.shutdown();
+            server.wait().await?;
+            Ok(signal?)
+        }
     }
-    let app = application::Application::open(options).await?;
-    tokio::spawn(experience::queue_worker(app.clone()));
-    http::serve(app).await
 }
