@@ -362,6 +362,24 @@ pub struct Accumulator {
 }
 
 impl Accumulator {
+    fn finish(mut self) -> anyhow::Result<Generation> {
+        self.generation.finish_generation()?;
+        let indexed_positions: Vec<_> = self.calls.into_values().collect();
+        if !indexed_positions.is_sorted() {
+            // Keep text and reasoning in their original slots, and order only tool blocks.
+            let mut tool_slots = indexed_positions.clone();
+            tool_slots.sort_unstable();
+            let ordered_tools: Vec<_> = indexed_positions
+                .into_iter()
+                .map(|position| self.generation.blocks[position].clone())
+                .collect();
+            for (slot, tool) in tool_slots.into_iter().zip(ordered_tools) {
+                self.generation.blocks[slot] = tool;
+            }
+        }
+        Ok(self.generation)
+    }
+
     fn append_text(&mut self, text: &str, reasoning: bool) {
         if text.is_empty() {
             return;
@@ -759,8 +777,7 @@ async fn stream_inner(
                         timing.lock().await.decode_ms = first
                             .zip(last)
                             .map(|(first, last): (u64, u64)| last.saturating_sub(first));
-                        accumulator.generation.finish_generation()?;
-                        return Ok(accumulator.generation);
+                        return accumulator.finish();
                     }
                     let event: Value = serde_json::from_str(data)?;
                     if protocol == Protocol::Messages && event["type"] == "message_stop" {
@@ -835,8 +852,7 @@ async fn stream_inner(
     timing.lock().await.decode_ms = first
         .zip(last)
         .map(|(first, last)| last.saturating_sub(first));
-    accumulator.generation.finish_generation()?;
-    Ok(accumulator.generation)
+    accumulator.finish()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -89,6 +89,17 @@ class MockModel(BaseHTTPRequestHandler):
                 emit({"tool_calls": [{"index": 0, "id": "browser-read", "function": {
                     "name": "read_file", "arguments": '{"path":"sample.rs"}'}}]})
                 emit({}, "tool_calls")
+            elif number == 1 and mode in ("reverse_tool_chunks", "reverse_tool_chunks_eof"):
+                emit({"reasoning_content": "需要查看两个文件。"})
+                emit({"tool_calls": [{"index": 1, "id": "second", "function": {
+                    "name": "read_file", "arguments": '{"path":'}}]})
+                emit({"content": "正在读取文件。"})
+                emit({"tool_calls": [{"index": 0, "id": "first", "function": {
+                    "name": "read_file", "arguments": '{"path":"sample.rs"}'}}]})
+                emit({"tool_calls": [{"index": 1, "function": {"arguments": '"other.rs"}'}}]})
+                emit({}, "tool_calls")
+                if mode == "reverse_tool_chunks_eof":
+                    return
             elif number == 1:
                 emit({"reasoning_content": "先读取文件。\n\n保留顺序。"})
                 emit({"tool_calls": [{"index": 0, "id": "call-one", "function": {
@@ -111,6 +122,7 @@ class HttpAcceptance(unittest.TestCase):
         cls.project = Path(cls.temp.name) / "项目 空格"
         cls.project.mkdir()
         (cls.project / "sample.rs").write_text('fn main() { println!("中文"); }\n', encoding="utf-8")
+        (cls.project / "other.rs").write_text("const OTHER: bool = true;\n", encoding="utf-8")
         cls.model = ThreadingHTTPServer(("127.0.0.1", 0), MockModel)
         threading.Thread(target=cls.model.serve_forever, daemon=True).start()
         cls.process = subprocess.Popen([os.environ.get("HOWHOW_TEST_BIN", str(ROOT / "target/debug/howhow.exe")),
@@ -192,6 +204,31 @@ class HttpAcceptance(unittest.TestCase):
         self.assertEqual(result["runs"][-1]["state"]["outcome"], "failed")
         self.assertEqual(result["read_references"], [])
         self.assertEqual(len(MockModel.requests), 1)
+
+    def test_out_of_order_tool_chunks_execute_by_index(self):
+        for mode in ("reverse_tool_chunks", "reverse_tool_chunks_eof"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                MockModel.mode = mode
+                self.start()
+                result = self.client.wait_finished(self.sid)
+                self.assertEqual(result["runs"][-1]["state"]["outcome"], "completed")
+                self.assertEqual([ref["path"] for ref in result["read_references"]],
+                                 ["sample.rs", "other.rs"])
+                assistant = next(message for message in result["messages"] if message["role"] == "assistant")
+                self.assertEqual([block["kind"] for block in assistant["blocks"]],
+                                 ["reasoning", "tool", "text", "tool"])
+                self.assertEqual(assistant["blocks"][0]["text"], "需要查看两个文件。")
+                self.assertEqual(assistant["blocks"][2]["text"], "正在读取文件。")
+                self.assertEqual(len(MockModel.requests), 2)
+                messages = MockModel.requests[-1]["messages"]
+                calls = next(message["tool_calls"] for message in messages if "tool_calls" in message)
+                self.assertEqual([(call["id"], json.loads(call["function"]["arguments"])["path"])
+                                  for call in calls], [("first", "sample.rs"), ("second", "other.rs")])
+                receipts = [message for message in messages if message["role"] == "tool"]
+                self.assertEqual([message["tool_call_id"] for message in receipts], ["first", "second"])
+                self.assertIn('println!("中文")', receipts[0]["content"])
+                self.assertIn("const OTHER", receipts[1]["content"])
 
     def test_session_index_orders_user_input_not_completion(self):
         run = self.start()
