@@ -302,13 +302,13 @@ fn instruction_message<'a>(
         if let Some(content) = content {
             let _ = write!(
                 text,
-                "\n\n{path}（下列全文替换此路径上次的指令，仅作用于对应目录）：\n{content}"
+                "\n\n{path}（仅作用于对应目录，以此版本为准）：\n{content}"
             );
         } else if include_removals {
             let _ = write!(text, "\n\n{path} 已移除，撤销此路径此前的指令。");
         }
     }
-    (!text.is_empty()).then(|| json!({"role":"user","content":format!("项目指令更新{text}")}))
+    (!text.is_empty()).then(|| json!({"role":"user","content":format!("目录项目指令{text}")}))
 }
 
 fn covered_instruction_changes(
@@ -343,7 +343,7 @@ pub(crate) fn omitted_instruction_message<'a>(
                 .iter()
                 .flat_map(|span| span.instructions.iter().copied()),
         ),
-        true,
+        false,
     )
 }
 
@@ -401,7 +401,7 @@ pub fn project_messages(
     }
     messages.extend(instruction_message(
         covered_instruction_changes(session),
-        true,
+        false,
     ));
     let checkpoints = CheckpointIndex::new(session);
     for (index, message) in session.messages.iter().enumerate() {

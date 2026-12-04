@@ -231,6 +231,12 @@ fn checkpoint_replays_only_its_latest_instruction_version_outside_summary() -> a
             });
     }
     let spans = closed_spans(&data, None);
+    assert!(omitted_instruction_message(&data, &spans[..4]).is_none());
+    let mut legacy = data.clone();
+    legacy.projection.covered_through = Some(data.messages[3].id.clone());
+    let legacy_wire = serde_json::to_string(&build_messages(&legacy, &run, "", "", false, None))?;
+    assert!(!legacy_wire.contains("src/AGENTS.md"));
+
     let selection = select_range(&data, &spans, 3, false).expect("selection");
     assert_eq!(
         selection.ids,
@@ -244,6 +250,14 @@ fn checkpoint_replays_only_its_latest_instruction_version_outside_summary() -> a
         &summary("Reviewed files.", "stop"),
     )?;
 
+    let mut removal_summary = data.messages.last().expect("first summary").clone();
+    removal_summary.id = session::MessageId::new();
+    data.projection.checkpoints.push(ContextCheckpoint {
+        summary_id: removal_summary.id.clone(),
+        source_ids: vec![data.messages[3].id.clone()],
+    });
+    data.messages.push(removal_summary);
+
     let spans = closed_spans(&data, None);
     let checkpoint = spans
         .iter()
@@ -252,16 +266,19 @@ fn checkpoint_replays_only_its_latest_instruction_version_outside_summary() -> a
     let wire = build_messages(&data, &run, "", "", false, None);
     let snapshot = &checkpoint.wire[1];
     assert_eq!(snapshot["role"], "user");
-    assert!(
-        snapshot["content"]
-            .as_str()
-            .expect("snapshot")
-            .contains("version-two")
+    assert_eq!(
+        snapshot["content"],
+        "目录项目指令\n\nsrc/AGENTS.md（仅作用于对应目录，以此版本为准）：\nversion-two"
     );
     assert_eq!(wire.iter().filter(|value| *value == snapshot).count(), 1);
     let serialized = serde_json::to_string(&wire)?;
     assert!(!serialized.contains("version-one"));
-    assert!(serialized.find("version-two") < serialized.find("已移除"));
+    assert!(
+        serialized.find("version-two").expect("prior rule")
+            < serialized
+                .find("src/AGENTS.md 已移除")
+                .expect("checkpoint revocation")
+    );
     assert!(current_instruction_message(&data).is_none());
     Ok(())
 }
