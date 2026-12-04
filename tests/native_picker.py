@@ -27,12 +27,20 @@ def dialog_for(parent):
     raise AssertionError('owned native picker did not open')
 
 
-def complete(f,identity):
+def complete(client,identity):
     for _ in range(80):
-        value=f.client.call(f'/api/pickers/{identity}')
+        value=client.call(f'/api/pickers/{identity}')
         if value['kind']!='selecting':return value
         time.sleep(.1)
     raise AssertionError('native picker did not finish')
+
+
+def select_file(window, path):
+    edits=[]
+    win32gui.EnumChildWindows(window,lambda child,_:edits.append(child) if win32gui.GetClassName(child)=='Edit' and win32gui.GetDlgCtrlID(child)==1148 else None,None)
+    assert edits,'native file name edit not found'
+    win32gui.SendMessage(edits[-1],win32con.WM_SETTEXT,0,str(path))
+    win32gui.PostMessage(win32gui.GetDlgItem(window,1),win32con.BM_CLICK,0,0)
 
 
 def main():
@@ -43,34 +51,26 @@ def main():
         again=f.client.call('/api/pickers',operation);assert again['kind']=='selecting'
         assert dialog_for(f.process.pid)==window
         win32gui.PostMessage(window,win32con.WM_CLOSE,0,0)
-        assert complete(f,operation['id'])['kind']=='cancelled'
+        assert complete(f.client,operation['id'])['kind']=='cancelled'
         assert f.client.call('/api/pickers',operation)['kind']=='cancelled'
         checks.append('真实目录窗口取消、重复 POST/查询复用原窗口与结果，不重复弹窗')
         operation['id']=str(uuid.uuid4());f.client.call('/api/pickers',operation);window=dialog_for(f.process.pid)
         button=win32gui.GetDlgItem(window,1);assert button
         win32gui.PostMessage(button,win32con.BM_CLICK,0,0)
-        selected=complete(f,operation['id']);assert selected['kind']=='selected',selected
+        selected=complete(f.client,operation['id']);assert selected['kind']=='selected',selected
         assert Path(selected['path']).samefile(f.project)
         checks.append('真实系统目录选择返回含中文/空格的绝对目录')
         operation.update(id=str(uuid.uuid4()),kind='file');f.client.call('/api/pickers',operation);window=dialog_for(f.process.pid)
-        edits=[]
-        win32gui.EnumChildWindows(window,lambda child,_:edits.append(child) if win32gui.GetClassName(child)=='Edit' and win32gui.GetDlgCtrlID(child)==1148 else None,None)
-        assert edits,'native file name edit not found'
-        win32gui.SendMessage(edits[-1],win32con.WM_SETTEXT,0,str(f.project/'sample.py'))
-        win32gui.PostMessage(win32gui.GetDlgItem(window,1),win32con.BM_CLICK,0,0)
-        selected=complete(f,operation['id']);assert selected['kind']=='selected',selected
+        select_file(window, f.project/'sample.py')
+        selected=complete(f.client,operation['id']);assert selected['kind']=='selected',selected
         assert selected['path']=='sample.py',selected
         assert not f.client.snapshot(f.sid)['read_references']
         checks.append('真实文件选择返回项目相对路径；预览不授予模型读取/编辑资格')
         for name,content in [('binary.bin',bytes([255,254,0,128])),('large.txt',b'x'*(8*1024*1024+1))]:
             (f.project/name).write_bytes(content)
             operation['id']=str(uuid.uuid4());f.client.call('/api/pickers',operation);window=dialog_for(f.process.pid)
-            edits=[]
-            win32gui.EnumChildWindows(window,lambda child,_:edits.append(child) if win32gui.GetClassName(child)=='Edit' and win32gui.GetDlgCtrlID(child)==1148 else None,None)
-            assert edits,'native file name edit not found'
-            win32gui.SendMessage(edits[-1],win32con.WM_SETTEXT,0,str(f.project/name))
-            win32gui.PostMessage(win32gui.GetDlgItem(window,1),win32con.BM_CLICK,0,0)
-            selected=complete(f,operation['id']);assert selected['kind']=='selected',selected
+            select_file(window, f.project/name)
+            selected=complete(f.client,operation['id']);assert selected['kind']=='selected',selected
             assert selected['path']==name,selected
         assert not f.client.snapshot(f.sid)['read_references']
         checks.append('非 UTF-8 与超过 8 MiB 的真实文件均可选择；读取限制不误用于选择器')

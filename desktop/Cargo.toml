@@ -1,0 +1,21 @@
+[package]
+name = "howhow-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+howhow = { path = ".." }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+url = "2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+[lints.clippy]
+unwrap_used = "warn"

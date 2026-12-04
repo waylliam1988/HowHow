@@ -404,6 +404,15 @@ export function createComposer({ getSession, onSubmitted, onRunState, onDraftRes
 
   send.addEventListener('click', () => { void submit(); });
   window.addEventListener('beforeunload', () => { capture(); });
+  window.addEventListener('howhow:flush-draft', event => {
+    event.preventDefault();
+    const done = () => { window.dispatchEvent(new Event('howhow:draft-flushed')); };
+    clearTimeout(saveTimer);
+    const sessionId = currentSessionId;
+    if (!sessionId) { done(); return; }
+    try { capture(); } catch { /* The in-memory draft is still available to save. */ }
+    void save(sessionId).then(() => done(), () => done());
+  });
 
   return {
     /** @param {Session} snapshot */

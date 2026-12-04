@@ -5,6 +5,11 @@ edition = "2024"
 license = "MIT"
 description = "Local coding assistant with a native browser interface"
 
+[workspace]
+members = ["desktop"]
+default-members = ["."]
+resolver = "3"
+
 [dependencies]
 anyhow = "1"
 async-stream = "0.3"
