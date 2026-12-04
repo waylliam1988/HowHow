@@ -6,7 +6,7 @@
 
 # HowHow
 
-HowHow 是一个运行在自己电脑上的 Windows 本地 AI 编码小工作台。它由单个 Rust 程序启动，打开浏览器就能用，运行时不需要 Node.js 或任何前端打包工具。
+HowHow 是一个运行在自己电脑上的 Windows 本地 AI 编码小工作台。可以双击打开独立窗口，也可以通过命令行启动后在浏览器使用。两种方式共用同一个 Rust 服务，运行时无需构建前端。
 
 它主要面向本地模型（包括 12B 这类小模型）的日常编码场景。改文件前先读再核对，默认会在运行未获许可的命令前询问你，文件改动可以按轮撤回。
 
@@ -28,7 +28,9 @@ HowHow 是一个运行在自己电脑上的 Windows 本地 AI 编码小工作台
 
 ## 怎么跑起来
 
-**环境要求**：Windows，且已安装 Rust 工具链。（Node.js 和 Python 只用于开发检查与自动化测试，正常使用不需要。）
+**桌面版**。在装有 Microsoft Edge WebView2 Runtime 的 Windows 上双击 `HowHow.exe`，关窗即退出。可以按[桌面构建说明](DEVELOPMENT.md#windows-桌面版)从源码生成单文件。
+
+**命令行版**。在装有 Rust 工具链的 Windows 上运行下面的命令。
 
 ```powershell
 cargo run
@@ -36,7 +38,7 @@ cargo run
 
 启动后在浏览器打开 <http://127.0.0.1:47831>，选一个项目文件夹并连上本地模型服务就可以开始用了。
 
-### 便携目录运行
+### 命令行版便携目录
 
 把编译出来的 `howhow.exe` 和 `ui/` 目录一起放到任意独立文件夹（例如 `D:\HowHow\`），直接运行 `howhow.exe`，数据会自动存在同级的 `D:\HowHow\data\`。用 `cargo run` 启动时，默认使用仓库根目录下的 `data/`，执行 `cargo clean` 不会误删数据。
 

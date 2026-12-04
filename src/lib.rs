@@ -24,5 +24,6 @@ mod store;
 mod terminal;
 mod text_diff;
 mod trajectory;
+mod ui_assets;
 
 pub mod server;

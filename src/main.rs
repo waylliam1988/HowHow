@@ -9,7 +9,7 @@ async fn main() -> anyhow::Result<()> {
     let Some(options) = launch else {
         return Ok(());
     };
-    let mut server = Server::start(options).await?;
+    let mut server = Server::start(options, None).await?;
     let control = server.control();
     println!(
         "HowHow: {}\nUI: {}\nData: {}",

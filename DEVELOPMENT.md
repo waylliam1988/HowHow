@@ -65,6 +65,24 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.local\share\w64devkit
 $env:RUSTFLAGS = '-C link-self-contained=yes'
 ```
 
+### Windows 桌面版
+
+桌面入口位于 `desktop/`，与 CLI 共用服务和前端。发布构建使用 Windows MSVC 工具链与 Windows SDK。
+
+```powershell
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+cargo +stable-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc -p howhow-desktop
+Copy-Item target/x86_64-pc-windows-msvc/release/howhow-desktop.exe target/HowHow.exe
+```
+
+发布文件为 `target/HowHow.exe`，内嵌 `ui/` 并使用系统的 Microsoft Edge WebView2 Runtime。桌面版默认使用 `127.0.0.1:47831`，数据放在 `%LOCALAPPDATA%\HowHow`。如果 EXE 同级已有 `data/howhow.sqlite3`，则继续使用该目录。`--data-dir` 可显式指定位置，`--ui-dir ui` 可在开发时直接加载磁盘前端。
+
+真实桌面验收需要交互式 Windows 桌面、WebView2、Python Playwright、`pywinauto` 和 `psutil`。在源码树之外只放一份 EXE 进行发布验收。
+
+```powershell
+python -X utf8 tests/desktop_acceptance.py path/to/HowHow.exe
+```
+
 ---
 
 ## 4. 检查与测试命令

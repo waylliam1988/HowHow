@@ -486,14 +486,17 @@ impl MutationFixture {
         let data = tempfile::tempdir()?;
         let project = tempfile::tempdir()?;
         let root = project.path().canonicalize()?;
-        let app = crate::application::Application::open(crate::application::Options {
-            native_picker: None,
-            picker_initial: String::new(),
-            port: 1,
-            ui_dir: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui")),
-            data_dir: Some(data.path().to_owned()),
-            powershell: None,
-        })
+        let app = crate::application::Application::open(
+            crate::application::Options {
+                native_picker: None,
+                picker_initial: String::new(),
+                port: 1,
+                ui_dir: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui")),
+                data_dir: Some(data.path().to_owned()),
+                powershell: None,
+            },
+            None,
+        )
         .await?;
         let mut session = crate::session::Session::new(root);
         let run = RunId::new();

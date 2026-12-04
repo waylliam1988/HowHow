@@ -1,7 +1,10 @@
 //! Startup, shared resources, and the project exclusivity gate.
 use crate::errors::ErrorCode;
 
-use crate::{provider, session, shell, store};
+use crate::{
+    provider, session, shell, store,
+    ui_assets::{EmbeddedAssets, UiAssets},
+};
 use anyhow::Context;
 use clap::Parser;
 use std::{
@@ -33,7 +36,7 @@ pub struct Options {
 
 pub struct Application {
     pub port: u16,
-    pub ui_dir: PathBuf,
+    pub ui_assets: UiAssets,
     pub data_dir: PathBuf,
     pub backup_dir: PathBuf,
     pub output_dir: PathBuf,
@@ -90,17 +93,14 @@ fn default_data_dir_keeps_cargo_data_outside_the_build_directory() -> anyhow::Re
 }
 
 impl Application {
-    pub async fn open(options: Options) -> anyhow::Result<Arc<Self>> {
+    pub async fn open(
+        options: Options,
+        embedded: Option<EmbeddedAssets>,
+    ) -> anyhow::Result<Arc<Self>> {
         let executable = std::env::current_exe()?;
         let install_dir = executable.parent().context("无法确定 HowHow 程序目录")?;
         let source_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let beside_executable = install_dir.join("ui");
-        let ui = options
-            .ui_dir
-            .or_else(|| beside_executable.is_dir().then_some(beside_executable))
-            .unwrap_or_else(|| source_dir.join("ui"));
-        let ui_dir = ui.canonicalize()?;
-        anyhow::ensure!(ui_dir.join("index.html").is_file(), "ui/index.html 缺失");
+        let ui_assets = UiAssets::resolve(options.ui_dir, embedded, install_dir, source_dir)?;
         let data = match options.data_dir {
             Some(path) => path,
             None => default_data_dir(install_dir, source_dir)?,
@@ -222,7 +222,7 @@ impl Application {
         }
         Ok(Arc::new(Self {
             port: options.port,
-            ui_dir,
+            ui_assets,
             data_dir,
             backup_dir,
             output_dir,

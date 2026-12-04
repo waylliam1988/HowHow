@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 # HowHow
 
-HowHow is a personal, local-first coding assistant for Windows. It runs as a single Rust server and opens in your browser — no Node.js or frontend build step needed at runtime.
+HowHow is a personal, local-first coding assistant for Windows. Open it in a standalone desktop window or use the CLI with your browser. Both use the same Rust server and require no frontend build step at runtime.
 
 It is built for working calmly with local models (including smaller ones like 12B). HowHow checks files before editing, asks before running unfamiliar commands by default, and supports Undo for each turn's file edits.
 
@@ -28,7 +28,9 @@ It is built for working calmly with local models (including smaller ones like 12
 
 ## Quick start
 
-**Requirements**: Windows and an installed Rust toolchain. (Node.js and Python are only needed for development checks and tests, not for running the app.)
+**Desktop**. Double-click `HowHow.exe` on Windows with Microsoft Edge WebView2 Runtime installed. Closing the window exits HowHow. See [desktop build instructions](DEVELOPMENT.md#windows-桌面版) to build the single executable from source.
+
+**CLI**. On Windows with an installed Rust toolchain, run:
 
 ```powershell
 cargo run

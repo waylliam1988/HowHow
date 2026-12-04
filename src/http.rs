@@ -12,7 +12,7 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{borrow::Cow, path::Path, sync::Arc};
 use tokio::net::TcpListener;
 mod commands;
 mod connection;
@@ -142,7 +142,7 @@ async fn serve_asset(
     if relative.contains(['%', '\\', ':', '\0']) || relative.split('/').any(|part| part == "..") {
         return Err(crate::errors::error(ErrorCode::InvalidAsset, "静态路径无效").into());
     }
-    let path = files::resolve_path(&app.ui_dir, relative)?;
+    let path = Path::new(relative);
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
@@ -153,28 +153,26 @@ async fn serve_asset(
     ) {
         return Err(crate::errors::error(ErrorCode::InvalidAsset, "不支持的静态文件类型").into());
     }
-    let mut bytes = tokio::fs::read(&path).await.map_err(|error| {
-        crate::errors::error(
-            ErrorCode::AssetNotFound,
-            format!("{}: {error}", path.display()),
-        )
-    })?;
-    if relative == "index.html" {
-        bytes = String::from_utf8(bytes)?
-            .replace("__HOWHOW_OPERATOR_TOKEN__", &app.token)
-            .into_bytes();
-    }
+    let bytes = app.ui_assets.read(relative).await?;
+    let body = if relative == "index.html" {
+        Body::from(std::str::from_utf8(&bytes)?.replace("__HOWHOW_OPERATOR_TOKEN__", &app.token))
+    } else {
+        match bytes {
+            Cow::Borrowed(bytes) => Body::from(bytes),
+            Cow::Owned(bytes) => Body::from(bytes),
+        }
+    };
     let mime = if matches!(extension, "js" | "mjs") {
         "text/javascript; charset=utf-8".into()
     } else {
-        mime_guess::from_path(&path)
+        mime_guess::from_path(path)
             .first_or_octet_stream()
             .to_string()
     };
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
-        .body(Body::from(bytes))?)
+        .body(body)?)
 }
 #[cfg(test)]
 mod tests {

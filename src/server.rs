@@ -6,6 +6,7 @@ use std::{net::Ipv4Addr, path::Path, sync::Arc};
 use tokio::{net::TcpListener, task::JoinHandle};
 
 pub use crate::application::Options;
+pub use crate::ui_assets::EmbeddedAssets;
 
 /// Serve the private picker command before acquiring a data directory or opening a window.
 pub fn parse_launch() -> anyhow::Result<Option<Options>> {
@@ -23,7 +24,10 @@ pub struct Server {
 }
 
 impl Server {
-    pub async fn start(mut options: Options) -> anyhow::Result<Self> {
+    pub async fn start(
+        mut options: Options,
+        embedded: Option<EmbeddedAssets>,
+    ) -> anyhow::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))
             .await
             .with_context(|| {
@@ -33,7 +37,7 @@ impl Server {
                 )
             })?;
         options.port = listener.local_addr()?.port();
-        let app = Application::open(options).await?;
+        let app = Application::open(options, embedded).await?;
         let control = ServerControl(app.clone());
         let worker = tokio::spawn(experience::queue_worker(app.clone()));
         let task = tokio::spawn(async move {
@@ -86,7 +90,7 @@ impl ServerControl {
     }
 
     pub fn ui_source(&self) -> String {
-        self.0.ui_dir.display().to_string()
+        self.0.ui_assets.description()
     }
 
     pub async fn is_busy(&self) -> bool {
@@ -113,7 +117,7 @@ mod tests {
             data_dir: Some(data.path().to_owned()),
             powershell: None,
         };
-        let mut server = Server::start(options(0)).await?;
+        let mut server = Server::start(options(0), None).await?;
         let control = server.control();
         let port = control.0.port;
         let client = reqwest::Client::builder().no_proxy().build()?;
@@ -134,7 +138,7 @@ mod tests {
                 .status(),
             reqwest::StatusCode::FORBIDDEN
         );
-        let Err(locked) = Server::start(options(0)).await else {
+        let Err(locked) = Server::start(options(0), None).await else {
             panic!("a second server opened the same data directory");
         };
         assert!(locked.to_string().contains("已经在使用此数据目录"));
@@ -142,7 +146,7 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), server.wait()).await??;
         drop(control);
         drop(server);
-        let mut restarted = Server::start(options(port)).await?;
+        let mut restarted = Server::start(options(port), None).await?;
         restarted.control().shutdown();
         restarted.wait().await
     }

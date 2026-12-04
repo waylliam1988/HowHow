@@ -2,7 +2,9 @@
 
 import argparse
 from contextlib import contextmanager, suppress
+import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -11,6 +13,7 @@ from urllib.error import URLError
 from urllib.request import urlopen
 import uuid
 
+import psutil
 from pywinauto import Desktop, keyboard
 import win32con
 import win32gui
@@ -55,10 +58,13 @@ def free_port():
 
 @contextmanager
 def launch(exe, data, port, dev_ui):
-    args = [str(exe), "--data-dir", str(data), "--port", str(port)]
+    args = [str(exe), "--port", str(port)]
+    env = os.environ.copy()
     if dev_ui:
-        args += ["--ui-dir", str(dev_ui)]
-    proc = subprocess.Popen(args, cwd=exe.parent)
+        args += ["--ui-dir", str(dev_ui), "--data-dir", str(data)]
+    else:
+        env["LOCALAPPDATA"] = str(data.parent)
+    proc = subprocess.Popen(args, cwd=exe.parent, env=env)
     try:
         hwnd = wait_for(lambda: visible_window(proc.pid), "native HowHow window")
         yield proc, hwnd
@@ -93,12 +99,17 @@ def check_picker(proc, client, session, project):
 def verify(exe, dev_ui):
     with tempfile.TemporaryDirectory(prefix="HowHow 桌面 ", ignore_cleanup_errors=True) as directory:
         root = Path(directory)
-        data = root / "data"
+        if dev_ui is None:
+            package = root / "发布 目录"
+            package.mkdir()
+            exe = Path(shutil.copy2(exe, package / "HowHow.exe"))
+        data = root / "profile" / "HowHow"
         project = root / "空格 项目"
         project.mkdir()
         port = free_port()
         url = f"http://127.0.0.1:{port}"
         with launch(exe, data, port, dev_ui) as (proc, hwnd):
+            assert (data / "howhow.sqlite3").is_file()
             client = Client(url)
             session = client.call("/api/sessions", {"project": str(project)})["id"]
             check_picker(proc, client, session, project)
@@ -107,6 +118,11 @@ def verify(exe, dev_ui):
                 assert len(asset.read()) > 10_000
             post(hwnd, 0x0010)
             assert proc.wait(timeout=15) == 0
+
+        if dev_ui is None:
+            sibling = exe.parent / "ui"
+            sibling.mkdir()
+            (sibling / "index.html").write_text("Old UI from a prior installation", encoding="utf-8")
 
         with launch(exe, data, port, dev_ui) as (proc, hwnd):
             client = Client(url)
@@ -134,10 +150,14 @@ def verify(exe, dev_ui):
             draft = window.child_window(title="消息", control_type="Edit").wait("ready", timeout=15)
             wait_for(lambda: draft.get_value() == "关窗前刚输入的草稿", "restored draft")
             client.call(f"/api/sessions/{session}/terminals", {"shell": "cmd"})
+            children = [child for child in psutil.Process(proc.pid).children(recursive=True)
+                        if child.name().lower() == "cmd.exe"]
+            assert children, "The test terminal did not start a cmd.exe child"
             post(hwnd, 0x0010)
             prompt = wait_for(lambda: visible_window(proc.pid, dialog=True), "terminal exit confirmation")
             post(prompt, 0x0111, 6)  # IDYES
             assert proc.wait(timeout=15) == 0
+            wait_for(lambda: all(not child.is_running() for child in children), "terminated shell children")
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", port))

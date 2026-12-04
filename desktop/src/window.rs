@@ -1,5 +1,6 @@
 use anyhow::Context;
 use howhow::server::{Options, Server, ServerControl, parse_launch};
+use include_dir::{Dir, include_dir};
 use std::{path::PathBuf, ptr::null, time::Duration};
 use tao::{
     dpi::LogicalSize,
@@ -15,6 +16,12 @@ use windows_sys::Win32::{
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::*},
 };
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
+
+static UI: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../ui");
+
+fn embedded_asset(name: &str) -> Option<&'static [u8]> {
+    UI.get_file(name).map(|asset| asset.contents())
+}
 
 enum DesktopEvent {
     Activity(bool),
@@ -46,7 +53,7 @@ pub fn run() -> anyhow::Result<()> {
     configure_data(&mut options)?;
     let runtime = tokio::runtime::Runtime::new()?;
     let mut event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
-    let mut server = runtime.block_on(Server::start(options))?;
+    let mut server = runtime.block_on(Server::start(options, Some(embedded_asset)))?;
     let control = server.control();
     let mut profile = WebContext::new(Some(control.data_dir().join("webview")));
     let (window, webview) = match create_window(&event_loop, &control, &mut profile) {

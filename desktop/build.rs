@@ -1,6 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=howhow.rc");
-    println!("cargo:rerun-if-changed=../ui/favicon.ico");
+    println!("cargo:rerun-if-changed=../ui");
     #[cfg(windows)]
     embed_resource::compile("howhow.rc", embed_resource::NONE)
         .manifest_required()
