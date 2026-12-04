@@ -277,12 +277,13 @@ async fn drive_run(
             connection: &connection,
             run_id,
             session_id: &session_id,
+            step,
             instructions: &instructions,
             shell_guidance: &shell_guidance,
             image_directory: image_directory.as_deref(),
             cancel,
         };
-        let mut prepared = prepare_request_context(&maintenance, handle, step).await?;
+        let mut prepared = prepare_request_context(&maintenance, handle).await?;
 
         // Count off-lock. A concurrent Pending/withdraw decision rebuilds the request before
         // admission; no input is marked Included merely because tokenizer I/O started.
@@ -302,7 +303,7 @@ async fn drive_run(
             }
             if budget.input_tokens > budget.hard_input_limit {
                 drop(owner);
-                prepared = prepare_request_context(&maintenance, handle, step).await?;
+                prepared = prepare_request_context(&maintenance, handle).await?;
                 continue;
             }
             if !owner.pending(run_id).is_empty() {

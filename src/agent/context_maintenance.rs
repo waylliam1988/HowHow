@@ -38,6 +38,7 @@ pub(super) struct ContextMaintenance<'a> {
     pub(super) connection: &'a provider::Connection,
     pub(super) run_id: &'a session::RunId,
     pub(super) session_id: &'a session::SessionId,
+    pub(super) step: u32,
     pub(super) instructions: &'a str,
     pub(super) image_directory: Option<&'a std::path::Path>,
     pub(super) shell_guidance: &'a str,
@@ -267,6 +268,7 @@ impl ContextMaintenance<'_> {
 
     async fn prepare(
         &self,
+        handle: &session::SessionHandle,
         source: &session::Session,
         mut budget: context::RequestBudget,
         fixed: &[Value],
@@ -274,6 +276,7 @@ impl ContextMaintenance<'_> {
         fixed_input_tokens: usize,
     ) -> anyhow::Result<ContextWork> {
         let mut next = source.clone();
+        let original_budget = budget.clone();
         let mut work = ContextWork {
             reduced_outputs: Vec::new(),
             summaries: Vec::new(),
@@ -304,6 +307,17 @@ impl ContextMaintenance<'_> {
                         "没有可整理的历史消息，已保留原文",
                     )
                 })?;
+            if work.summaries.is_empty() {
+                let mut owner = handle.owner.lock().await;
+                check_cancel(self.cancel).await?;
+                let run = owner.active_run_mut(self.run_id)?;
+                run.state = session::RunState::Compacting { step: self.step };
+                run.budget = Some(original_budget.clone());
+                owner.projection.last_attempt = context::CompactionAttempt::Running {
+                    run_id: self.run_id.clone(),
+                };
+                self.app.publish(handle, &owner).await?;
+            }
             let summary = self.summarize(&selection, budget.trigger).await?;
             context::stage_summary(&mut next, self.run_id, &selection, &summary)?;
             let after = self.budget(&next).await?;
@@ -322,9 +336,9 @@ impl ContextMaintenance<'_> {
         &self,
         handle: &session::SessionHandle,
         work: &ContextWork,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<()> {
         if work.reduced_outputs.is_empty() && work.summaries.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
         loop {
             check_cancel(self.cancel).await?;
@@ -341,6 +355,12 @@ impl ContextMaintenance<'_> {
             let before = self.budget(&source).await?;
             let after = self.budget(&next).await?;
             context::apply_measured_compaction(&mut next, &before, &after)?;
+            if work.summaries.is_empty() {
+                // A receipt-only recovery has no summary card to update.
+                next.projection
+                    .last_attempt
+                    .clone_from(&source.projection.last_attempt);
+            }
             let mut owner = handle.owner.lock().await;
             check_cancel(self.cancel).await?;
             if !same_context(&source, &owner) {
@@ -361,7 +381,7 @@ impl ContextMaintenance<'_> {
             run.budget = Some(after);
             self.app.publish(handle, &candidate).await?;
             *owner = candidate;
-            return Ok(true);
+            return Ok(());
         }
     }
 }
@@ -369,7 +389,6 @@ impl ContextMaintenance<'_> {
 pub(super) async fn prepare_request_context(
     maintenance: &ContextMaintenance<'_>,
     handle: &session::SessionHandle,
-    step: u32,
 ) -> anyhow::Result<Option<PreparedRequest>> {
     let PreparedRequest {
         source,
@@ -377,19 +396,6 @@ pub(super) async fn prepare_request_context(
         budget,
     } = maintenance.measure_current(handle).await?;
     if budget.input_tokens <= budget.hard_input_limit {
-        if budget.input_tokens >= budget.output_reduction_trigger() {
-            let mut candidate = source.clone();
-            if context::reduce_old_outputs(&mut candidate, 2, maintenance.image_directory) {
-                let work = ContextWork {
-                    reduced_outputs: candidate.projection.reduced_output_ids,
-                    summaries: Vec::new(),
-                };
-                // A failed best-effort install can also invalidate the provider checks.
-                if !matches!(maintenance.install(handle, &work).await, Ok(false)) {
-                    return Ok(None);
-                }
-            }
-        }
         return Ok(Some(PreparedRequest {
             source,
             request,
@@ -431,20 +437,10 @@ pub(super) async fn prepare_request_context(
         ErrorCode::ContextCannotFit,
         "当前请求、系统指令和工具定义已超出输入预算，已保留原文",
     )?;
-    {
-        let mut owner = handle.owner.lock().await;
-        check_cancel(maintenance.cancel).await?;
-        let run = owner.active_run_mut(maintenance.run_id)?;
-        run.state = session::RunState::Compacting { step };
-        run.budget = Some(budget.clone());
-        owner.projection.last_attempt = context::CompactionAttempt::Running {
-            run_id: maintenance.run_id.clone(),
-        };
-        maintenance.app.publish(handle, &owner).await?;
-    }
     let result = async {
         let work = maintenance
             .prepare(
+                handle,
                 &source,
                 budget,
                 &fixed,
@@ -457,12 +453,18 @@ pub(super) async fn prepare_request_context(
     .await;
     let mut owner = handle.owner.lock().await;
     check_cancel(maintenance.cancel).await?;
-    owner.active_run_mut(maintenance.run_id)?.state = session::RunState::Preparing { step };
+    owner.active_run_mut(maintenance.run_id)?.state = session::RunState::Preparing {
+        step: maintenance.step,
+    };
     if let Err(error) = &result {
         owner.projection.last_attempt = context::CompactionAttempt::Failed {
             run_id: maintenance.run_id.clone(),
             reason: error.to_string(),
         };
+    } else if matches!(&owner.projection.last_attempt,
+        context::CompactionAttempt::Running { run_id } if run_id == maintenance.run_id)
+    {
+        owner.projection.last_attempt = source.projection.last_attempt;
     }
     maintenance.app.publish(handle, &owner).await?;
     result?;

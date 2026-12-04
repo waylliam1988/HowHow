@@ -238,6 +238,15 @@ class CompactionModel(MockModel):
                         else 'The search was verified. The active task retains the observed file paths.')
                 emit(self, {'content': text})
                 emit(self, {}, 'stop')
+            elif fixture.mode == 'receipt_reduction':
+                number = len(fixture.requests)
+                if number <= 4:
+                    emit(self, {'tool_calls': [{'index': 0, 'id': f'report-{number}', 'function': {
+                        'name': 'read_file', 'arguments': json.dumps({'path': f'report-{number}.txt'})}}]})
+                    emit(self, {}, 'tool_calls')
+                else:
+                    emit(self, {'content': 'REPORTS_OK'})
+                    emit(self, {}, 'stop')
             elif fixture.mode == 'idle' and len(fixture.requests) >= 9:
                 emit(self, {'content': 'COMPACTION_OK'})
                 emit(self, {}, 'stop')
@@ -280,6 +289,67 @@ def serial_summary(window, mode='over_limit'):
         assert len(summaries) == 1 and summaries[0] == len(f.requests) - 2, summaries
         return {'input_before': committed['input_before'], 'input_after': committed['input_after'],
                 'trigger': committed['trigger'], 'continued_with_summary': True}
+    finally:
+        f.close()
+
+
+def receipt_reduction(overflow, with_previous_summary=False):
+    f = MutationFixture(mode='receipt_reduction', model_handler=CompactionModel, port=47845)
+    try:
+        connection = f.client.call('/api/bootstrap')['connection']
+        f.client.call('/api/connection', {**connection, 'context_capacity': 24576}, 'PUT')
+        # In the overflow case, the fourth receipt takes the request directly over the hard limit.
+        reports = [f'REPORT_MARKER_{number}\n' + 'Observed build and test outcomes for this component.\n'
+                   * (540 if overflow and number == 4 else 205)
+                   for number in range(1, 5)]
+        for number, report in enumerate(reports, 1):
+            (f.project/f'report-{number}.txt').write_bytes(report.encode())
+        expected_attempt = {'kind': 'none'}
+        if with_previous_summary:
+            f.stop()
+            previous_run = str(uuid.uuid4())
+            summary = {'id': str(uuid.uuid4()), 'run_id': previous_run, 'role': 'summary',
+                       'delivery': None, 'step': 1, 'finish_reason': 'stop', 'blocks': [
+                           {'id': str(uuid.uuid4()), 'kind': 'text', 'text': 'Previous verified checkpoint.'}]}
+            expected_attempt = {'kind': 'committed', 'run_id': previous_run, 'covered_messages': 6,
+                                'input_before': 18000, 'input_after': 5000, 'trigger': 16384}
+            with closing(sqlite3.connect(f.data / 'howhow.sqlite3')) as db, db:
+                stored = json.loads(db.execute('SELECT document FROM sessions WHERE id=?', (f.sid,)).fetchone()[0])
+                stored['projection']['summary_message_id'] = summary['id']
+                stored['projection']['last_attempt'] = expected_attempt
+                db.execute('UPDATE sessions SET document=? WHERE id=?', (json.dumps(stored), f.sid))
+                db.execute('INSERT INTO messages(session_id,position,document) VALUES (?,?,?)',
+                           (f.sid, 0, json.dumps(summary)))
+            f.launch()
+        f.start()
+        snapshot = f.client.wait_finished(f.sid)
+        run = snapshot['runs'][-1]
+        assert run['state']['outcome'] == 'completed', run
+        assert len(f.requests) == 5 and all('tools' in request for request in f.requests)
+        projection = snapshot['projection']
+        expected = [f'REPORT_MARKER_{number}' for number in range(1, 5)]
+        rendered = [message['content'] for message in f.requests[-1]['messages'] if message['role'] == 'tool']
+        assert len(rendered) == 4
+        first_visible = 2 if overflow else 0
+        for marker, content in zip(expected[first_visible:], rendered[first_visible:]):
+            assert marker in content
+        if overflow:
+            assert all(json.loads(content)['reduced'] for content in rendered[:2])
+            assert len(projection['reduced_output_ids']) == 2
+            original = f.client.call(f'/api/sessions/{f.sid}/outputs', {
+                'output_id': projection['reduced_output_ids'][0], 'offset': 0, 'limit': 32768})
+            assert json.loads(original['content'])['content'] == reports[0]
+        else:
+            assert projection['reduced_output_ids'] == []
+            assert run['budget']['input_tokens'] * 5 >= run['budget']['hard_input_limit'] * 3
+            for before, after in zip(f.requests, f.requests[1:]):
+                previous = before['messages']
+                assert after['messages'][:len(previous)] == previous
+        assert run['budget']['input_tokens'] <= run['budget']['hard_input_limit']
+        assert projection['last_attempt'] == expected_attempt, projection['last_attempt']
+        return {'input_tokens': run['budget']['input_tokens'],
+                'reduced_outputs': len(projection['reduced_output_ids']),
+                'summary_requests': 0, 'last_attempt': projection['last_attempt']['kind']}
     finally:
         f.close()
 
@@ -433,6 +503,9 @@ def main():
     result = {'reads': reads(), 'grep_options': grep_options(), 'summary_stop': summary_stop(),
         'serial_summary': [serial_summary(window) for window in (16384, 24576, 32768)],
         'idle_summary': serial_summary(32768, mode='idle'),
+        'preserved_receipts': receipt_reduction(False),
+        'reduced_at_hard_limit': receipt_reduction(True),
+        'previous_summary_preserved': receipt_reduction(True, with_previous_summary=True),
         'checkpoint_merge': checkpoint_merge(),
         'browser': browser_stops(),
         'outcome': 'passed', 'user_projects_modified': False}

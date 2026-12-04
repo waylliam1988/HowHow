@@ -48,10 +48,6 @@ pub fn measure_request(connection: &provider::Connection, request: &Value) -> Re
 }
 
 impl RequestBudget {
-    pub fn output_reduction_trigger(&self) -> usize {
-        self.hard_input_limit * 3 / 5
-    }
-
     pub fn recent_tokens(&self, fixed_input_tokens: usize) -> usize {
         (self.capacity / 8)
             .clamp(12_000, 32_000)
