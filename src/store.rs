@@ -1,9 +1,10 @@
 //! A persistent SQLite connection; immutable message bodies are written only when changed.
+use crate::context::{CompactionAttempt, ContextCheckpoint};
 use crate::errors::ErrorCode;
-use crate::session::{Message, Session};
+use crate::session::{Message, MessageId, Role, Session};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -13,6 +14,82 @@ struct Database {
     connection: Connection,
     attachments: PathBuf,
     saved: HashMap<String, Vec<Message>>,
+}
+
+#[derive(serde::Deserialize)]
+struct LegacySummary {
+    summary_message_id: MessageId,
+    covered_through: MessageId,
+    #[serde(default)]
+    pinned_user_ids: Vec<MessageId>,
+}
+
+impl LegacySummary {
+    fn into_checkpoint(self, session: &Session) -> Option<ContextCheckpoint> {
+        let end = session
+            .messages
+            .iter()
+            .position(|message| message.id == self.covered_through)?;
+        if session
+            .projection
+            .checkpoints
+            .iter()
+            .any(|checkpoint| checkpoint.summary_id == self.summary_message_id)
+            || !session.messages.iter().any(|message| {
+                message.id == self.summary_message_id && message.role == Role::Summary
+            })
+        {
+            return None;
+        }
+        let already_covered: HashSet<_> = session
+            .projection
+            .checkpoints
+            .iter()
+            .flat_map(|checkpoint| &checkpoint.source_ids)
+            .collect();
+        let source_ids: Vec<_> = session.messages[..=end]
+            .iter()
+            .filter(|message| {
+                message.included()
+                    && message.role != Role::Summary
+                    && !self.pinned_user_ids.contains(&message.id)
+                    && !already_covered.contains(&message.id)
+            })
+            .map(|message| message.id.clone())
+            .collect();
+        (!source_ids.is_empty()).then_some(ContextCheckpoint {
+            summary_id: self.summary_message_id,
+            source_ids,
+        })
+    }
+}
+
+fn restore_projection(session: &mut Session, legacy: Option<LegacySummary>) {
+    if let Some(checkpoint) = legacy.and_then(|legacy| legacy.into_checkpoint(session)) {
+        session.projection.checkpoints.insert(0, checkpoint);
+    }
+    if let CompactionAttempt::Committed {
+        run_id, summary_id, ..
+    } = &mut session.projection.last_attempt
+        && summary_id.is_none()
+    {
+        // Checkpoint merges can replace an earlier range. Use message creation order
+        // and require a live checkpoint from this attempt's run.
+        *summary_id = session
+            .messages
+            .iter()
+            .rev()
+            .find(|message| {
+                message.role == Role::Summary
+                    && message.run_id == *run_id
+                    && session
+                        .projection
+                        .checkpoints
+                        .iter()
+                        .any(|checkpoint| checkpoint.summary_id == message.id)
+            })
+            .map(|message| message.id.clone());
+    }
 }
 
 #[derive(Clone)]
@@ -64,12 +141,19 @@ impl Store {
         self.with_database(|database| {
             let mut sessions = Vec::new();
             {
-                let mut statement = database
-                    .connection
-                    .prepare("SELECT document FROM sessions ORDER BY rowid")?;
-                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+                let mut statement = database.connection.prepare(
+                    "SELECT document, CASE
+                        WHEN json_extract(document, '$.projection.summary_message_id') IS NOT NULL
+                         AND json_extract(document, '$.projection.covered_through') IS NOT NULL
+                        THEN json_extract(document, '$.projection')
+                        END FROM sessions ORDER BY rowid",
+                )?;
+                let rows = statement.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })?;
                 for row in rows {
-                    let mut session: Session = serde_json::from_str(&row?)?;
+                    let (document, legacy) = row?;
+                    let mut session: Session = serde_json::from_str(&document)?;
                     for attachment in &mut session.experience.attachments {
                         let path = &mut attachment.stored_path;
                         let Some(name) = attachment_file_name(path) else {
@@ -98,6 +182,8 @@ impl Store {
                     if !bodies.is_empty() {
                         session.messages = bodies;
                     }
+                    let legacy = legacy.as_deref().map(serde_json::from_str).transpose()?;
+                    restore_projection(&mut session, legacy);
                     sessions.push(session);
                 }
             }
@@ -329,7 +415,53 @@ fn attachment_file_name(path: &Path) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{MessageId, RunId};
+    use crate::session::RunId;
+
+    #[test]
+    fn backfills_committed_summary_by_creation_order_after_checkpoint_merge() {
+        let mut session = Session::new("project".into());
+        let run_id = RunId::new();
+        let source_a = Message::user(MessageId::new(), run_id.clone(), "first".into(), false);
+        let source_b = Message::user(MessageId::new(), run_id.clone(), "second".into(), false);
+        let mut older = Message::user(
+            MessageId::new(),
+            run_id.clone(),
+            "older summary".into(),
+            false,
+        );
+        older.role = Role::Summary;
+        let mut merged = Message::user(
+            MessageId::new(),
+            run_id.clone(),
+            "merged summary".into(),
+            false,
+        );
+        merged.role = Role::Summary;
+        let merged_id = merged.id.clone();
+        session.projection.checkpoints = vec![
+            ContextCheckpoint {
+                summary_id: merged_id.clone(),
+                source_ids: vec![source_a.id.clone()],
+            },
+            ContextCheckpoint {
+                summary_id: older.id.clone(),
+                source_ids: vec![source_b.id.clone()],
+            },
+        ];
+        session.messages = vec![source_a, source_b, older, merged];
+        session.projection.last_attempt = CompactionAttempt::Committed {
+            run_id,
+            summary_id: None,
+            covered_messages: 1,
+            input_before: 9000,
+            input_after: 3000,
+            trigger: 8192,
+        };
+        restore_projection(&mut session, None);
+        assert!(matches!(session.projection.last_attempt,
+            CompactionAttempt::Committed { summary_id: Some(id), .. } if id == merged_id));
+    }
+
     #[tokio::test]
     async fn large_settled_messages_are_not_rewritten_for_drafts() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;

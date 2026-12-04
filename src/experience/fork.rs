@@ -110,15 +110,6 @@ async fn fork(
         })
         .collect();
     child.projection = source.projection.clone();
-    child.projection.covered_through = child
-        .projection
-        .covered_through
-        .and_then(|id| message_ids.get(&id.0).cloned());
-    child.projection.summary_message_id = child
-        .projection
-        .summary_message_id
-        .and_then(|id| message_ids.get(&id.0).cloned());
-    child.projection.pinned_user_ids.clear();
     child.projection.checkpoints.retain_mut(|checkpoint| {
         let Some(summary_id) = message_ids.get(&checkpoint.summary_id.0) else {
             return false;

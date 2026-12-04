@@ -417,6 +417,10 @@ def serial_summary(window, mode='over_limit'):
             return {'input_tokens': run['budget']['input_tokens'], 'summary_requests': 0}
         assert committed['kind'] == 'committed', committed
         assert committed['input_after'] <= committed['trigger'] < committed['input_before'], committed
+        assert any(message['id'] == committed['summary_id'] and message['role'] == 'summary'
+                   for message in snapshot['messages'])
+        assert any(checkpoint['summary_id'] == committed['summary_id']
+                   for checkpoint in snapshot['projection']['checkpoints'])
         summaries = [index for index, request in enumerate(f.requests) if 'tools' not in request]
         assert len(summaries) == 1 and summaries[0] == len(f.requests) - 2, summaries
         return {'input_before': committed['input_before'], 'input_after': committed['input_after'],
@@ -445,13 +449,19 @@ def receipt_reduction(overflow, with_previous_summary=False):
                            {'id': str(uuid.uuid4()), 'kind': 'text', 'text': 'Previous verified checkpoint.'}]}
             expected_attempt = {'kind': 'committed', 'run_id': previous_run, 'covered_messages': 6,
                                 'input_before': 18000, 'input_after': 5000, 'trigger': 16384}
+            pinned = {**summary, 'id': str(uuid.uuid4()), 'role': 'user',
+                      'blocks': [{'id': str(uuid.uuid4()), 'kind': 'text', 'text': 'PINNED_OLD_INPUT'}]}
+            source = {**summary, 'id': str(uuid.uuid4()), 'role': 'assistant',
+                      'blocks': [{'id': str(uuid.uuid4()), 'kind': 'text', 'text': 'COVERED_OLD_BODY'}]}
             with closing(sqlite3.connect(f.data / 'howhow.sqlite3')) as db, db:
                 stored = json.loads(db.execute('SELECT document FROM sessions WHERE id=?', (f.sid,)).fetchone()[0])
-                stored['projection']['summary_message_id'] = summary['id']
-                stored['projection']['last_attempt'] = expected_attempt
+                stored['projection'].update(summary_message_id=summary['id'], covered_through=source['id'],
+                                            pinned_user_ids=[pinned['id']], last_attempt=expected_attempt)
                 db.execute('UPDATE sessions SET document=? WHERE id=?', (json.dumps(stored), f.sid))
-                db.execute('INSERT INTO messages(session_id,position,document) VALUES (?,?,?)',
-                           (f.sid, 0, json.dumps(summary)))
+                db.executemany('INSERT INTO messages(session_id,position,document) VALUES (?,?,?)',
+                               [(f.sid, index, json.dumps(item))
+                                for index, item in enumerate((pinned, source, summary))])
+            expected_attempt = {**expected_attempt, 'summary_id': summary['id']}
             f.launch()
         f.start()
         snapshot = f.client.wait_finished(f.sid)
@@ -459,6 +469,12 @@ def receipt_reduction(overflow, with_previous_summary=False):
         assert run['state']['outcome'] == 'completed', run
         assert len(f.requests) == 5 and all('tools' in request for request in f.requests)
         projection = snapshot['projection']
+        if with_previous_summary:
+            assert projection['checkpoints'] == [{'summary_id': summary['id'], 'source_ids': [source['id']]}]
+            assert [message['id'] for message in snapshot['messages'][:3]] == [pinned['id'], source['id'], summary['id']]
+            old_wire = [message['content'] for message in f.requests[0]['messages']]
+            assert 'PINNED_OLD_INPUT' in old_wire and 'COVERED_OLD_BODY' not in old_wire
+            assert any('Previous verified checkpoint.' in content for content in old_wire)
         expected = [f'REPORT_MARKER_{number}' for number in range(1, 5)]
         rendered = [message['content'] for message in f.requests[-1]['messages'] if message['role'] == 'tool']
         assert len(rendered) == 4

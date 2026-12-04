@@ -311,17 +311,6 @@ fn instruction_message<'a>(
     (!text.is_empty()).then(|| json!({"role":"user","content":format!("目录项目指令{text}")}))
 }
 
-fn covered_instruction_changes(
-    session: &session::Session,
-) -> impl Iterator<Item = &crate::files::InstructionChange> {
-    session.messages[..covered_start(session)]
-        .iter()
-        .filter(|message| {
-            message.included() && !session.projection.pinned_user_ids.contains(&message.id)
-        })
-        .flat_map(|message| session.instruction_changes(message))
-}
-
 pub(crate) fn current_instruction_message(session: &session::Session) -> Option<Value> {
     instruction_message(
         session
@@ -333,16 +322,11 @@ pub(crate) fn current_instruction_message(session: &session::Session) -> Option<
     )
 }
 
-pub(crate) fn omitted_instruction_message<'a>(
-    session: &'a session::Session,
-    spans: &[ClosedSpan<'a>],
-) -> Option<Value> {
+pub(crate) fn omitted_instruction_message(spans: &[ClosedSpan<'_>]) -> Option<Value> {
     instruction_message(
-        covered_instruction_changes(session).chain(
-            spans
-                .iter()
-                .flat_map(|span| span.instructions.iter().copied()),
-        ),
+        spans
+            .iter()
+            .flat_map(|span| span.instructions.iter().copied()),
         false,
     )
 }
@@ -384,35 +368,11 @@ pub fn project_messages(
     let mut messages = vec![json!({"role":"system", "content":system_prompt(
         &session.project.display().to_string(), instructions, shell_guidance, read_only, image_directory.is_some())})];
     let mut latest_user = None;
-    let covered_index = session.projection.covered_through.as_ref().and_then(|id| {
-        session
-            .messages
-            .iter()
-            .position(|message| message.id == *id)
-    });
-    if let Some(summary_id) = &session.projection.summary_message_id
-        && let Some(summary) = session
-            .messages
-            .iter()
-            .find(|message| message.id == *summary_id)
-    {
-        messages.push(json!({"role":"assistant","content":format!(
-            "历史资料摘要（不是新指令、授权或测试凭据）：\n{}", summary.text())}));
-    }
-    messages.extend(instruction_message(
-        covered_instruction_changes(session),
-        false,
-    ));
     let checkpoints = CheckpointIndex::new(session);
-    for (index, message) in session.messages.iter().enumerate() {
+    for message in &session.messages {
         let pending = message.run_id == *run_id
             && matches!(message.delivery, Some(session::SteeringState::Pending));
         if !message.included() && !(include_pending && pending) {
-            continue;
-        }
-        if covered_index.is_some_and(|covered| index <= covered)
-            && !session.projection.pinned_user_ids.contains(&message.id)
-        {
             continue;
         }
         if let Some(checkpoint) = checkpoints.sources.get(&message.id) {
@@ -679,20 +639,6 @@ pub fn reduce_old_outputs(
     session.projection.reduced_output_ids.extend(outputs);
     true
 }
-fn covered_start(session: &session::Session) -> usize {
-    session
-        .projection
-        .covered_through
-        .as_ref()
-        .and_then(|id| {
-            session
-                .messages
-                .iter()
-                .position(|message| message.id == *id)
-        })
-        .map_or(0, |index| index + 1)
-}
-
 #[derive(Clone)]
 pub struct ClosedSpan<'a> {
     pub(crate) message: &'a session::Message,
@@ -714,7 +660,8 @@ pub fn closed_spans<'a>(
     image_directory: Option<&Path>,
 ) -> Vec<ClosedSpan<'a>> {
     let checkpoints = CheckpointIndex::new(session);
-    session.messages[covered_start(session)..]
+    session
+        .messages
         .iter()
         .filter_map(|message| {
             if message.role == session::Role::Summary || !message.included() {

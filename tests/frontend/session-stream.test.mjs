@@ -8,7 +8,7 @@ const sessionNavigation = { pinned: false, renamed: false, visibility: 'active',
 const initial = checked(session, {
   id: 'session', title: 'Draft', project: 'project', created_ms: 0, model_selection: null,
   navigation: sessionNavigation, messages: [], commands: [], runs: [], permissions: [],
-  projection: { summary_message_id: null, last_attempt: { kind: 'none' } },
+  projection: { last_attempt: { kind: 'none' } },
   summary: { id: 'session', title: 'Draft', project: 'project', updated_ms: 0, blank: true,
     status: { kind: 'idle' }, navigation: sessionNavigation },
   draft: { text: '', restored_ids: [] }, model_name: null, retry_run: null,

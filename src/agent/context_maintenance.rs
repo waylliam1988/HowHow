@@ -106,10 +106,7 @@ impl ContextMaintenance<'_> {
             let messages = system
                 .iter()
                 .cloned()
-                .chain(context::omitted_instruction_message(
-                    session,
-                    &spans[..middle],
-                ))
+                .chain(context::omitted_instruction_message(&spans[..middle]))
                 .chain(
                     spans[middle..]
                         .iter()

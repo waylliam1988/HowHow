@@ -25,6 +25,8 @@ pub enum CompactionAttempt {
     },
     Committed {
         run_id: session::RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary_id: Option<session::MessageId>,
         covered_messages: usize,
         #[serde(default)]
         input_before: usize,
@@ -56,9 +58,6 @@ pub enum CompactionSchedule {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextProjection {
-    pub summary_message_id: Option<session::MessageId>,
-    pub covered_through: Option<session::MessageId>,
-    pub pinned_user_ids: Vec<session::MessageId>,
     pub reduced_output_ids: Vec<String>,
     #[serde(default)]
     pub checkpoints: Vec<ContextCheckpoint>,

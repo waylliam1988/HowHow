@@ -270,7 +270,7 @@ function compactionRow(message, openSummary) {
   /** @param {Session} snapshot */
   function updateSnapshot(snapshot) {
     const attempt = snapshot.projection.last_attempt;
-    const current = snapshot.projection.summary_message_id === message.id && attempt?.kind === 'committed';
+    const current = attempt?.kind === 'committed' && attempt.summary_id === message.id;
     const unit = snapshot.runs.find(run => run.id === message.run_id)?.budget?.counting === 'koboldcpp_chat_template' ? 'token' : '估算 token';
     const text = current ? `${attempt.covered_messages} 条消息${attempt.input_before && attempt.input_after ? ` · ${attempt.input_before.toLocaleString()} → ${attempt.input_after.toLocaleString()} ${unit}` : ''}` : `摘要 ${Array.from(message.blocks.map(block => 'text' in block ? block.text : '').join('')).length.toLocaleString()} 字符`;
     setText(button.querySelector('.message-compactionSummary'), text);

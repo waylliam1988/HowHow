@@ -231,11 +231,7 @@ fn checkpoint_replays_only_its_latest_instruction_version_outside_summary() -> a
             });
     }
     let spans = closed_spans(&data, None);
-    assert!(omitted_instruction_message(&data, &spans[..4]).is_none());
-    let mut legacy = data.clone();
-    legacy.projection.covered_through = Some(data.messages[3].id.clone());
-    let legacy_wire = serde_json::to_string(&build_messages(&legacy, &run, "", "", false, None))?;
-    assert!(!legacy_wire.contains("src/AGENTS.md"));
+    assert!(omitted_instruction_message(&spans[..4]).is_none());
 
     let selection = select_range(&data, &spans, 3, false).expect("selection");
     assert_eq!(
@@ -890,7 +886,7 @@ fn rejects_empty_truncated_oversized_and_changed_source_summaries() -> anyhow::R
             serde_json::to_value(&data.messages)?,
             serde_json::to_value(&original.messages)?
         );
-        assert!(data.projection.summary_message_id.is_none());
+        assert!(data.projection.checkpoints.is_empty());
     }
     let mut data = original;
     let budget = measure_request(

@@ -304,9 +304,13 @@ Forward[^a].`;
               snapshot=structuredClone(snapshot);snapshot.messages.push({id:'interleaved',run_id:snapshot.runs[0].id,role:'user',blocks:[{kind:'text',text:'steering'}],delivery:{kind:'included'}});
               timeline.update(snapshot);button=host.querySelector('[data-turn-process]');
               if(!button.disabled||button.getAttribute('aria-expanded')!=='true'||!button.querySelector('svg').hasAttribute('hidden'))throw new Error('interleaved turn folded');
-              snapshot.messages.push({id:'summary-test',role:'summary',run_id:snapshot.runs[0].id,blocks:[{kind:'text',text:'summary'}]});
-              snapshot.projection.summary_message_id='summary-test';snapshot.projection.last_attempt={kind:'committed',covered_messages:9,input_before:9000,input_after:3000};timeline.update(snapshot);
-              if(!host.querySelector('.message-compactionSummary').textContent.includes('9,000 → 3,000'))throw new Error('summary accounting');
+              for(const id of ['older-summary','summary-test']){
+                snapshot.messages.push({id,role:'summary',run_id:snapshot.runs[0].id,blocks:[{kind:'text',text:'summary'}]});
+              }
+              snapshot.projection.last_attempt={kind:'committed',run_id:snapshot.runs[0].id,summary_id:'summary-test',covered_messages:9,input_before:9000,input_after:3000};
+              timeline.update(snapshot);
+              const summaries=[...host.querySelectorAll('.message-compactionSummary')].map(node=>node.textContent);
+              if(summaries.length!==2||summaries[0]!=='摘要 7 字符'||!summaries[1].includes('9,000 → 3,000'))throw new Error('summary accounting');
               snapshot.projection.last_attempt={kind:'failed',run_id:snapshot.runs[0].id,reason:'SummaryStillNearTrigger: checkable reason'};timeline.update(snapshot);
               const failed=host.lastElementChild;const toggle=failed.querySelector('button');toggle.click();timeline.update(snapshot);
               if(toggle.ariaExpanded!=='true'||failed.textContent.includes('SummaryStillNearTrigger:'))throw new Error('failed compaction disclosure');

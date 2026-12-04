@@ -144,10 +144,10 @@ export const queueItem = shape({ id: string, text: string, attachments: array(st
 const compactionAttempt = either(
   shape({ kind: choice('none') }),
   shape({ kind: choice('running'), run_id: string }),
-  shape({ kind: choice('committed'), run_id: string, covered_messages: count, input_before: count, input_after: count }),
+  shape({ kind: choice('committed'), run_id: string, summary_id: optional(string), covered_messages: count, input_before: count, input_after: count }),
   shape({ kind: choice('failed', 'skipped'), run_id: string, reason: string }),
 );
-const projection = shape({ summary_message_id: nullable(string), last_attempt: compactionAttempt });
+const projection = shape({ last_attempt: compactionAttempt });
 const experience = shape({
   origin: nullable(origin), profile_id: nullable(string), permission: nullable(permission), queue: array(queueItem),
   attachments: array(attachment), message_attachments: record(array(string)),

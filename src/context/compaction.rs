@@ -276,12 +276,13 @@ pub fn stage_summary(
     session.projection.checkpoints.insert(
         position,
         ContextCheckpoint {
-            summary_id,
+            summary_id: summary_id.clone(),
             source_ids: selection.ids.clone(),
         },
     );
     session.projection.last_attempt = CompactionAttempt::Committed {
         run_id: run_id.clone(),
+        summary_id: Some(summary_id),
         covered_messages: selection.ids.len(),
         input_before: 0,
         input_after: 0,

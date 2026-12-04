@@ -154,12 +154,6 @@ async fn start_run_inner(
     }
     next.messages
         .push(session::Message::user(id, run_id.clone(), text, false));
-    next.projection.pinned_user_ids = next
-        .messages
-        .iter()
-        .filter(|message| message.run_id == run_id && message.role == session::Role::User)
-        .map(|message| message.id.clone())
-        .collect();
     app.store.save(&next).await?;
     *owner = next;
     app.index_session(&owner).await;
