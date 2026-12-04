@@ -130,8 +130,10 @@ function paintRow(row, rendition) {
           const stop = column + 8 - column % 8;
           for (; column < stop; column++) line[column] ??= {text: ' ', graphic};
         } else if (combining.test(character)) {
-          const prior = line[column - 1];
-          if (prior) line[column - 1] = {text: prior.text + character, graphic: prior.graphic};
+          let index = column - 1;
+          if (line[index]?.continuation) index -= 1;
+          const prior = line[index];
+          if (prior) prior.text += character;
         } else {
           clear(column);
           line[column++] = {text: character, graphic};

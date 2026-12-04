@@ -335,6 +335,8 @@ pub async fn undo(
     run: RunId,
 ) -> anyhow::Result<UndoReport> {
     let (root, changes) = {
+        // Match run admission: acquire the project lock before the session lock.
+        let mut projects = app.projects.lock().await;
         let owner = handle.owner.lock().await;
         let record = owner
             .runs
@@ -346,7 +348,6 @@ pub async fn undo(
             ErrorCode::ProjectBusy,
             "运行尚未结束，不能 Undo",
         )?;
-        let mut projects = app.projects.lock().await;
         crate::errors::require(
             !projects.contains_key(&owner.project),
             ErrorCode::ProjectBusy,
