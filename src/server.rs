@@ -1,8 +1,7 @@
 //! Shared lifecycle for the terminal and desktop entry points.
 use crate::{application::Application, directories, experience, http};
-use anyhow::Context;
 use clap::Parser;
-use std::{net::Ipv4Addr, path::Path, sync::Arc};
+use std::{io::ErrorKind, net::Ipv4Addr, path::Path, sync::Arc};
 use tokio::{net::TcpListener, task::JoinHandle};
 
 pub use crate::application::Options;
@@ -30,11 +29,14 @@ impl Server {
     ) -> anyhow::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))
             .await
-            .with_context(|| {
-                format!(
-                    "无法监听本机端口 {}。请关闭占用端口的程序，或用 --port 选择固定端口。",
-                    options.port
-                )
+            .map_err(|error| {
+                let port = options.port;
+                let message = if error.kind() == ErrorKind::AddrInUse {
+                    format!("HowHow 可能已经打开，请先查看任务栏。如果没有打开，端口 {port} 正被其他程序使用。")
+                } else {
+                    format!("无法监听本机端口 {port}。请关闭占用端口的程序，或用 --port 选择固定端口。")
+                };
+                anyhow::Error::new(error).context(message)
             })?;
         options.port = listener.local_addr()?.port();
         let app = Application::open(options, embedded).await?;
@@ -138,6 +140,14 @@ mod tests {
                 .status(),
             reqwest::StatusCode::FORBIDDEN
         );
+        let unopened = data.path().join("unopened");
+        let mut collision = options(port);
+        collision.data_dir = Some(unopened.clone());
+        let Err(occupied) = Server::start(collision, None).await else {
+            panic!("a second server bound to the same port");
+        };
+        assert!(occupied.to_string().contains("HowHow 可能已经打开"));
+        assert!(!unopened.exists());
         let Err(locked) = Server::start(options(0), None).await else {
             panic!("a second server opened the same data directory");
         };
