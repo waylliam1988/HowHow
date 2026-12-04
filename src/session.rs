@@ -236,6 +236,15 @@ pub struct Draft {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectInstructions {
+    pub root: Option<Arc<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_at: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovered: Vec<crate::files::InstructionChange>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,
     pub title: String,
@@ -244,6 +253,8 @@ pub struct Session {
     #[serde(default)]
     pub created_ms: u64,
     pub project: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_instructions: Option<ProjectInstructions>,
     #[serde(default)]
     pub model_selection: Option<crate::models::Selection>,
     pub messages: Vec<Message>,
@@ -287,6 +298,7 @@ impl Session {
             navigation: crate::navigation::SessionNavigation::default(),
             created_ms: now_millis(),
             project,
+            project_instructions: None,
             model_selection: None,
             messages: Vec::new(),
             runs: Vec::new(),
@@ -301,6 +313,30 @@ impl Session {
 
     pub fn active_run(&self) -> Option<&Run> {
         self.runs.last().filter(|run| run.state.active())
+    }
+
+    pub fn instruction_changes<'a>(
+        &'a self,
+        message: &'a Message,
+    ) -> impl Iterator<Item = &'a crate::files::InstructionChange> {
+        self.project_instructions
+            .iter()
+            .filter(move |base| base.recovered_at.as_ref() == Some(&message.id))
+            .flat_map(|base| &base.recovered)
+            .chain(
+                message
+                    .blocks
+                    .iter()
+                    .filter_map(|block| match &block.content {
+                        BlockContent::Tool {
+                            state: ToolState::Ok,
+                            metadata: Some(metadata),
+                            ..
+                        } => Some(&metadata.instruction_changes),
+                        _ => None,
+                    })
+                    .flatten(),
+            )
     }
 
     pub fn summary(&self) -> SessionSummary {

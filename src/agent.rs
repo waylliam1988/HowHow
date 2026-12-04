@@ -80,7 +80,14 @@ async fn start_run_inner(
     // Verify once at admission; all later requests keep this captured selection.
     connection = crate::experience::capture(&app, connection, capability).await?;
     let vision_enabled = connection.vision.unwrap_or(profile_images);
+    let instruction_source = owner.project_instructions.is_none().then(|| owner.clone());
     drop(owner);
+    let instructions = if let Some(source) = instruction_source {
+        let anchor = id.clone();
+        Some(tokio::task::spawn_blocking(move || capture_instructions(&source, anchor)).await??)
+    } else {
+        None
+    };
     let mut projects = app.projects.lock().await;
     let mut owner = handle.owner.lock().await;
     if let Some(message) = owner.messages.iter().find(|message| message.id == id) {
@@ -123,6 +130,9 @@ async fn start_run_inner(
     }
     let run_id = session::RunId::new();
     let mut next = owner.clone();
+    if next.project_instructions.is_none() {
+        next.project_instructions = instructions;
+    }
     if next.experience.permission.is_none() {
         next.experience.permission = Some(settings.permission);
     }
@@ -210,11 +220,11 @@ async fn check_cancel(cancel: &CancellationToken) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) async fn instructions(handle: &session::SessionHandle) -> anyhow::Result<String> {
-    let owner = handle.owner.lock().await;
-    let project = owner.project.clone();
-    let references = owner.read_references.clone();
-    let observed: Vec<String> = owner
+fn capture_instructions(
+    source: &session::Session,
+    anchor: session::MessageId,
+) -> anyhow::Result<session::ProjectInstructions> {
+    let observed = source
         .messages
         .iter()
         .flat_map(|message| message.blocks.iter())
@@ -225,15 +235,25 @@ pub(crate) async fn instructions(handle: &session::SessionHandle) -> anyhow::Res
             _ => None,
         })
         .flatten()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    drop(owner);
-    tokio::task::spawn_blocking(move || {
-        files::current_instructions(&project, &references, &observed)
+        .map(String::as_str)
+        .filter(|path| *path != "AGENTS.md")
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut recovered = Vec::new();
+    for path in observed {
+        if let Some(content) = files::read_instruction(&source.project, path)? {
+            recovered.push(files::InstructionChange {
+                path: files::canonical_relative(&source.project, path)?,
+                content: Some(content),
+            });
+        }
+    }
+    recovered.sort_by(|left, right| left.path.cmp(&right.path));
+    recovered.dedup_by(|left, right| left.path == right.path);
+    Ok(session::ProjectInstructions {
+        root: files::read_instruction(&source.project, "AGENTS.md")?,
+        recovered_at: (!recovered.is_empty()).then_some(anchor),
+        recovered,
     })
-    .await?
 }
 
 fn same_context(left: &session::Session, right: &session::Session) -> bool {
@@ -252,11 +272,20 @@ async fn drive_run(
     run_id: &session::RunId,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
-    let (session_id, connection, vision_enabled) = {
+    let (session_id, connection, vision_enabled, root_instructions) = {
         let mut owner = handle.owner.lock().await;
         let session_id = owner.id.clone();
+        let root_instructions = owner
+            .project_instructions
+            .as_ref()
+            .and_then(|base| base.root.clone());
         let run = owner.active_run_mut(run_id)?;
-        (session_id, run.connection.clone(), run.vision_enabled)
+        (
+            session_id,
+            run.connection.clone(),
+            run.vision_enabled,
+            root_instructions,
+        )
     };
     let shell_guidance = shell::guidance(&app.shell);
     let image_directory = vision_enabled.then(|| crate::image_resize::directory(&app.data_dir));
@@ -271,14 +300,13 @@ async fn drive_run(
             ErrorCode::RunStepLimit,
             "本轮已达到 256 次模型请求，已停止继续空转；历史和未发送输入保留，请检查结果后继续",
         )?;
-        let instructions = instructions(handle).await?;
         let maintenance = ContextMaintenance {
             app,
             connection: &connection,
             run_id,
             session_id: &session_id,
             step,
-            instructions: &instructions,
+            instructions: root_instructions.as_deref().unwrap_or_default(),
             shell_guidance: &shell_guidance,
             image_directory: image_directory.as_deref(),
             cancel,

@@ -312,6 +312,13 @@ pub fn decode_tool_args(
     Ok((request, repairs))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionChange {
+    pub path: String,
+    /// None means this exact, checked path was absent.
+    pub content: Option<std::sync::Arc<str>>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolMetadata {
@@ -323,6 +330,8 @@ pub struct ToolMetadata {
     pub shell: Option<crate::shell::ShellSpec>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub instruction_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub instruction_changes: Vec<InstructionChange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<crate::image_resize::ModelImage>,
 }
@@ -333,16 +342,24 @@ impl ToolMetadata {
             && self.command_id.is_none()
             && self.shell.is_none()
             && self.instruction_paths.is_empty()
+            && self.instruction_changes.is_empty()
             && self.image.is_none()
     }
 
-    pub(crate) fn take_instructions(&mut self, result: &mut serde_json::Map<String, Value>) {
-        if let Some(Value::Array(rows)) = result.remove("instructions") {
+    fn take_instructions(
+        &mut self,
+        result: &mut serde_json::Map<String, Value>,
+    ) -> anyhow::Result<()> {
+        if let Some(rows) = result.remove("instructions") {
+            self.instruction_changes = serde_json::from_value(rows)?;
             self.instruction_paths.extend(
-                rows.iter()
-                    .filter_map(|row| row["path"].as_str().map(str::to_owned)),
+                self.instruction_changes
+                    .iter()
+                    .filter(|observation| observation.content.is_some())
+                    .map(|observation| observation.path.clone()),
             );
         }
+        Ok(())
     }
 }
 
@@ -383,6 +400,7 @@ pub fn execute(
                     "original_width":image.original_width, "original_height":image.original_height,
                 }));
                 execution.metadata.image = Some(image.save(directory)?);
+                // Image reads do not discover directory instructions.
                 return Ok(execution);
             }
             let (result, reference) = tools::read_lines_from_bytes(root, run_id, &request, &bytes)?;
@@ -410,7 +428,7 @@ pub fn execute(
     };
     let mut metadata = ToolMetadata::default();
     if let Some(object) = result.as_object_mut() {
-        metadata.take_instructions(object);
+        metadata.take_instructions(object)?;
     }
     Ok(ToolExecution {
         result,

@@ -175,7 +175,13 @@ fn file_limit() -> usize {
 
 async fn context_info(State(app): State<Arc<Application>>, Path(id): Path<String>) -> ApiResult {
     let owner = app.session(&id).await?.owner.lock().await.clone();
-    let instructions = crate::agent::instructions(app.session(&id).await?.as_ref()).await?;
+    let instructions = if let Some(base) = &owner.project_instructions {
+        base.root.clone()
+    } else {
+        let project = owner.project.clone();
+        tokio::task::spawn_blocking(move || crate::files::read_instruction(&project, "AGENTS.md"))
+            .await??
+    };
     let image_directory = crate::image_resize::directory(&app.data_dir);
     let vision = owner
         .runs
@@ -188,7 +194,7 @@ async fn context_info(State(app): State<Arc<Application>>, Path(id): Path<String
             .last()
             .map(|run| run.id.clone())
             .unwrap_or_else(session::RunId::new),
-        &instructions,
+        instructions.as_deref().unwrap_or_default(),
         &crate::shell::guidance(&app.shell),
         false,
         vision,

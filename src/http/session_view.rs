@@ -2,10 +2,38 @@ use crate::session;
 use serde::Deserialize;
 
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::sync::Arc;
+
+pub(super) fn public_message(message: &session::Message) -> Cow<'_, session::Message> {
+    if !message.blocks.iter().any(|block| matches!(&block.content,
+        session::BlockContent::Tool { metadata: Some(metadata), .. } if !metadata.instruction_changes.is_empty()))
+    {
+        return Cow::Borrowed(message);
+    }
+    let mut public = message.clone();
+    for block in public.blocks_mut() {
+        if let session::BlockContent::Tool { metadata, .. } = &mut block.content
+            && let Some(value) = metadata
+        {
+            value.instruction_changes.clear();
+            if value.is_empty() {
+                *metadata = None;
+            }
+        }
+    }
+    Cow::Owned(public)
+}
+
 pub(crate) fn session_view(session: &session::Session) -> Value {
     // Never serialize large private context bodies just to discard them afterward.
     let mut public = session.clone();
+    public.project_instructions = None;
+    for message in &mut public.messages {
+        if let Cow::Owned(sanitized) = public_message(message) {
+            *message = sanitized;
+        }
+    }
     for file in &mut public.experience.attachments {
         file.text = Arc::from("");
         file.stored_path.clear();

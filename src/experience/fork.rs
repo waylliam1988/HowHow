@@ -136,6 +136,15 @@ async fn fork(
         true
     });
     child.projection.last_attempt = context::CompactionAttempt::None;
+    child.project_instructions = source.project_instructions;
+    if let Some(base) = &mut child.project_instructions
+        && let Some(anchor) = base.recovered_at.take()
+    {
+        base.recovered_at = message_ids.get(&anchor.0).cloned();
+        if base.recovered_at.is_none() {
+            base.recovered.clear();
+        }
+    }
     app.store.save(&child).await?;
     app.index_session(&child).await;
     let result = crate::http::session_view(&child);

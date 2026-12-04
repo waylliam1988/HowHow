@@ -2,6 +2,7 @@ use super::check_cancel;
 use crate::errors::ErrorCode;
 use crate::{application::Application, files, session, shell};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 pub(super) struct ToolBatch {
@@ -84,16 +85,24 @@ pub(super) async fn execute_tool_batch(
     read_progress: &mut ReadProgress,
 ) -> anyhow::Result<()> {
     let message_id = &batch.message_id;
-    let blocks = handle
-        .owner
-        .lock()
-        .await
-        .messages
-        .iter()
-        .find(|message| message.id == *message_id)
-        .ok_or_else(|| crate::errors::error(ErrorCode::MessageNotFound, "MessageNotFound"))?
-        .blocks
-        .clone();
+    let (blocks, mut instructions) = {
+        let owner = handle.owner.lock().await;
+        let blocks = owner
+            .messages
+            .iter()
+            .find(|message| message.id == *message_id)
+            .ok_or_else(|| crate::errors::error(ErrorCode::MessageNotFound, "MessageNotFound"))?
+            .blocks
+            .clone();
+        let instructions = owner
+            .messages
+            .iter()
+            .filter(|message| message.included())
+            .flat_map(|message| owner.instruction_changes(message))
+            .map(|change| (change.path.clone(), change.content.clone()))
+            .collect::<BTreeMap<_, _>>();
+        (blocks, instructions)
+    };
     let mut repeated_tool_failure = None;
     for block in blocks.iter().cloned() {
         let session::BlockContent::Tool {
@@ -242,6 +251,19 @@ pub(super) async fn execute_tool_batch(
                     *previous_failure = FailureStreak::None;
                     session::ToolState::Ok
                 };
+                if state == session::ToolState::Ok {
+                    execution.metadata.instruction_changes.retain(|change| {
+                        if instructions.get(&change.path).and_then(Option::as_ref)
+                            == change.content.as_ref()
+                        {
+                            return false;
+                        }
+                        instructions.insert(change.path.clone(), change.content.clone());
+                        true
+                    });
+                } else {
+                    execution.metadata.instruction_changes.clear();
+                }
                 (execution.result, execution.metadata, state)
             }
             Err(error) => {

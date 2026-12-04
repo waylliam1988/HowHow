@@ -106,6 +106,10 @@ impl ContextMaintenance<'_> {
             let messages = system
                 .iter()
                 .cloned()
+                .chain(context::omitted_instruction_message(
+                    session,
+                    &spans[..middle],
+                ))
                 .chain(
                     spans[middle..]
                         .iter()
@@ -422,7 +426,11 @@ pub(super) async fn prepare_request_context(
         .collect();
     let minimum = provider::request(
         maintenance.connection,
-        fixed.clone(),
+        fixed
+            .iter()
+            .cloned()
+            .chain(context::current_instruction_message(&source))
+            .collect(),
         provider::ToolSet::for_session(&source).with_vision(maintenance.image_directory.is_some()),
     );
     let minimum = measured_budget(

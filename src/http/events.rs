@@ -1,7 +1,7 @@
 use super::{
     HttpError,
     navigation::{navigation_view, session_summaries},
-    session_view::{HistoryQuery, history_view, session_view},
+    session_view::{HistoryQuery, history_view, public_message, session_view},
 };
 use crate::{application::Application, session};
 use axum::{
@@ -55,7 +55,7 @@ fn session_patch(
                 .get(*index)
                 .is_none_or(|old| !old.same_revision(message))
         })
-        .map(|(index, message)| json!({"index":index-offset,"message":message}))
+        .map(|(index, message)| json!({"index":index-offset,"message":public_message(message)}))
         .collect();
     let mut metadata = current.clone();
     metadata.messages.clear();
@@ -158,6 +158,56 @@ mod tests {
             .cloned()
             .unwrap_or_else(|| json!(before.summary()));
         assert_eq!(summary, json!(after.summary()));
+    }
+
+    #[test]
+    fn snapshots_and_patches_keep_instruction_bodies_private() {
+        let before = session::Session::new("project".into());
+        let mut after = before.clone();
+        after.project_instructions = Some(session::ProjectInstructions {
+            root: Some("PRIVATE_ROOT_RULE".into()),
+            recovered_at: None,
+            recovered: Vec::new(),
+        });
+        let mut message = session::Message::user(
+            session::MessageId::new(),
+            session::RunId::new(),
+            String::new(),
+            false,
+        );
+        message.role = session::Role::Assistant;
+        message.blocks_mut()[0].content = session::BlockContent::Tool {
+            call_id: "instruction-tool".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+            state: session::ToolState::Ok,
+            result: Some(json!({"content":"public-code"})),
+            metadata: Some(Box::new(crate::files::ToolMetadata {
+                instruction_paths: vec!["src/AGENTS.md".into()],
+                instruction_changes: vec![crate::files::InstructionChange {
+                    path: "src/AGENTS.md".into(),
+                    content: Some("PRIVATE_CHILD_RULE".into()),
+                }],
+                ..Default::default()
+            })),
+            output_id: None,
+            timing: None,
+        };
+        after.messages.push(message);
+        let persisted = json!(after).to_string();
+        assert!(
+            persisted.contains("PRIVATE_ROOT_RULE") && persisted.contains("PRIVATE_CHILD_RULE")
+        );
+        for view in [
+            session_view(&after),
+            session_patch(&before, &after, 0, true),
+        ] {
+            let public = view.to_string();
+            assert!(public.contains("public-code") && public.contains("src/AGENTS.md"));
+            assert!(
+                !public.contains("PRIVATE_ROOT_RULE") && !public.contains("PRIVATE_CHILD_RULE")
+            );
+        }
     }
 
     #[test]

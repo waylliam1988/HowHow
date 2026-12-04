@@ -41,7 +41,7 @@ pub fn select_range(
             let size: usize = spans[start..index]
                 .iter()
                 .map(|span| {
-                    span.wire
+                    span.summary_wire()
                         .iter()
                         .map(|part| part.to_string().chars().count())
                         .sum::<usize>()
@@ -94,7 +94,7 @@ pub fn select_range(
     }
     let reduced: Vec<_> = selected
         .iter()
-        .flat_map(|span| span.wire.iter().cloned())
+        .flat_map(|span| span.summary_wire().iter().cloned())
         .map(|mut value| {
             if value["role"] == "tool"
                 && let Some(body) = value["content"].as_str()

@@ -22,12 +22,14 @@ fn tool_image_is_paired_reducible_and_uses_no_file_read_authority() -> anyhow::R
     let folder = tempfile::tempdir()?;
     let root = folder.path().canonicalize()?;
     let images = root.join("model-images");
-    let screenshot = folder.path().join("shot.png");
+    std::fs::create_dir(root.join("art"))?;
+    std::fs::write(root.join("art/AGENTS.md"), "IMAGE_ONLY_RULE")?;
+    let screenshot = root.join("art/shot.png");
     image::RgbImage::new(1920, 1080).save(&screenshot)?;
     assert!(crate::image_resize::supported_format(b"BMP notes\n").is_none());
     let request = || {
         ToolRequest::ReadFile(ReadRequest {
-            path: "shot.png".into(),
+            path: "art/shot.png".into(),
             offset: 1,
             limit: 2000,
         })
@@ -41,11 +43,12 @@ fn tool_image_is_paired_reducible_and_uses_no_file_read_authority() -> anyhow::R
     );
     let result = files::execute(&root, &run, request(), Some(&images))?;
     assert!(result.references.is_empty());
+    assert!(result.metadata.instruction_changes.is_empty());
     assert_eq!(result.result["width"], 1568);
     assert_eq!(result.result["height"], 882);
     assert_eq!(result.result["original_width"], 1920);
 
-    let mut message = mutation_message(&run, "read_file", "ok", "shot.png");
+    let mut message = mutation_message(&run, "read_file", "ok", "art/shot.png");
     if let session::BlockContent::Tool {
         result: receipt,
         metadata,
@@ -57,6 +60,21 @@ fn tool_image_is_paired_reducible_and_uses_no_file_read_authority() -> anyhow::R
         *metadata = Some(Box::new(result.metadata));
         *output_id = Some("shot-output".into());
     }
+    let mut scoped_read = mutation_message(&run, "read_file", "ok", "src/main.rs");
+    if let session::BlockContent::Tool {
+        metadata, call_id, ..
+    } = &mut scoped_read.blocks_mut()[0].content
+    {
+        *call_id = "source-read".into();
+        *metadata = Some(Box::new(files::ToolMetadata {
+            instruction_changes: vec![files::InstructionChange {
+                path: "src/AGENTS.md".into(),
+                content: Some("MIXED_BATCH_RULE".into()),
+            }],
+            ..Default::default()
+        }));
+    }
+    message.blocks_mut().push(scoped_read.blocks[0].clone());
     data.messages.push(message);
     data.messages.push(session::Message::user(
         session::MessageId::new(),
@@ -83,8 +101,26 @@ fn tool_image_is_paired_reducible_and_uses_no_file_read_authority() -> anyhow::R
     );
     let rows = body["messages"].as_array().expect("messages");
     assert_eq!(rows[2]["role"], "tool");
-    assert!(has_images(&rows[3]));
-    assert_eq!(rows[3]["content"][2]["text"], "Look at the button");
+    assert_eq!(rows[3]["tool_call_id"], "source-read");
+    assert!(has_images(&rows[4]));
+    assert!(
+        rows[4]["content"][2]["text"]
+            .as_str()
+            .expect("instruction")
+            .contains("MIXED_BATCH_RULE")
+    );
+    assert_eq!(rows[4]["content"][3]["text"], "Look at the button");
+    let anthropic = crate::anthropic::request(&body);
+    let parts = &anthropic["messages"][1]["content"];
+    assert_eq!(parts[0]["type"], "tool_result");
+    assert_eq!(parts[1]["tool_use_id"], "source-read");
+    assert_eq!(parts[3]["type"], "image");
+    assert!(
+        parts[4]["text"]
+            .as_str()
+            .expect("instruction")
+            .contains("MIXED_BATCH_RULE")
+    );
     assert!(!has_images(&json!(build_messages(
         &data, &run, "", "", true, None
     ))));
@@ -170,6 +206,63 @@ fn validate_and_commit(
     );
     apply_measured_compaction(&mut candidate, &before, &after)?;
     *session = candidate;
+    Ok(())
+}
+
+#[test]
+fn checkpoint_replays_only_its_latest_instruction_version_outside_summary() -> anyhow::Result<()> {
+    let (mut data, run, _) = fixture();
+    for (index, content) in [
+        (1, Some("version-one")),
+        (2, Some("version-two")),
+        (3, None),
+    ] {
+        let session::BlockContent::Tool { metadata, .. } =
+            &mut data.messages[index].blocks_mut()[0].content
+        else {
+            panic!("fixture tool");
+        };
+        metadata
+            .get_or_insert_with(Default::default)
+            .instruction_changes
+            .push(crate::files::InstructionChange {
+                path: "src/AGENTS.md".into(),
+                content: content.map(Into::into),
+            });
+    }
+    let spans = closed_spans(&data, None);
+    let selection = select_range(&data, &spans, 3, false).expect("selection");
+    assert_eq!(
+        selection.ids,
+        vec![data.messages[1].id.clone(), data.messages[2].id.clone()]
+    );
+    assert!(!selection.source.contains("version-one") && !selection.source.contains("version-two"));
+    stage_summary(
+        &mut data,
+        &run,
+        &selection,
+        &summary("Reviewed files.", "stop"),
+    )?;
+
+    let spans = closed_spans(&data, None);
+    let checkpoint = spans
+        .iter()
+        .find(|span| span.checkpoint.is_some())
+        .expect("checkpoint span");
+    let wire = build_messages(&data, &run, "", "", false, None);
+    let snapshot = &checkpoint.wire[1];
+    assert_eq!(snapshot["role"], "user");
+    assert!(
+        snapshot["content"]
+            .as_str()
+            .expect("snapshot")
+            .contains("version-two")
+    );
+    assert_eq!(wire.iter().filter(|value| *value == snapshot).count(), 1);
+    let serialized = serde_json::to_string(&wire)?;
+    assert!(!serialized.contains("version-one"));
+    assert!(serialized.find("version-two") < serialized.find("已移除"));
+    assert!(current_instruction_message(&data).is_none());
     Ok(())
 }
 

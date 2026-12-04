@@ -1,3 +1,4 @@
+use super::session_view::public_message;
 use super::{HttpError, session_view};
 use crate::{application::Application, session};
 use axum::{
@@ -52,7 +53,10 @@ fn write_session_archive(
     serde_json::to_writer(&mut zip, &json!({"type":"session","data":metadata}))?;
     zip.write_all(b"\n")?;
     for message in &session.messages {
-        serde_json::to_writer(&mut zip, &json!({"type":"message","data":message}))?;
+        serde_json::to_writer(
+            &mut zip,
+            &json!({"type":"message","data":public_message(message)}),
+        )?;
         zip.write_all(b"\n")?;
     }
     for attachment in &session.experience.attachments {

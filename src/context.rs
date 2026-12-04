@@ -13,6 +13,7 @@ pub use compaction::{
     CompactionSelection, apply_measured_compaction, select_range, stage_summary, summary_request,
 };
 pub use projection::{build_messages, closed_spans, project_messages, reduce_old_outputs};
+pub(crate) use projection::{current_instruction_message, omitted_instruction_message};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

@@ -392,63 +392,48 @@ pub fn instructions_for(root: &Path, relative: &str) -> anyhow::Result<Value> {
     } else {
         path.parent().unwrap_or(root).to_owned()
     };
+    let directory = directory.canonicalize()?;
     let mut ancestors = directory
         .ancestors()
-        .take_while(|path| path.starts_with(root))
+        .take_while(|path| *path != root && path.starts_with(root))
         .collect::<Vec<_>>();
     ancestors.reverse();
     let mut instructions = Vec::new();
     for directory in ancestors {
-        let path = directory.join("AGENTS.md");
-        if path.exists() {
-            let relative = path
-                .strip_prefix(root)?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let checked = resolve_path(root, &relative)?;
-            let bytes = read_bytes(&checked)?;
-            crate::errors::require(
-                bytes.len() <= 64 * 1024,
-                ErrorCode::InstructionsTooLarge,
-                format!("{relative} 超过 64 KiB"),
-            )?;
-            instructions.push(json!({"path":relative,"content":String::from_utf8(bytes)?}));
-        }
+        let path = directory
+            .join("AGENTS.md")
+            .strip_prefix(root)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        // An absent observation applies only to this checked ancestor.
+        let content = read_instruction(root, &path)?;
+        instructions.push(InstructionChange { path, content });
     }
     Ok(json!(instructions))
 }
 
-pub fn current_instructions(
+pub fn read_instruction(
     root: &Path,
-    references: &[ReadReference],
-    observed: &[String],
-) -> anyhow::Result<String> {
-    let mut seen = BTreeSet::new();
-    let mut result = String::new();
-    let paths: BTreeSet<_> = std::iter::once(".")
-        .chain(
-            references
-                .iter()
-                .filter(|reference| reference.source == ReadSource::Read)
-                .map(|reference| reference.path.as_str()),
-        )
-        .chain(observed.iter().map(String::as_str))
-        .collect();
-    for path in paths {
-        let instructions = instructions_for(root, path)?;
-        if let Some(items) = instructions.as_array() {
-            for item in items {
-                let name = item["path"].as_str().unwrap_or("");
-                if seen.insert(name.to_owned()) {
-                    result.push_str(&format!(
-                        "\n\n项目指令（作用范围为对应目录）：{name}\n{}",
-                        item["content"].as_str().unwrap_or("")
-                    ));
-                }
-            }
-        }
-    }
-    Ok(result)
+    relative: &str,
+) -> anyhow::Result<Option<std::sync::Arc<str>>> {
+    let checked = resolve_path(root, relative)?;
+    let metadata = match std::fs::symlink_metadata(&checked) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    crate::errors::require(
+        !is_link(&checked, &metadata)?,
+        ErrorCode::LinkRejected,
+        "不通过链接或 junction 访问项目指令",
+    )?;
+    let bytes = read_bytes_with_metadata(&checked, &metadata)?;
+    crate::errors::require(
+        bytes.len() <= 64 * 1024,
+        ErrorCode::InstructionsTooLarge,
+        format!("{relative} 超过 64 KiB"),
+    )?;
+    Ok(Some(String::from_utf8(bytes)?.into()))
 }
 
 pub fn output_page(content: &str, request: &OutputRequest) -> anyhow::Result<Value> {

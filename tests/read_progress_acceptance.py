@@ -47,6 +47,9 @@ class ReadModel(MockModel):
                 calls = [('grep', {'path': 'src/b.rs', 'pattern': 'call(a, b)'})]
             elif number == 4:
                 calls = [('grep', {'path': 'src/b.rs', 'pattern': 'call(a, b)', 'regex': False})]
+        elif f.mode == 'instruction-replay':
+            if number <= len(f.instruction_calls):
+                calls = [f.instruction_calls[number - 1]]
         elif f.mode == 'repeat':
             calls = [('read_file', {'path': 'sample.py'})]
         elif f.mode == 'batch_progress':
@@ -108,12 +111,14 @@ def reads():
                                      + result['content'] + '\n\n[续读：同一路径，offset=172，limit=80]')
                 assert 'read_scope' not in forwarded and 'read_scope' in result
                 assert f.requests[-1]['messages'][0]['content'].count('ROOT_RULE') == 1
-                assert f.requests[-1]['messages'][0]['content'].count('CHILD_RULE') == 1
+                assert 'CHILD_RULE' not in f.requests[-1]['messages'][0]['content']
+                assert sum(m['content'].count('CHILD_RULE') for m in f.requests[-1]['messages']
+                           if m['role'] == 'user') == 1
                 for request in f.requests:
                     for m in request['messages']:
                         if m['role'] == 'tool':
                             assert 'ROOT_RULE' not in m['content'] and 'CHILD_RULE' not in m['content']
-                assert tools[1]['metadata']['instruction_paths'] == ['AGENTS.md', 'src/AGENTS.md']
+                assert tools[1]['metadata']['instruction_paths'] == ['src/AGENTS.md']
                 preview = f.client.call(f'/api/sessions/{f.sid}/file', {'path': 'src/context.rs', 'offset': 0, 'limit': 80})
                 assert len(preview['content'].encode()) == 80 and 'read_reference' not in preview
                 reports.append({'case': mode, 'tools': len(tools), 'lines': [92, 171], 'instructions_once': True})
@@ -150,6 +155,116 @@ def reads():
         finally:
             f.close()
     return reports
+
+
+def instruction_snapshots():
+    f = MutationFixture(mode='instruction-replay', model_handler=ReadModel, port=47845)
+    try:
+        for directory in ('src', 'other'):
+            (f.project/directory).mkdir()
+        root = f.project/'AGENTS.md'
+        child = f.project/'src/AGENTS.md'
+        root.write_text('BEFORE_FIRST_RUN', encoding='utf-8')
+        f.client.call(f'/api/sessions/{f.sid}/context')
+        root.write_text('ROOT_FIRST', encoding='utf-8')
+        child.write_text('CHILD_FIRST', encoding='utf-8')
+        for path in ('src/a.rs', 'src/b.rs', 'other/a.rs'):
+            (f.project/path).write_text('const TARGET: i32 = 4;', encoding='utf-8')
+
+        def run(calls):
+            f.requests.clear()
+            f.instruction_calls = calls
+            f.start()
+            result = f.client.wait_finished(f.sid)
+            assert result['runs'][-1]['state']['outcome'] == 'completed', result['runs'][-1]
+            assert len(f.requests) == len(calls) + 1
+            for request in f.requests:
+                assert 'ROOT_FIRST' in request['messages'][0]['content']
+                assert 'ROOT_EDITED' not in request['messages'][0]['content']
+                assert 'CHILD_FIRST' not in request['messages'][0]['content']
+            assert all(marker not in json.dumps(result) for marker in
+                       ('ROOT_FIRST', 'CHILD_FIRST', 'CHILD_EDITED', 'instruction_changes'))
+            return result
+
+        first_turn = run([('read_file', {'path': 'src/a.rs'}), ('read_file', {'path': 'src/b.rs'})])
+        first_wire, discovered, continued = [request['messages'] for request in f.requests]
+        assert discovered[:len(first_wire)] == first_wire
+        assert continued[:len(discovered)] == discovered
+        assert discovered[-2]['role'] == 'tool' and discovered[-1]['role'] == 'user'
+        assert 'CHILD_FIRST' in discovered[-1]['content']
+        assert json.dumps(continued).count('CHILD_FIRST') == 1
+        old_boundary = first_turn['runs'][-1]['final_message_id']
+        f.stop()
+        root.write_text('ROOT_EDITED', encoding='utf-8')
+        child.write_text('CHILD_EDITED', encoding='utf-8')
+        f.launch()
+        run([('glob', {'path': 'other', 'pattern': '*'}), ('read_file', {'path': 'src/a.rs'})])
+        messages = [request['messages'] for request in f.requests]
+        assert messages[0][:len(continued)] == continued
+        assert 'CHILD_EDITED' not in json.dumps(messages[1])
+        assert 'CHILD_EDITED' in messages[2][-1]['content']
+
+        parent = f.sid
+        f.sid = f.client.call(f'/api/sessions/{parent}/fork', {'message_id': old_boundary})['id']
+        run([])
+        branch = f.requests[0]['messages']
+        assert 'CHILD_FIRST' in json.dumps(branch) and 'CHILD_EDITED' not in json.dumps(branch)
+        f.sid = parent
+        child.unlink()
+        run([('glob', {'path': 'other', 'pattern': '*'}), ('grep', {'path': 'src', 'pattern': 'TARGET'})])
+        assert '已移除' not in f.requests[1]['messages'][-1]['content']
+        assert 'src/AGENTS.md 已移除' in f.requests[-1]['messages'][-1]['content']
+        return {'append_only': True, 'restart_replays_original': True, 'fork': True,
+                'scoped_removal': True, 'private_bodies': True}
+    finally:
+        f.close()
+
+
+def legacy_instructions():
+    f = MutationFixture(mode='instruction-replay', model_handler=ReadModel, port=47845)
+    try:
+        (f.project/'src').mkdir()
+        (f.project/'src/main.rs').write_text('fn main() {}', encoding='utf-8')
+        rule = f.project/'src/AGENTS.md'
+        rule.write_text('OLD_SNAPSHOT', encoding='utf-8')
+        f.instruction_calls = [('read_file', {'path': 'src/main.rs'})]
+        f.start()
+        assert f.client.wait_finished(f.sid)['runs'][-1]['state']['outcome'] == 'completed'
+        f.stop()
+        rule.write_text('RECOVERED_AT_UPGRADE', encoding='utf-8')
+        database = f.data/'howhow.sqlite3'
+        with closing(sqlite3.connect(database)) as db, db:
+            raw, = db.execute('SELECT document FROM sessions WHERE id=?', (f.sid,)).fetchone()
+            previous = json.loads(raw)
+            previous.pop('project_instructions')
+            db.execute('UPDATE sessions SET document=? WHERE id=?', (json.dumps(previous), f.sid))
+            rows = db.execute('SELECT position,document FROM messages WHERE session_id=? ORDER BY position',
+                              (f.sid,)).fetchall()
+            for position, raw in rows:
+                message = json.loads(raw)
+                for block in message['blocks']:
+                    if 'instruction_changes' in (block.get('metadata') or {}):
+                        block['metadata'].pop('instruction_changes')
+                        db.execute('UPDATE messages SET document=? WHERE session_id=? AND position=?',
+                                   (json.dumps(message), f.sid, position))
+            before = db.execute('SELECT document FROM messages WHERE session_id=? ORDER BY position',
+                                (f.sid,)).fetchall()
+        f.launch()
+        f.requests.clear()
+        f.instruction_calls = []
+        f.start()
+        assert f.client.wait_finished(f.sid)['runs'][-1]['state']['outcome'] == 'completed'
+        wire = f.requests[0]['messages']
+        assert 'RECOVERED_AT_UPGRADE' in wire[-1]['content']
+        assert 'RECOVERED_AT_UPGRADE' not in json.dumps(wire[:-1])
+        assert 'OLD_SNAPSHOT' not in json.dumps(wire)
+        with closing(sqlite3.connect(database)) as db:
+            after = db.execute('SELECT document FROM messages WHERE session_id=? ORDER BY position',
+                               (f.sid,)).fetchall()
+            assert after[:len(before)] == before
+        return {'recovered_at_new_turn': True, 'old_messages_unchanged': True}
+    finally:
+        f.close()
 
 
 def grep_options():
@@ -517,7 +632,9 @@ def browser_stops():
 
 
 def main():
-    result = {'reads': reads(), 'grep_options': grep_options(), 'summary_stop': summary_stop(),
+    result = {'reads': reads(), 'instruction_snapshots': instruction_snapshots(),
+        'legacy_instructions': legacy_instructions(),
+        'grep_options': grep_options(), 'summary_stop': summary_stop(),
         'serial_summary': [serial_summary(window) for window in (16384, 24576, 32768)],
         'idle_summary': serial_summary(32768, mode='idle'),
         'preserved_receipts': receipt_reduction(False),
