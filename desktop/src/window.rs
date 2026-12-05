@@ -1,7 +1,7 @@
 use anyhow::Context;
-use howhow::server::{Options, Server, ServerControl, parse_launch};
+use howhow::server::{Server, ServerControl, parse_launch};
 use include_dir::{Dir, include_dir};
-use std::{path::PathBuf, ptr::null, time::Duration};
+use std::{ptr::null, time::Duration};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -47,10 +47,9 @@ const FLUSH_DRAFT: &str = r#"
 "#;
 
 pub fn run() -> anyhow::Result<()> {
-    let Some(mut options) = parse_launch()? else {
+    let Some(options) = parse_launch()? else {
         return Ok(());
     };
-    configure_data(&mut options)?;
     let runtime = tokio::runtime::Runtime::new()?;
     let mut event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
     let mut server = runtime.block_on(Server::start(options, Some(embedded_asset)))?;
@@ -119,28 +118,6 @@ pub fn run() -> anyhow::Result<()> {
     drop(profile);
     control.shutdown();
     runtime.block_on(stopped)??;
-    Ok(())
-}
-
-fn configure_data(options: &mut Options) -> anyhow::Result<()> {
-    if options.data_dir.is_some() {
-        return Ok(());
-    }
-    let exe = std::env::current_exe()?;
-    let portable = exe
-        .parent()
-        .context("无法确定 HowHow 程序目录")?
-        .join("data");
-    let data = if portable.join("howhow.sqlite3").try_exists()? {
-        portable
-    } else {
-        PathBuf::from(
-            std::env::var_os("LOCALAPPDATA")
-                .context("无法定位用户数据目录，请用 --data-dir 指定可写目录。")?,
-        )
-        .join("HowHow")
-    };
-    options.data_dir = Some(data);
     Ok(())
 }
 

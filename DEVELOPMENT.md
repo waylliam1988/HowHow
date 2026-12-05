@@ -67,15 +67,29 @@ $env:RUSTFLAGS = '-C link-self-contained=yes'
 
 ### Windows 桌面版
 
-桌面入口位于 `desktop/`，与 CLI 共用服务和前端。发布构建使用 Windows MSVC 工具链与 Windows SDK。
+桌面入口位于 `desktop/`，与 CLI 共用服务和前端。用以下脚本生成 Windows x64 桌面版。Rust 工具链使用 `stable-x86_64-pc-windows-msvc`。
 
 ```powershell
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
-cargo +stable-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc -p howhow-desktop
-Copy-Item target/x86_64-pc-windows-msvc/release/howhow-desktop.exe target/HowHow.exe
+.\tools\build-desktop.ps1
 ```
 
-发布文件为 `target/HowHow.exe`，内嵌 `ui/` 并使用系统的 Microsoft Edge WebView2 Runtime。桌面版默认使用 `127.0.0.1:47831`，数据放在 `%LOCALAPPDATA%\HowHow`。如果 EXE 同级已有 `data/howhow.sqlite3`，则继续使用该目录。`--data-dir` 可显式指定位置，`--ui-dir ui` 可在开发时直接加载磁盘前端。
+脚本依次查找 `-ToolsDir`、`$env:HOWHOW_TOOLS_DIR` 和仓库根目录下的 `desktop-build/`。便携目录需要包含一份 `llvm-mingw-*` 和 `sdk\xwin` 下的 `crt` 与 `sdk`。`desktop-build/` 已加入 Git 忽略列表。找不到便携目录时，脚本使用系统已安装的 Visual Studio C++ Build Tools 和 Windows SDK。Cargo 依赖已缓存时可以加 `-Offline`。
+
+```powershell
+.\tools\build-desktop.ps1 -Offline
+```
+
+默认输出为 `release/HowHow.exe`。用 `-OutputDir` 可直接更新日常使用的 EXE。更新前请关闭桌面版。
+
+```powershell
+.\tools\build-desktop.ps1 -Offline -OutputDir D:\HowHowApp
+```
+
+桌面 EXE 内嵌 `ui/` 并使用系统的 Microsoft Edge WebView2 Runtime。默认监听 `127.0.0.1:47831`，首次启动时在 EXE 同级创建 `data/`，其中保存会话、附件、命令输出和 WebView2 数据。目录不可写时会显示错误，可用 `--data-dir` 指定可写的位置。从 Cargo 构建目录运行时，默认使用源码根目录的 `data/`。`--ui-dir ui` 可在开发时直接加载磁盘前端。
+
+如果旧版桌面数据在 `%LOCALAPPDATA%\HowHow`，退出旧版后可以将整个目录复制为新 EXE 同级的 `data/`，或用 `--data-dir` 显式指定原目录。若目标处已有数据，请先核对要接续哪一份历史，再复制。
+
+Cargo 的中间文件放在 `target/`，也可以用 `CARGO_TARGET_DIR` 指定空目录做全量构建。
 
 真实桌面验收需要交互式 Windows 桌面、WebView2、Python Playwright、`pywinauto` 和 `psutil`。在源码树之外只放一份 EXE 进行发布验收。
 

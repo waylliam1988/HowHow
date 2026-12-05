@@ -60,10 +60,9 @@ def free_port():
 def launch(exe, data, port, dev_ui):
     args = [str(exe), "--port", str(port)]
     env = os.environ.copy()
+    env["LOCALAPPDATA"] = str(data.parent / "local-app-data")
     if dev_ui:
         args += ["--ui-dir", str(dev_ui), "--data-dir", str(data)]
-    else:
-        env["LOCALAPPDATA"] = str(data.parent)
     proc = subprocess.Popen(args, cwd=exe.parent, env=env)
     try:
         hwnd = wait_for(lambda: visible_window(proc.pid), "native HowHow window")
@@ -103,13 +102,15 @@ def verify(exe, dev_ui):
             package = root / "发布 目录"
             package.mkdir()
             exe = Path(shutil.copy2(exe, package / "HowHow.exe"))
-        data = root / "profile" / "HowHow"
+        data = root / "profile" if dev_ui else exe.parent / "data"
         project = root / "空格 项目"
         project.mkdir()
         port = free_port()
         url = f"http://127.0.0.1:{port}"
         with launch(exe, data, port, dev_ui) as (proc, hwnd):
             assert (data / "howhow.sqlite3").is_file()
+            assert (data / "webview").is_dir()
+            assert not (data.parent / "local-app-data" / "HowHow").exists()
             client = Client(url)
             session = client.call("/api/sessions", {"project": str(project)})["id"]
             check_picker(proc, client, session, project)
