@@ -149,12 +149,15 @@ class ShellAcceptance(unittest.TestCase):
 
     def test_ps51_real_exit_stderr_and_utf8_log_paging_without_reexecution(self):
         legacy = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-        f = self.use([("Write-Output ('中文' * 7000)\n[Console]::Error.WriteLine('warning only')\nexit 7", '.', 10)], legacy)
+        script = ("Write-Output ('中文' * 7000)\n[Console]::Error.WriteLine('warning only')\n"
+                  "cmd.exe /d /c exit 7\nexit $LASTEXITCODE")
+        f = self.use([(script, '.', 10)], legacy)
         record = command(f, kind='awaiting_approval')
         decide(f, record)
         final = f.client.wait_finished(f.sid)
         result = final['commands'][0]
         self.assertEqual(result['state']['outcome'], {'kind': 'exited', 'code': 7})
+        self.assertIn('exit $LASTEXITCODE', f.requests[0]['messages'][0]['content'])
         self.assertIn('warning only', result['output']['stderr_tail'])
         self.assertFalse(result['output']['encoding_loss'])
         args = {'output_id': record['output_id'], 'offset': 0, 'limit': 999}
