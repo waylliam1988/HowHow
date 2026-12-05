@@ -1,8 +1,11 @@
 """Stage-three HTTP checks with real PowerShell, approval races and owned descendants."""
 
 import base64
+import ctypes
 import json
 import os
+import shutil
+import sys
 import time
 import unittest
 import uuid
@@ -166,6 +169,31 @@ class ShellAcceptance(unittest.TestCase):
         self.assertEqual(log.encode('utf-8'), (f.data / 'outputs' / f"{record['id']}.log").read_bytes())
         self.assertEqual(len(log.encode('utf-8')), result['output']['saved_bytes'])
         self.assertEqual(len(f.requests), 2)
+
+    def test_native_python_stdout_accepts_unicode_and_preserves_mixed_windows_output(self):
+        powershell = shutil.which('pwsh')
+        mixed = powershell and ctypes.windll.kernel32.GetACP() == 936
+        executable = sys.executable.replace("'", "''")
+        script = f"Write-Output 'PowerShell 中文'\n& '{executable}' -B probe.py"
+        f = self.use([(script, '.', 10)], powershell)
+        probe = "import sys\nprint(chr(0x2713), chr(0x1f680), flush=True)\n"
+        if mixed:
+            probe += "sys.stdout.buffer.write(bytes.fromhex('cfb5cdb3d5d20a'))\n"
+        (f.project / 'probe.py').write_text(probe, encoding='ascii')
+        record = command(f, kind='awaiting_approval')
+        decide(f, record)
+        result = f.client.wait_finished(f.sid)['commands'][0]
+        self.assertEqual(result['state']['outcome'], {'kind': 'exited', 'code': 0})
+        page = f.client.call(f'/api/sessions/{f.sid}/outputs', {'output_id': record['output_id']})
+        self.assertIn('PowerShell 中文', page['content'])
+        self.assertIn('✓ 🚀', page['content'])
+        if mixed:
+            self.assertIn('系统找', page['content'])
+        self.assertFalse(result['output']['encoding_loss'])
+        receipt = next(m['content'] for m in f.requests[-1]['messages'] if m.get('role') == 'tool')
+        self.assertIn('✓ 🚀', receipt)
+        if mixed:
+            self.assertIn('系统找', receipt)
 
     def test_failed_command_previews_both_ends_and_recovers_the_middle(self):
         f = fixture([("Write-Output 'head sentinel'\nWrite-Output ('x' * 4000)\n"

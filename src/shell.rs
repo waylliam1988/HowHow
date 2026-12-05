@@ -145,6 +145,9 @@ pub fn build_invocation(shell: &ShellSpec, script: &str, cwd: &Path) -> Command 
             &encoded,
         ])
         .current_dir(cwd);
+    if std::env::var_os("PYTHONIOENCODING").is_none() {
+        command.env("PYTHONIOENCODING", "utf-8");
+    }
     command
 }
 

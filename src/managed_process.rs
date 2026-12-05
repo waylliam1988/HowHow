@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TAIL_BYTES: usize = 8192;
+const LINE_BUFFER_BYTES: usize = 8192;
 pub(crate) const PREVIEW_HEAD_BYTES: usize = 2048;
 pub(crate) const PREVIEW_TAIL_BYTES: usize = MAX_TAIL_BYTES - PREVIEW_HEAD_BYTES;
 
@@ -63,24 +64,135 @@ fn tail_push(tail: &mut String, text: &str) {
     }
 }
 
+#[cfg(windows)]
+fn legacy_output_encoding() -> Option<&'static encoding_rs::Encoding> {
+    use windows_sys::Win32::Globalization::GetACP;
+
+    let code_page = unsafe { GetACP() };
+    match code_page {
+        65001 => None,
+        932 => Some(encoding_rs::SHIFT_JIS),
+        936 => Some(encoding_rs::GBK),
+        949 => Some(encoding_rs::EUC_KR),
+        950 => Some(encoding_rs::BIG5),
+        _ => encoding_rs::Encoding::for_label(format!("windows-{code_page}").as_bytes()),
+    }
+}
+
+#[cfg(not(windows))]
+fn legacy_output_encoding() -> Option<&'static encoding_rs::Encoding> {
+    None
+}
+
+fn decode_output(
+    decoder: &mut encoding_rs::Decoder,
+    bytes: &[u8],
+    text: &mut String,
+    end: bool,
+) -> anyhow::Result<bool> {
+    // decode_to_string writes into spare capacity and does not grow the string.
+    text.reserve(bytes.len() * 3 + 16);
+    let (_, consumed, loss) = decoder.decode_to_string(bytes, text, end);
+    crate::errors::require(
+        consumed == bytes.len(),
+        ErrorCode::OutputDecodeFailed,
+        "OutputDecodeFailed",
+    )?;
+    Ok(loss)
+}
+
+struct OutputLines {
+    fallback: &'static encoding_rs::Encoding,
+    pending: Vec<u8>,
+    long_line: Option<encoding_rs::Decoder>,
+}
+
+impl OutputLines {
+    fn new(fallback: &'static encoding_rs::Encoding) -> Self {
+        Self {
+            fallback,
+            pending: Vec::new(),
+            long_line: None,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8], text: &mut String, eof: bool) -> anyhow::Result<bool> {
+        let mut loss = false;
+        for mut part in bytes.split_inclusive(|byte| matches!(byte, b'\r' | b'\n')) {
+            let ends_line = part
+                .last()
+                .is_some_and(|byte| matches!(byte, b'\r' | b'\n'));
+            if self.long_line.is_none() {
+                if self.pending.is_empty() {
+                    let ascii = part.iter().take_while(|byte| byte.is_ascii()).count();
+                    text.push_str(std::str::from_utf8(&part[..ascii])?);
+                    part = &part[ascii..];
+                }
+                let count = part.len().min(LINE_BUFFER_BYTES - self.pending.len());
+                self.pending.extend_from_slice(&part[..count]);
+                part = &part[count..];
+                if ends_line && part.is_empty() {
+                    loss |= self.finish_line(text);
+                } else if self.pending.len() == LINE_BUFFER_BYTES {
+                    // Keep the same decoder for the rest of this long line, including incomplete
+                    // characters across the buffer limit and subsequent reads.
+                    let encoding = match std::str::from_utf8(&self.pending) {
+                        Err(error) if error.error_len().is_some() => self.fallback,
+                        _ => encoding_rs::UTF_8,
+                    };
+                    let mut decoder = encoding.new_decoder_without_bom_handling();
+                    loss |= decode_output(&mut decoder, &self.pending, text, false)?;
+                    self.pending.clear();
+                    self.long_line = Some(decoder);
+                }
+            }
+            if let Some(decoder) = &mut self.long_line {
+                loss |= decode_output(decoder, part, text, ends_line)?;
+                if ends_line {
+                    self.long_line = None;
+                }
+            }
+        }
+        if eof {
+            if let Some(mut decoder) = self.long_line.take() {
+                loss |= decode_output(&mut decoder, &[], text, true)?;
+            } else {
+                loss |= self.finish_line(text);
+            }
+        }
+        Ok(loss)
+    }
+
+    fn finish_line(&mut self, text: &mut String) -> bool {
+        let mut loss = false;
+        match std::str::from_utf8(&self.pending) {
+            Ok(line) => text.push_str(line),
+            Err(_) => {
+                let (line, replaced) = self.fallback.decode_without_bom_handling(&self.pending);
+                text.push_str(&line);
+                loss = replaced;
+            }
+        }
+        self.pending.clear();
+        loss
+    }
+}
+
 async fn drain(
     mut reader: impl AsyncRead + Unpin,
     pipe: Pipe,
     sender: mpsc::Sender<Chunk>,
 ) -> anyhow::Result<()> {
-    // Each pipe owns a decoder: a multibyte UTF-8 character may cross OS reads, never streams.
     let mut decoder = encoding_rs::UTF_8.new_decoder_without_bom_handling();
+    let mut lines = legacy_output_encoding().map(OutputLines::new);
     let mut buffer = [0u8; 8192];
     loop {
         let count = reader.read(&mut buffer).await?;
-        let mut text = String::with_capacity(count * 3 + 16);
-        let (_, consumed, encoding_loss) =
-            decoder.decode_to_string(&buffer[..count], &mut text, count == 0);
-        crate::errors::require(
-            consumed == count,
-            ErrorCode::OutputDecodeFailed,
-            "OutputDecodeFailed",
-        )?;
+        let mut text = String::with_capacity(count);
+        let encoding_loss = match &mut lines {
+            Some(lines) => lines.push(&buffer[..count], &mut text, count == 0)?,
+            None => decode_output(&mut decoder, &buffer[..count], &mut text, count == 0)?,
+        };
         if sender
             .send(Chunk {
                 pipe,
@@ -422,6 +534,45 @@ mod tests {
     use super::*;
     use crate::shell;
     use std::path::PathBuf;
+
+    #[test]
+    fn mixed_output_lines_keep_their_encoding_and_report_real_loss() -> anyhow::Result<()> {
+        let mut lines = OutputLines::new(encoding_rs::GBK);
+        let mut text = String::new();
+        assert!(!lines.push(b"prompt: ", &mut text, false)?);
+        assert_eq!(text, "prompt: ");
+        assert!(!lines.push("中文\r\n".as_bytes(), &mut text, false)?);
+        assert!(!lines.push(b"\xCF\xB5\xCD\xB3", &mut text, false)?);
+        assert!(!lines.push(b"\xD5", &mut text, false)?);
+        assert!(!lines.push(b"\xD2\r", &mut text, false)?);
+        assert_eq!(text, "prompt: 中文\r\n系统找\r");
+        assert!(!lines.push(b"\xCF", &mut text, false)?);
+        assert!(lines.push(b"", &mut text, true)?);
+        assert_eq!(text, "prompt: 中文\r\n系统找\r\u{fffd}");
+        Ok(())
+    }
+
+    #[test]
+    fn long_output_lines_keep_characters_split_at_the_limit() -> anyhow::Result<()> {
+        let unicode = "中".repeat(LINE_BUFFER_BYTES / 3 + 2);
+        let legacy_characters = LINE_BUFFER_BYTES / 2;
+        let mut gbk = b"\xD6\xD0a".to_vec();
+        gbk.extend(b"\xD6\xD0".repeat(legacy_characters));
+        for (bytes, expected) in [
+            (unicode.as_bytes(), unicode.clone()),
+            (&gbk[..], format!("中a{}", "中".repeat(legacy_characters))),
+        ] {
+            let mut lines = OutputLines::new(encoding_rs::GBK);
+            let mut text = String::new();
+            let (first, rest) = bytes.split_at(LINE_BUFFER_BYTES);
+            assert!(!lines.push(first, &mut text, false)?);
+            assert!(!lines.push(rest, &mut text, false)?);
+            assert!(!lines.push(b"\n", &mut text, false)?);
+            assert!(!lines.push("后续\n".as_bytes(), &mut text, true)?);
+            assert_eq!(text, format!("{expected}\n后续\n"));
+        }
+        Ok(())
+    }
 
     async fn execute(
         spec: &shell::ShellSpec,
