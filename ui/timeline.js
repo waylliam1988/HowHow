@@ -30,7 +30,7 @@ import { formDialog } from './dialogs.js';
 import { renderMessageAttachments } from './attachments.js';
 
 /** @param {{ text: string; }} block */
-import { toolDetails, matchLabels } from './tool-inspection.js';
+import { toolDetails } from './tool-inspection.js';
 export { renderToolInspection } from './tool-inspection.js';
 export { createScrollController } from './scroll-controller.js';
 /** @param {Block} block */
@@ -199,8 +199,11 @@ function createToolRow(onLayout, openTool, memoryKey) {
     const commandSuffix = block.command && state
       ? state.kind !== 'finished' ? commandLabels[state.kind] : state.outcome.kind === 'exited'
         ? `退出码 ${state.outcome.code ?? '未知'}` : commandTerminalProps(block.command).signal : '';
-    setText(suffix, commandSuffix || matchLabels(block.result)); suffix.hidden = !suffix.textContent;
     const change = block.metadata?.change;
+    const editStatus = block.name === 'edit' && wire.editStatus(block.result) ? block.result.status : undefined;
+    const editSuffix = editStatus === 'unchanged' ? '无变化'
+      : block.name === 'edit' && (editStatus === 'modified' || change) ? '已修改' : '';
+    setText(suffix, commandSuffix || editSuffix); suffix.hidden = !suffix.textContent;
     totals.replaceChildren(); totals.hidden = !change;
     if (change) totals.append(element('span', 'row-diffAdded', `+${change.added}`), document.createTextNode(' '), element('span', 'row-diffRemoved', `-${change.removed}`));
     const waiting = block.command?.state.kind === 'awaiting_approval';

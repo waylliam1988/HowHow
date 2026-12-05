@@ -241,6 +241,7 @@ export const toolDetails = shape({
   range: optional(fileRange), version: optional(string), file_bytes: optional(count), notice: optional(string),
   error: optional(either(string, userError)),
 });
+export const editStatus = shape({ status: choice('modified', 'unchanged') });
 export const editMatches = shape({ matches: array(either(
   shape({ kind: choice('exact', 'line_end_whitespace', 'full_content') }),
   shape({ kind: choice('uniform_space_indent'), delta: number }),

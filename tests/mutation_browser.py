@@ -16,7 +16,16 @@ class RoundModel(MockModel):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        if number in (1, 3):
+        if fixture.mode == 'edit-summary' and number <= 3:
+            name = 'read_file' if number == 1 else 'edit'
+            arguments = {'path': 'sample.py'}
+            if number > 1:
+                arguments['content'] = 'Before\n' if number == 2 else 'After\n'
+            delta = {'tool_calls': [{'index': 0, 'id': f'summary-{number}', 'type': 'function', 'function': {
+                'name': name, 'arguments': json.dumps(arguments),
+            }}]}
+            finish = 'tool_calls'
+        elif number in (1, 3):
             delta = {'tool_calls': [{'index': 0, 'id': f'edit-round-{number}', 'type': 'function', 'function': {
                 'name': 'write_file', 'arguments': json.dumps({'path': f'round-{number}.txt', 'content': '回归测试\n'}),
             }}]}
@@ -82,11 +91,38 @@ def changes_menu(browser):
         fixture.close()
 
 
+def edit_summary(browser):
+    fixture = MutationFixture('edit-summary', model_handler=RoundModel)
+    try:
+        (fixture.project / 'sample.py').write_bytes(b'Before\n')
+        fixture.start()
+        fixture.client.wait_finished(fixture.sid)
+        page = browser.new_page(viewport={'width': 1440, 'height': 900})
+        page.add_init_script(f"localStorage.setItem('howhow.last-session',{json.dumps(fixture.sid)})")
+        page.goto(fixture.client.url)
+        page.locator('[data-turn-process]').click()
+        tools = page.locator(".row-root[data-tool='edit']")
+        expect(tools).to_have_count(2)
+        for tool, status in [(tools.nth(0), '无变化'), (tools.nth(1), '已修改')]:
+            row = tool.locator('[data-disclosure-row]')
+            expect(row.locator('.row-summarySuffix').first).to_have_text(status)
+            expect(row).not_to_contain_text('完整覆盖')
+            row.click()
+            expect(tool.get_by_text('匹配方式 · 完整覆盖', exact=True)).to_be_visible()
+        expect(tools.nth(0).locator('[data-diff]')).to_have_count(0)
+        expect(tools.nth(1).locator('[data-diff]')).to_be_visible()
+        page.close()
+        return {'check': '编辑无变化和已修改摘要、两种完整覆盖详情及真实 diff'}
+    finally:
+        fixture.close()
+
+
 def main():
     checks = []
     errors = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel='msedge', headless=True)
+        checks.append(edit_summary(browser))
         checks.append(changes_menu(browser))
         for mode in ('cycle', 'external'):
             fixture = MutationFixture(mode)

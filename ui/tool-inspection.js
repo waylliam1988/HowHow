@@ -167,8 +167,11 @@ export function renderToolInspection(block, readOutput) {
     setText(description, result?.error ? humanError(typeof result.error === 'string' ? result.error : result.error.message) : range ? `第 ${range.start_line}–${range.end_line} 行 · ${result?.file_bytes ?? range.end_byte} bytes` : result?.notice ?? '原始参数和已保存结果可在下方检查。');
     setText(metadata, `${value.name} · ${value.state}${value.command ? ` · ${value.command.state.kind}` : ''} · ${value.call_id}`);
     setText(argumentsNode, value.arguments);
-    matching.hidden = !search?.matches.length;
-    if (search) setText(matching, JSON.stringify(search.matches, null, 2));
+    const editMatch = value.name === 'edit' ? matchLabels(value.result) : '';
+    const matchText = editMatch ? `匹配方式 · ${editMatch}`
+      : search?.matches.length ? JSON.stringify(search.matches, null, 2) : '';
+    matching.hidden = !matchText;
+    setText(matching, matchText);
     const progress = value.command?.output;
     live.hidden = !progress;
     const tail = progress?.tail ?? '';
@@ -215,7 +218,7 @@ export function renderToolInspection(block, readOutput) {
 }
 
 /** @param {unknown} result */
-export function matchLabels(result) {
+function matchLabels(result) {
   if (!wire.editMatches(result)) return '';
   return result.matches.map(match => match.kind === 'uniform_space_indent'
     ? `统一空格缩进偏移 ${match.delta >= 0 ? '+' : ''}${match.delta}`
@@ -227,6 +230,8 @@ export function toolDetails(block, openTool) {
   const wrap = element('div', 'row-bodyWrap');
   const result = block.result;
   const change = block.metadata?.change;
+  const editMatch = block.name === 'edit' ? matchLabels(result) : '';
+  if (editMatch) wrap.append(element('div', 'detail-metadata', `匹配方式 · ${editMatch}`));
   /** @type {((command: Command, permissions?: Session['permissions']) => void) | undefined} */ let updateCommand;
   const initialCommand = block.command;
   if (initialCommand) {
