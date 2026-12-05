@@ -161,7 +161,9 @@ function paintRow(row, rendition) {
 
 /** @param {string} output @returns {Span[][]} */
 export function parseAnsiLines(output) {
-  const clean = output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b(?!\[)[ -/]*[0-~]?/g, '');
+  const clean = output
+    .replace(/\x1b\[[0-?]*[ -/]*$/, '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b(?!\[)[ -/]*[0-~]?/g, '');
   const rendition = new Rendition();
   const rendered = clean.split('\n').map(row => paintRow(row.replace(/\r+$/, ''), rendition)).join('\n');
   const text = rendered.replace(/[\x00-\x07\x0b-\x1a\x1c-\x1f\x7f]/g, '');
@@ -174,4 +176,28 @@ export function parseAnsiLines(output) {
     for (const next of rest) lines.push(next ? [{text: next, style}] : []);
   }
   return lines;
+}
+
+/** @param {ParentNode} target @param {Span[]} line */
+export function appendAnsiSpans(target, line) {
+  for (const { text, style } of line) {
+    if (!style) {
+      target.append(document.createTextNode(text));
+    } else {
+      const span = document.createElement('span');
+      span.textContent = text;
+      Object.assign(span.style, style);
+      target.append(span);
+    }
+  }
+}
+
+/** @param {HTMLElement} target @param {string} output */
+export function renderAnsiOutput(target, output) {
+  const fragment = document.createDocumentFragment();
+  for (const [index, line] of parseAnsiLines(output).entries()) {
+    if (index > 0) fragment.append('\n');
+    appendAnsiSpans(fragment, line);
+  }
+  target.replaceChildren(fragment);
 }

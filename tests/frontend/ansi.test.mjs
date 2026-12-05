@@ -25,3 +25,12 @@ test('erasing a line preserves the cursor and carries the active color to the ne
     [{ text: 'next', style: green }],
   ]);
 });
+
+test('a trailing incomplete color sequence is hidden until its remaining bytes arrive', () => {
+  const first = 'before \x1b[32;';
+  assert.deepEqual(parseAnsiLines(first), [[{ text: 'before ', style: undefined }]]);
+  assert.deepEqual(parseAnsiLines(first + '1mName\nNext\x1b[0m'), [
+    [{ text: 'before ', style: undefined }, { text: 'Name', style: { color: 'var(--howhow-state-success-primary)', fontWeight: 700 } }],
+    [{ text: 'Next', style: { color: 'var(--howhow-state-success-primary)', fontWeight: 700 } }],
+  ]);
+});

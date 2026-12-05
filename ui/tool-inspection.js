@@ -13,6 +13,7 @@ import { createCodeToolbar } from './code-card.js';
 import { renderDiffCard, renderInlineDiff } from './changes.js';
 import { request } from './api.js';
 import { createTerminal, commandTerminalProps } from './commands.js';
+import { renderAnsiOutput } from './ansi.js';
 import { tip } from './popups.js';
 import { uiStorage } from './ui-state.js';
 import { fileButton, openFileFrom } from './file-links.js';
@@ -91,6 +92,7 @@ export function renderToolInspection(block, readOutput) {
   const argumentsNode = element('pre', 'output-page');
   const matching = element('pre', 'detail-metadata');
   const live = element('pre', 'output-page'); live.dataset.inspectionLiveOutput = '';
+  let liveTail = '';
   /**
    * @param {string} label
    * @param {(HTMLDivElement | HTMLPreElement)[]} children
@@ -107,18 +109,31 @@ export function renderToolInspection(block, readOutput) {
   /** @type {ReturnType<typeof createTerminal> | undefined} */ let terminal;
   const body = element('pre', 'output-page'); body.dataset.inspectionSavedOutput = ''; const saved = group('已保存结果', body);
   /** @type {string | undefined} */ let outputId;
+  let commandOutput = false;
+  let savedLog = '';
   /** @type {OutputRequest | null | undefined} */ let next;
   const loader = element('button', 'quiet', '读取已保存输出'); loader.type = 'button';
   const problem = element('div', 'detail-metadata'); problem.role = 'status';
   async function load() {
-    if (loader.disabled || !next) return;
+    const requestedPage = next;
+    if (loader.disabled || !requestedPage) return;
     loader.disabled = true; setText(problem, '');
     try {
-      const page = await readOutput(next);
-      body.append(document.createTextNode(page.content));
+      const page = await readOutput(requestedPage);
+      if (next !== requestedPage) return;
+      if (commandOutput) {
+        const log = savedLog + page.content;
+        renderAnsiOutput(body, log);
+        savedLog = log;
+      } else {
+        body.append(document.createTextNode(page.content));
+      }
       next = page.next; loader.hidden = !next; setText(loader, '继续读取输出');
-    } catch (error) { setText(problem, `读取失败，可重试：${errorMessage(error)}`); }
-    finally { loader.disabled = false; }
+    } catch (error) {
+      if (next !== requestedPage) return;
+      setText(problem, `读取失败，可重试：${errorMessage(error)}`);
+    }
+    loader.disabled = false;
   }
   loader.addEventListener('click', () => { void load(); }); saved.append(loader, problem);
   /** @type {string} */
@@ -155,7 +170,12 @@ export function renderToolInspection(block, readOutput) {
     matching.hidden = !search?.matches.length;
     if (search) setText(matching, JSON.stringify(search.matches, null, 2));
     const progress = value.command?.output;
-    live.hidden = !progress; if (progress) setText(live, progress.tail ?? '');
+    live.hidden = !progress;
+    const tail = progress?.tail ?? '';
+    if (tail !== liveTail) {
+      renderAnsiOutput(live, tail);
+      liveTail = tail;
+    }
     if(value.command){if(!terminal){terminal=createTerminal(commandTerminalProps(value.command),{maxLines:Infinity});preview.replaceChildren(terminal.root);}terminal.update(commandTerminalProps(value.command));}
     else {
       const signature=JSON.stringify([value.name,value.result,value.metadata?.change]);
@@ -167,10 +187,28 @@ export function renderToolInspection(block, readOutput) {
         else if(value.name==='edit'){const args = storedValue(value.arguments, wire.toolArguments);for(const replacement of args?.replacements??[]){const section=element('section','details-group');section.append(element('h4','','修改前'),element('pre','output-page',replacement.old_string),element('h4','','修改后'),element('pre','output-page',replacement.new_string));preview.append(section);}}
       }
     }
-    const currentOutput = value.command ? (value.command.state.kind === 'finished' ? value.command.output_id : undefined) : value.output_id;
-    if (currentOutput) {
-      if (currentOutput !== outputId) { outputId = currentOutput; body.replaceChildren(); next = { output_id: outputId, offset: 0, limit: 16384 }; loader.hidden = false; void load(); }
-    } else { loader.hidden = true; setText(body, value.command && value.command.state.kind !== 'finished' ? '命令结束后读取完整的已保存输出。' : JSON.stringify(value.result ?? null, null, 2)); }
+    const currentOutput = value.command
+      ? (value.command.state.kind === 'finished' ? value.command.output_id : undefined)
+      : value.output_id ?? undefined;
+    const isCommandOutput = Boolean(value.command);
+    if (currentOutput !== outputId || isCommandOutput !== commandOutput) {
+      outputId = currentOutput;
+      commandOutput = isCommandOutput;
+      savedLog = '';
+      body.replaceChildren();
+      loader.disabled = false;
+      setText(loader, '读取已保存输出');
+      setText(problem, '');
+      next = currentOutput ? { output_id: currentOutput, offset: 0, limit: 16384 } : undefined;
+      if (next) {
+        loader.hidden = false;
+        void load();
+      }
+    }
+    if (!currentOutput) {
+      loader.hidden = true;
+      setText(body, value.command && value.command.state.kind !== 'finished' ? '命令结束后读取完整的已保存输出。' : JSON.stringify(value.result ?? null, null, 2));
+    }
   }
   update(block);
   return Object.assign(root, { update });

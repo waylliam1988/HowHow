@@ -7,7 +7,7 @@ import * as wire from './contracts.js';
 import { tip } from './popups.js';
 import { request } from './api.js';
 import { element, setText } from './dom.js';
-import { parseAnsiLines } from './ansi.js';
+import { appendAnsiSpans, parseAnsiLines } from './ansi.js';
 
 /** @param {string | undefined} state */
 export function stateDot(state, extra = '') {
@@ -106,10 +106,7 @@ export function createTerminal(initial, { maxLines = 16, storageKey } = {}) {
           toggle.addEventListener('click', () => { expanded = !expanded; if (storageKey) localStorage.setItem(storageKey, expanded ? 'expanded' : 'collapsed'); renderOutput(); });
         } else {
           node = element('div', 'terminal-line');
-          for (const span of line) {
-            if (!span.style) node.append(document.createTextNode(span.text));
-            else { const token = element('span', '', span.text); Object.assign(token.style, span.style); node.append(token); }
-          }
+          appendAnsiSpans(node, line);
         }
         if (node instanceof HTMLElement) node.dataset.signature = signature;
       } else if (line === null) setText(node, expanded ? '收起' : `展开 ${hidden} 行`);

@@ -1,11 +1,20 @@
 """Layout invariants and live tool documents in the actual native ES module UI."""
 import json
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from shell_acceptance import fixture, command
 
 
 def main():
-    f = fixture([("Write-Output 'first-marker'; Start-Sleep -Seconds 5; Write-Output 'last-marker'", '.', 15)])
+    first = '\x1b[32;1mfirst-marker\x1b[0m\r\n'
+    padding = 16384 - len(first) - len('\x1b[3')
+    script = ('\n'.join([
+        '$esc = [char]27',
+        '[Console]::Write("${esc}[32;1mfirst-marker${esc}[0m`r`n")',
+        'Start-Sleep -Seconds 5',
+        f"[Console]::Write('x' * {padding})",
+        '[Console]::Write("${esc}[32;1mlast-marker`r`nstill-green${esc}[0m`r`nplain-marker")',
+    ]))
+    f = fixture([(script, '.', 15)])
     checks = []
     try:
         with sync_playwright() as p:
@@ -41,6 +50,8 @@ def main():
             assert 'awaiting_approval' in detail.locator('.detail-metadata').first.inner_text()
             page.get_by_role('button',name='本次允许',exact=True).click()
             page.wait_for_function("()=>document.querySelector('[data-inspection-live-output]')?.textContent.includes('first-marker')")
+            live = detail.locator('[data-inspection-live-output]')
+            expect(live.locator('span').get_by_text('first-marker', exact=True)).to_have_css('font-weight', '700')
             page.evaluate("""()=>{window.retainedInspection=document.querySelector('.tool-inspection');const node=retainedInspection.querySelector('pre').firstChild;const r=document.createRange();r.setStart(node,0);r.setEnd(node,10);getSelection().removeAllRanges();getSelection().addRange(r);window.retainedSelection=getSelection().toString()}""")
             page.wait_for_timeout(350)
             assert page.evaluate('()=>retainedInspection===document.querySelector(".tool-inspection")&&getSelection().toString()===retainedSelection')
@@ -48,13 +59,31 @@ def main():
             f.client.wait_finished(f.sid)
             page.wait_for_function("()=>document.querySelector('[data-inspection-live-output]')?.textContent.includes('last-marker')")
             assert 'finished' in detail.locator('.detail-metadata').first.inner_text()
-            page.wait_for_function("()=>[...document.querySelectorAll('.tool-inspection pre')].at(-1)?.textContent.includes('last-marker')")
+            record = command(f, kind='finished')
+            raw = f.client.call(f'/api/sessions/{f.sid}/outputs', {'output_id': record['output_id'], 'offset': 0, 'limit': 16384})
+            assert raw['content'] == first + 'x' * padding + '\x1b[3'
+            saved = detail.locator('[data-inspection-saved-output]')
+            load_more = detail.get_by_role('button', name='继续读取输出', exact=True)
+            expect(load_more).to_be_visible()
+            first_marker = saved.locator('span').get_by_text('first-marker', exact=True)
+            expect(first_marker).to_have_css('font-weight', '700')
+            expect(first_marker).to_have_css('color', 'rgb(34, 197, 94)')
+            assert saved.text_content() == 'first-marker\n' + 'x' * padding
+            load_more.click()
+            last_marker = saved.locator('span').get_by_text('last-marker', exact=True)
+            expect(last_marker).to_have_css('font-weight', '700')
+            expect(last_marker).to_have_css('color', 'rgb(34, 197, 94)')
+            expect(saved.locator('span').get_by_text('still-green', exact=True)).to_have_css('color', 'rgb(34, 197, 94)')
+            assert saved.text_content() == 'first-marker\n' + 'x' * padding + 'last-marker\nstill-green\nplain-marker'
+            expect(load_more).to_be_hidden()
             assert page.evaluate('()=>retainedInspection===document.querySelector(".tool-inspection")&&getSelection().toString()===retainedSelection')
             assert draft.inner_text()=='详情流式更新不能覆盖此草稿'
             page.reload();page.wait_for_selector('.tool-inspection [data-inspection-live-output]')
             assert 'last-marker' in page.locator('[data-inspection-live-output]').inner_text()
+            expect(first_marker).to_have_css('color', 'rgb(34, 197, 94)')
             assert draft.inner_text()=='详情流式更新不能覆盖此草稿'
             checks.append('真实 PowerShell 审批→执行→结束：已打开详情订阅 SSE；输出持续更新；原 DOM/选区/草稿保留；F5 恢复')
+            checks.append('实时与已保存输出解析 ANSI；已保存日志原样保留，跨分页的颜色指令补齐后正确渲染')
             assert not errors,errors
             context.close();browser.close()
     finally:
