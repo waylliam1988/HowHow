@@ -296,7 +296,6 @@ span.markdown-math { display:inline-block; vertical-align:middle; max-width:100%
 .howhow-diff-side {overflow:auto;min-width:0;}
 .howhow-diff-side+ .howhow-diff-side {border-left:.5px solid var(--howhow-border-l3);}
 .diff-hunk,.diff-gap {color:var(--howhow-label-caption);background:var(--howhow-bg-layer-1);}
-.howhow-change-hover {width:min(620px,calc(100vw - 40px));max-height:360px;overflow:auto;}
 
 dialog.howhow-settings {position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;background:transparent;border:0;margin:0;padding:0;border-radius:0;box-shadow:none;}
 dialog.howhow-settings::backdrop {background:transparent;}

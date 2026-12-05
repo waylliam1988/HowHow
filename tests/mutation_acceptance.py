@@ -22,6 +22,8 @@ DELETED = '待删除的中文原文\r\n'.encode()
 
 
 class EditModel(MockModel):
+    final_text = '文件工具已完成；请检查真实 diff。'
+
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         fixture = self.server.fixture
@@ -143,7 +145,7 @@ class EditModel(MockModel):
                      for index, (identity, name, args) in enumerate(calls)]})
                 emit({}, 'length' if fixture.mode == 'truncated' and number == 2 else 'tool_calls')
             else:
-                emit({'content': '文件工具已完成；请检查真实 diff。'})
+                emit({'content': self.final_text})
                 emit({}, 'stop')
             self.wfile.write(b'data: [DONE]\n\n')
         except OSError:

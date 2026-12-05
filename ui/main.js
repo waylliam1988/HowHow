@@ -13,6 +13,7 @@ import { createComposer } from './composer.js';
 import { renderMarkdown } from './markdown.js';
 import { createGitDocument } from './git-view.js';
 import { createChanges } from './changes.js';
+import { createChangeReview } from './change-review.js';
 import { createLayout } from './layout.js';
 import { createRightbar } from './rightbar.js';
 import { createHistory } from './history.js';
@@ -146,6 +147,8 @@ rightbar = createRightbar({ notify, openProjectFile: () => openProjectFile(), on
       quote: text => { if (current?.id === initial.id) composer.quote(text); },
       ready: () => rightbar.contentReady(tab.id, initial.id),
     });
+    if (tab.kind === 'review') return createChangeReview({ sessionId: initial.id, runId: tab.reference, notify,
+      ready: () => rightbar.contentReady(tab.id, initial.id) });
     if (tab.kind === 'changes') {
       const panel = changesTemplate.cloneNode(true);
       if (!(panel instanceof HTMLElement)) throw new Error('文件改动面板不可用。');
@@ -202,7 +205,7 @@ const timeline = createTimeline(requiredElement('#timeline'), {
   openSummary(message) {
     rightbar.openSummary(message.id);
   },
-  openChanges: id => rightbar.openChanges(id),
+  openChanges: (id, path) => rightbar.openReview(id, path),
 });
 const sessionViews = createSessionViews({
   notify, openTool: id => rightbar.openTool(id),

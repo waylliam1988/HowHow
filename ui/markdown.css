@@ -38,6 +38,8 @@
 }
 
 .markdown-fileLink { max-inline-size: 100%; text-align: inherit; }
+.markdown-markdown .markdown-knownFile { margin: 0; border: 0; }
+.markdown-knownFile svg { display: inline-block; vertical-align: -.15em; margin-inline-end: 4px; }
 
 .markdown-markdown a:focus {
   outline: 0;

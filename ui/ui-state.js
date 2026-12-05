@@ -11,7 +11,7 @@ const maxEntries = 1024;
 const maxBytes = 512 * 1024;
 const prefixes = [
   'howhow.disclosure.', 'howhow.read.', 'howhow.turn.',
-  'howhow.diff.', 'howhow.rightbar.', 'howhow.seen.',
+  'howhow.diff.', 'howhow.review.', 'howhow.rightbar.', 'howhow.seen.',
   'howhow.file-target.', 'howhow.file-location.', 'howhow.views', 'howhow.file-auto.',
   'howhow.file-navigator.',
   'howhow.reading.',

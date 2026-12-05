@@ -3,12 +3,13 @@ import { errorMessage } from './validation.js';
 /** @typedef {import('./assets/marked.esm.js').Token} Token */
 /** @typedef {{number:number,text:string,count:number}} Footnote */
 /** @typedef {{raw:string,type:Token['type'],lang:string|undefined,node:HTMLElement|Text}} RenderEntry */
-/** @typedef {{entries:RenderEntry[],prefix:string,signature:string,text:string,streaming:boolean,footnotes?:HTMLElement}} RenderState */
+/** @typedef {{project:string,paths:readonly string[]}} MarkdownFiles */
+/** @typedef {{entries:RenderEntry[],prefix:string,signature:string,text:string,streaming:boolean,fileKey:string,footnotes?:HTMLElement}} RenderState */
 import { marked } from './assets/marked.esm.js';
-import { element, setText } from './dom.js';
+import { element, icon, setText } from './dom.js';
 import { highlightCode } from './highlight.js';
 import { createCodeToolbar } from './code-card.js';
-import { parseFileLink, openFileFrom } from './file-links.js';
+import { parseFileLink, openFileFrom, projectRelativePath } from './file-links.js';
 import { tip } from './popups.js';
 import katex from './assets/katex/katex.mjs';
 import { copyKatexAsTex } from './copy-tex.js';
@@ -17,7 +18,7 @@ import { renderDiffCard } from './changes.js';
 /** @type {WeakMap<HTMLElement, RenderState>} */ const renderStates = new WeakMap([]);
 /** @type {WeakSet<HTMLElement>} */ const copyHosts = new WeakSet([]);
 let documentSerial = 0;
-/** @type {{notes:Map<string,Footnote>,prefix:string,streaming:boolean}} */
+/** @type {{notes:Map<string,Footnote>,prefix:string,streaming:boolean,knownFiles?:MarkdownFiles|undefined}} */
 let context = { notes: new Map([]), prefix: '', streaming: false };
 
 marked.use({ extensions: [
@@ -69,17 +70,38 @@ function linkDestination(token) {
   return raw?.includes('\\') && !/^[a-z][a-z\d+.-]+:/i.test(raw) ? raw : token.href;
 }
 
-/** @param {Token[]} [tokens] @returns {DocumentFragment} */
-function inline(tokens = []) {
+/** @param {string} text */
+function knownFileLink(text) {
+  if (!context.knownFiles?.paths.length) return undefined;
+  const file = parseFileLink(text);
+  if (!file) return undefined;
+  try {
+    const relative = projectRelativePath(file.path, context.knownFiles.project).toLowerCase();
+    const path = context.knownFiles.paths.find(value => value.replaceAll('\\', '/').toLowerCase() === relative);
+    return path ? { ...file, path } : undefined;
+  } catch { return undefined; }
+}
+
+/** @param {Token[]} [tokens] @param {boolean} insideLink @returns {DocumentFragment} */
+function inline(tokens = [], insideLink = false) {
   const fragment = document.createDocumentFragment();
   for (const token of tokens) {
     /** @type {HTMLElement | Text} */
     let node;
     switch (token.type) {
-      case 'strong': node = element('strong'); node.append(inline(token.tokens)); break;
-      case 'em': node = element('em'); node.append(inline(token.tokens)); break;
-      case 'del': node = element('del'); node.append(inline(token.tokens)); break;
-      case 'codespan': node = element('code', '', token.text); break;
+      case 'strong': node = element('strong'); node.append(inline(token.tokens, insideLink)); break;
+      case 'em': node = element('em'); node.append(inline(token.tokens, insideLink)); break;
+      case 'del': node = element('del'); node.append(inline(token.tokens, insideLink)); break;
+      case 'codespan': {
+        const code = element('code', '', token.text);
+        const file = insideLink ? undefined : knownFileLink(token.text);
+        if (!file) { node = code; break; }
+        const link = element('a', 'markdown-fileLink markdown-knownFile'); link.href = '#';
+        tip(link, token.text);
+        link.addEventListener('click', event => { event.preventDefault(); openFileFrom(link, file.path, file.line, file.endLine); });
+        link.append(icon('file-diff-outline', 12), document.createTextNode(token.text));
+        code.replaceChildren(link); node = code; break;
+      }
       case 'br': node = element('br'); break;
       case 'escape': node = document.createTextNode(token.text); break;
       case 'mathInline': node = context.streaming ? document.createTextNode(token.raw) : math(token.text); break;
@@ -97,7 +119,7 @@ function inline(tokens = []) {
         if (file) {
           const link = element('a', 'markdown-fileLink'); link.href = '#'; tip(link, token.title || token.href);
           link.addEventListener('click', event => { event.preventDefault(); openFileFrom(link, file.path, file.line, file.endLine); });
-          link.append(inline(token.tokens)); node = link; break;
+          link.append(inline(token.tokens, true)); node = link; break;
         }
         /** @type {URL | undefined} */
         let url;
@@ -105,7 +127,7 @@ function inline(tokens = []) {
         if (url && ['http:', 'https:', 'mailto:'].includes(url.protocol)) {
           const link = element('a'); link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
           if (token.title) tip(link, token.title);
-          link.append(inline(token.tokens)); node = link;
+          link.append(inline(token.tokens, true)); node = link;
         } else { node = element('span'); node.append(inline(token.tokens)); }
         break;
       }
@@ -118,7 +140,7 @@ function inline(tokens = []) {
       }
       // Raw model HTML is always inert text, never inserted into the live DOM as HTML.
       default: node = token.tokens ? element('span') : document.createTextNode(token.text ?? token.raw ?? '');
-        if (node instanceof HTMLElement && token.tokens) node.append(inline(token.tokens));
+        if (node instanceof HTMLElement && token.tokens) node.append(inline(token.tokens, insideLink));
     }
     fragment.append(node);
   }
@@ -194,14 +216,15 @@ function block(token) {
   return node;
 }
 
-/** @param {HTMLElement} host @param {string} text */
-export function renderMarkdown(host, text, compact = false, streaming = false) {
+/** @param {HTMLElement} host @param {string} text @param {boolean} compact @param {boolean} streaming @param {MarkdownFiles} [knownFiles] */
+export function renderMarkdown(host, text, compact = false, streaming = false, knownFiles) {
   if (!copyHosts.has(host)) { host.addEventListener('copy', /** @param {ClipboardEvent} event */ (event) => copyKatexAsTex(event, host)); copyHosts.add(host); }
   host.toggleAttribute('data-text-interaction-source', !streaming);
   host.classList.add('markdown-markdown');
   host.classList.toggle('markdown-compact', compact);
   const saved = renderStates.get(host);
-  if (saved?.text === text && saved.streaming === streaming) return;
+  const fileKey = knownFiles?.paths.length ? JSON.stringify(knownFiles) : '';
+  if (saved?.text === text && saved.streaming === streaming && saved.fileKey === fileKey) return;
   const parsed = marked.lexer(text, { ...marked.defaults, gfm: true, breaks: false });
   const tokens = parsed.filter(token => token.type !== 'space');
   /** @type {Map<string,string>} */ const definitions = new Map([]);
@@ -216,10 +239,10 @@ export function renderMarkdown(host, text, compact = false, streaming = false) {
     token.occurrence = ++note.count;
   });
   const prefix = saved?.prefix ?? `howhow-md-${++documentSerial}`;
-  const signature = JSON.stringify([[...notes], parsed.links, streaming]);
+  const signature = JSON.stringify([[...notes], parsed.links, streaming, fileKey]);
   const previous = saved?.signature === signature ? saved.entries : [];
   if (saved && !previous.length && saved.entries.length) host.replaceChildren();
-  context = { notes, prefix, streaming };
+  context = { notes, prefix, streaming, knownFiles };
   /** @type {RenderEntry[]} */ const next = [];
   tokens.forEach((token, index) => {
     const old = previous[index];
@@ -242,7 +265,7 @@ export function renderMarkdown(host, text, compact = false, streaming = false) {
   if (notes.size) {
     if (saved?.signature === signature && saved.footnotes) {
       host.append(saved.footnotes);
-      renderStates.set(host, { entries: next, prefix, signature, footnotes: saved.footnotes, text, streaming }); return;
+      renderStates.set(host, { entries: next, prefix, signature, footnotes: saved.footnotes, text, streaming, fileKey }); return;
     }
     const footnotes = element('section', 'markdown-footnotes'); footnotes.ariaLabel = '脚注';
     const list = element('ol'); footnotes.append(list);
@@ -257,8 +280,8 @@ export function renderMarkdown(host, text, compact = false, streaming = false) {
       list.append(item);
     }
     saved?.footnotes?.remove(); host.append(footnotes);
-    renderStates.set(host, { entries: next, prefix, signature, footnotes, text, streaming });
-  } else { saved?.footnotes?.remove(); renderStates.set(host, { entries: next, prefix, signature, text, streaming }); }
+    renderStates.set(host, { entries: next, prefix, signature, footnotes, text, streaming, fileKey });
+  } else { saved?.footnotes?.remove(); renderStates.set(host, { entries: next, prefix, signature, text, streaming, fileKey }); }
 }
 
 // Files are literal code. Their contents never pass through a Markdown fence parser.

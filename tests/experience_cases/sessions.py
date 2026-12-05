@@ -502,8 +502,8 @@ class Sessions(ExperienceCase):
             # Remapped search opens a real search surface; test shortcuts without browser new-window effects.
             page.evaluate("localStorage.setItem('howhow.preferences', JSON.stringify({...JSON.parse(localStorage.getItem('howhow.preferences')),shortcuts:{search:'Ctrl+Shift+K'}}))")
             page.reload();page.wait_for_selector('#draft[contenteditable=true]');page.keyboard.press('Control+Shift+K');page.wait_for_selector('#session-search:visible');page.keyboard.press('Escape')
-            page.locator('.changed-header').first.click();page.wait_for_selector('#changes-body .compare-number');page.locator('#changes-body button[aria-label="并排比较"]').first.click();page.wait_for_selector('#changes-body [data-diff-layout="split"] .compare-column');page.wait_for_selector('#changes-body .compare-text span[style]',state='attached')
-            self.assertIn('return 2',page.locator('#changes-body').inner_text());page.locator('#rightbar-collapse').click()
+            page.locator('.changed-header').first.click();review=page.locator('[data-rightbar-kind="review"]');review.locator('[data-diff-layout="split"] .compare-column').first.wait_for();review.locator('.compare-text span[style]').first.wait_for(state='attached')
+            self.assertIn('return 2',review.inner_text());page.locator('#rightbar-collapse').click()
             page.locator('.usage-trigger').first.click();page.wait_for_selector('[data-stat-panel]');self.assertIn('缓存命中',page.locator('[data-stat-panel]').inner_text());page.keyboard.press('Escape')
             page.locator('.meter-trigger').click();page.wait_for_selector('.meter-panel');page.locator('.meter-panel').get_by_text('系统提示',exact=True).wait_for();self.assertIn('系统提示',page.locator('.meter-panel').inner_text());page.keyboard.press('Escape')
             page.locator('#collapse-history').click();page.wait_for_timeout(250)

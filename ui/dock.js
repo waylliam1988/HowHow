@@ -6,7 +6,7 @@ import { array, choice, nullable, number, optional, shape, string, unrestricted 
 /** @typedef {import('./validation.js').Checked<typeof paneFields>} DockPane */
 /** @typedef {import('./validation.js').Checked<typeof layoutFields>} DockLayout */
 
-const documentKind = choice('guide', 'changes', 'git', 'tool', 'summary', 'file', 'files', 'terminal', 'info');
+const documentKind = choice('guide', 'changes', 'review', 'git', 'tool', 'summary', 'file', 'files', 'terminal', 'info');
 const view = choice('collapsed', 'expanded');
 const mode = choice('push', 'fullscreen');
 const rectFields = shape({ x: number, y: number, width: number, height: number });
@@ -17,7 +17,7 @@ const paneFields = shape({ id: string, tabs: array(string), selected: nullable(s
 const layoutFields = shape({ version: choice(2), view, mode, tabs: array(tabFields), panes: array(paneFields),
   floats: array(shape({ tab: string, rect: rectFields })), activePane: string, axis: optional(unrestricted) });
 // The sidebar has one or two docked panes and independent floating tabs.
-export const documentKinds = ['guide', 'changes', 'git', 'tool', 'summary', 'file', 'files', 'terminal', 'info'];
+export const documentKinds = ['guide', 'changes', 'review', 'git', 'tool', 'summary', 'file', 'files', 'terminal', 'info'];
 /** @returns {DockLayout} */
 export const emptyLayout = () => ({ version: 2, view: 'collapsed', mode: 'push', tabs: [], panes: [{ id: 'main', tabs: [], selected: null, share: 1 }], floats: [], activePane: 'main' });
 

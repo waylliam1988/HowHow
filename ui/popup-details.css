@@ -45,6 +45,22 @@
   box-shadow: var(--howhow-shadow-lv3);
 }
 
+[data-hover-card][data-hover-diff] {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  color: var(--howhow-label-primary);
+  background: var(--howhow-bg-layer-1);
+  box-shadow: var(--howhow-elevation-panel);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-hover-diff] { transition: opacity 100ms linear; }
+  @starting-style { [data-hover-diff] { opacity: 0; } }
+}
+[data-hover-diff][data-closing] { opacity: 0; pointer-events: none; }
+
 html[data-platform='darwin'] :is([data-hover-card], .tooltip-bubble) {
   -webkit-app-region: no-drag;
 }

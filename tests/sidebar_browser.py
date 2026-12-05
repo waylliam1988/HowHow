@@ -50,7 +50,8 @@ def main():
             tool.locator('[data-disclosure-row]').click(); tool.get_by_role('button', name='查看详情').click()
             page.wait_for_selector('.tool-inspection')
             width = page.locator('#rightbar').bounding_box()['width']; assert abs(width - 648) < 1
-            page.locator('.changed-header').first.click(); page.wait_for_selector('#changes-body [data-diff]')
+            page.locator('.dock-addTab').click()
+            page.get_by_role('button', name='文件改动', exact=True).click(); page.wait_for_selector('#changes-body [data-diff]')
             assert page.locator('#rightbar-tabs [role="tab"]').count() == 2
             current = page.locator('#rightbar-tabs [role="tab"][aria-selected="true"]'); current.focus(); current.press('Home')
             assert page.locator('#rightbar-tabs [aria-selected="true"]').get_attribute('data-dock-kind') == 'changes', 'arrow navigation must not activate'

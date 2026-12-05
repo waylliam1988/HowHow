@@ -2,7 +2,11 @@
 import json
 from urllib.error import HTTPError
 from playwright.sync_api import expect, sync_playwright
-from mutation_acceptance import MutationFixture
+from mutation_acceptance import EditModel, MutationFixture
+
+
+class ReviewModel(EditModel):
+    final_text = EditModel.final_text + '\n\n代码位于 `sample.py#L2`，结果在 `created.txt`。`delete.txt` 已移除，`unknown.txt` 未改动。'
 
 
 def selection_toolbar(page):
@@ -52,7 +56,7 @@ def selection_toolbar(page):
 
 
 def main():
-    f = MutationFixture(port=47847)
+    f = MutationFixture(port=47847, model_handler=ReviewModel)
     checks = []
     try:
         long_file = ''.join(f'// line {i}: ' + 'x' * 65 + '\n' for i in range(1, 1201))
@@ -171,7 +175,7 @@ Forward[^a].`;
             page.wait_for_function('()=>document.fonts.status==="loaded"')
             assert not failed_assets, failed_assets
             checks.append('行内/块级/围栏数学与静态字体、前置脚注定义和重复回链、TeX 复制、代码高亮；原始 HTML 无效，流式保留既有 DOM')
-            page.locator('.markdown-fileLink').click()
+            page.locator('.summary-body').get_by_role('link', name='file', exact=True).click()
             page.wait_for_function("()=>document.querySelector('.file-document .detail-metadata')?.textContent.includes('第 900 行')")
             page.wait_for_function("()=>[...document.querySelectorAll('.file-document code .line')].some(line=>line.textContent.startsWith('// line 900:'))")
             assert page.evaluate("""()=>{
@@ -341,6 +345,61 @@ Forward[^a].`;
             assert not page.locator('.tool-inspection .details-group').first.evaluate('e=>e.open')
             page.evaluate("async()=>{const t=await import('/theme.js');t.setTheme('dark')}")
             checks.append('工具详情显示结果、状态和路径，分组可折叠')
+            review = page.locator('[data-rightbar-kind="review"]')
+            card = page.locator('.changed-card').first
+            changed_file = card.get_by_role('button', name='查看 created.txt 的改动', exact=True)
+            changed_file.hover()
+            hover = page.locator('[data-hover-diff]')
+            unified = hover.locator('[data-review-view="unified"]')
+            expect(unified).to_be_visible()
+            expect(hover.locator('.changed-previewPath')).to_contain_text('/created.txt')
+            expect(hover.locator('.card-header')).to_have_count(0)
+            expect(hover.locator('.compare-hunkHeader').first).to_be_hidden()
+            expect(unified.locator('.compare-number').first).to_be_visible()
+            assert hover.evaluate('''node => {
+                const outer = document.querySelector('.changed-card').getBoundingClientRect();
+                const bounds = node.getBoundingClientRect();
+                return Math.abs(bounds.left - outer.left - 24) < 1
+                    && Math.abs(bounds.width - outer.width + 48) < 1
+                    && bounds.height <= 420 && bounds.bottom <= innerHeight - 7;
+            }''')
+            hover.hover()
+            assert unified.evaluate('''node => {
+                node.scrollTop = 64;
+                return node.scrollTop > 0;
+            }''')
+            expect(hover).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(hover).to_have_count(0)
+            card.get_by_role('button', name='sample.py', exact=False).click()
+            expect(review.locator('.change-review-filename')).to_have_text('sample.py')
+            expect(review.locator('[data-diff]')).to_have_attribute('data-diff-layout', 'split')
+            expect(review.locator('.compare-text').filter(has_text='return 3')).to_be_visible()
+            review.get_by_role('button', name='并排比较').click()
+            review.get_by_role('button', name='自动换行').click()
+            expect(review.locator('[data-diff]')).to_have_attribute('data-diff-layout', 'unified')
+            card.get_by_role('button', name='created.txt', exact=False).click()
+            expect(review.locator('.change-review-filename')).to_have_text('created.txt')
+            expect(page.locator('[data-dock-kind="review"]')).to_have_count(1)
+            expect(review.locator('[data-diff]')).to_have_attribute('data-diff-layout', 'unified')
+            expect(review.locator('[data-diff]')).to_have_attribute('data-code-wrap', 'true')
+            review.get_by_role('button', name='选择审阅文件').click()
+            page.get_by_role('menuitemradio', name='sample.py', exact=False).click()
+            expect(review.locator('[data-diff]')).to_have_attribute('data-diff-layout', 'unified')
+            page.reload()
+            expect(review.locator('.change-review-filename')).to_have_text('sample.py')
+            expect(review.locator('[data-diff]')).to_have_attribute('data-code-wrap', 'true')
+            expect(review.locator('[data-diff]')).to_have_attribute('data-diff-layout', 'unified')
+            expect(page.locator('#timeline').get_by_role('link', name='unknown.txt')).to_have_count(0)
+            expect(page.locator('#timeline').get_by_role('link', name='delete.txt')).to_have_count(0)
+            page.get_by_role('link', name='sample.py#L2', exact=True).click()
+            expect(page.locator('[data-rightbar-kind="file"] [data-file-target="2"]')).to_be_visible()
+            expect(page.locator('[data-dock-kind="review"]')).to_have_count(1)
+            review_tab = page.locator('[data-dock-kind="review"]')
+            review_tab.click()
+            review.get_by_role('button', name='在侧边栏打开完整文件').click()
+            expect(page.locator('[data-dock-kind="file"][aria-selected="true"]')).to_have_count(1)
+            checks.append('同一轮复用审阅标签，支持逐文件切换与 F5 恢复；正文路径打开当前文件并定位行号')
             page.locator('#connection').click()
             page.get_by_role('menuitem', name='连接与参数', exact=True).click()
             dialog = page.locator('#connection-dialog')

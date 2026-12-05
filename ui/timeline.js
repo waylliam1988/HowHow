@@ -11,10 +11,10 @@
  * openChanges: (id: string, path?: string) => unknown}} TimelineOptions */
 /** @typedef {{root: HTMLElement, lastMessage?: Message, lastBlock?: Block, lastRunning?: boolean, signature?: string,
  * reason?: HTMLElement, updateMessage?: (message: Message) => void, updateSnapshot?: (snapshot: Session) => void,
- * updateBlock?: (block: Block | DisplayTool, running: boolean) => void,
+ * updateBlock?: (block: Block | DisplayTool, running: boolean, files?: import('./markdown.js').MarkdownFiles) => void,
  * updateRun?: (run: Run, presentation: {answer: Message | undefined, hasContent: boolean, open: boolean, key: string, messages: Message[]}) => void}} TimelineEntry */
 import * as wire from './contracts.js';
-import { errorMessage, storedValue } from './validation.js';
+import { errorMessage, isRecord, storedValue } from './validation.js';
 import { uiStorage } from './ui-state.js';
 import { humanError } from './errors.js';
 import { element, icon, setText, copyButton } from './dom.js';
@@ -391,6 +391,11 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
       const created = factory(); entries.set(key, created); return created;
     };
     for (const message of snapshot.messages) {
+      const run = runs.get(message.run_id);
+      const presentation = presentations.get(message.run_id);
+      const changes = run?.state.kind === 'finished' && run.files?.length
+        && (presentation?.answer?.id ?? presentation?.messages.at(-1)?.id) === message.id
+        ? get(`changes-${run.id}`, () => ({ root: createChangeSummary(run, snapshot.project, openChanges) })) : undefined;
       if (message.role === 'user') {
         const delivery = message.delivery?.kind;
         if ((delivery === 'pending' || delivery === 'withdrawn') && hasRestored(snapshot.id, message.id)) {
@@ -400,41 +405,46 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
         const row = get(message.id, () => renderUser(message));
         if (row.lastMessage !== message) { row.updateMessage?.(message); row.lastMessage = message; }
         (message.delivery?.kind === 'pending' ? pending : desired).push(row.root);
-        const run = runs.get(message.run_id);
         if (!message.delivery && run?.state.kind === 'finished') {
-          const presentation = presentations.get(run.id);
           if (presentation) { const control = get(`turn-${run.id}`, () => turnControl(run)); control.updateRun?.(run, presentation); desired.push(control.root); }
         }
       } else if (message.role === 'summary') {
         const row = get(message.id, () => compactionRow(message, openSummary)); row.updateSnapshot?.(snapshot); desired.push(row.root);
       } else {
+        const files = presentation?.answer?.id === message.id ? {
+          project: snapshot.project,
+          paths: (run?.files ?? []).filter(file => file.confirmation === 'confirmed'
+            && isRecord(file.after) && file.after.kind === 'present').map(file => file.path),
+        } : undefined;
         message.blocks.forEach((block, index) => {
-          const presentation = presentations.get(message.run_id);
           const running = active?.id === message.run_id && message.finish_reason === null && index === message.blocks.length - 1;
           const row = get(block.id, () => {
             if (block.kind === 'reasoning') return createReasoningRow(onLayout, block.id);
             if (block.kind === 'tool') return createToolRow(onLayout, openTool, block.id);
             const root = element('div', 'assistant-root'); const body = element('div', 'assistant-body');
             const markdown = element('div'); body.append(markdown); root.append(body);
-            return { root, updateBlock(next, running) { if (next.kind === 'text') renderMarkdown(markdown, next.text, false, running); } };
+            return { root, updateBlock(next, running, knownFiles) { if (next.kind === 'text') renderMarkdown(markdown, next.text, false, running, knownFiles); } };
           });
           row.root.classList.add('chat-flowItem');
           if (block.kind === 'text') row.root.dataset.chatGroupPart = 'response';
           const command = block.kind === 'tool' && block.name === 'run' ? snapshot.commands?.find(command => command.call_id === block.call_id && command.run_id === message.run_id) : null;
-          if(row.lastBlock!==block||row.lastRunning!==running||command){row.updateBlock?.(command && block.kind === 'tool' ? { ...block, command, permissions: snapshot.permissions } : block, running);row.lastBlock=block;row.lastRunning=running;}
+          if (block.kind === 'text' || row.lastBlock !== block || row.lastRunning !== running || command) {
+            row.updateBlock?.(command && block.kind === 'tool' ? { ...block, command, permissions: snapshot.permissions } : block, running, files);
+            row.lastBlock = block;
+            row.lastRunning = running;
+          }
           row.root.hidden = (['reasoning', 'text'].includes(block.kind) && !hasText(block))
             || (!!presentation && !presentation.open && (message.id !== presentation.answer?.id || block.kind !== 'text'));
           desired.push(row.root);
         });
+        if (changes) desired.push(changes.root);
         if (message.finish_reason && message.blocks.some(block => block.kind === 'text' && hasText(block))
             && !message.blocks.some(block => block.kind === 'tool')) {
           const actions = get(`actions-${message.id}`, () => {
             const root = element('div', 'tail-root chat-flowItem'); root.append(messageActions(message)); return { root };
           });
-          const presentation = presentations.get(message.run_id);
           actions.root.hidden = !!presentation && !presentation.open && message.id !== presentation.answer?.id;
           if (presentation?.answer?.id === message.id) {
-            const run = runs.get(message.run_id);
             if (!run) continue;
             const signature = JSON.stringify([preferences().performanceUsage, snapshot.messages.filter(row => row.run_id === run.id).map(row => row.usage)]);
             if (actions.signature !== signature) { actions.signature = signature; actions.root.querySelector('.usage-root')?.remove(); const usage = turnUsage(snapshot, run); if (usage) actions.root.querySelector('.actions-endInfo')?.prepend(usage); }
@@ -442,10 +452,7 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
           actions.root.dataset.chatFlowKind = 'turn-tail'; desired.push(actions.root);
         }
       }
-      const run = runs.get(message.run_id);
-      if (run?.state.kind === 'finished' && run.files?.length && snapshot.messages.findLast(row => row.run_id === run.id)?.id === message.id) {
-        const card = get(`changes-${run.id}`, () => ({ root: createChangeSummary(run, openChanges) })); desired.push(card.root);
-      }
+      if (changes && (message.role === 'user' || message.role === 'summary')) desired.push(changes.root);
       if (message.id === snapshot.experience?.origin?.inherited_through) {
         const marker = get('fork-boundary-' + message.id, () => {
           const root = element('div', 'howhow-fork-boundary');

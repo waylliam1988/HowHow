@@ -1,12 +1,15 @@
 .changed-card {
+  display: flex;
+  flex-direction: column;
   min-inline-size: 0;
-  margin-block-start: 12px;
+  margin-block-start: 4px;
   overflow: hidden;
   border: .5px solid var(--howhow-border-l2);
   border-radius: var(--howhow-radius-lg);
   color: var(--howhow-label-primary);
   background-color: var(--howhow-bg-layer-1);
 }
+.changed-card[data-single] { border-color: var(--howhow-border-l1); }
 
 .changed-card button {
   box-sizing: border-box;
@@ -43,6 +46,8 @@
   text-overflow: ellipsis;
 }
 
+.changed-titles { display: flex; flex: 1; flex-direction: column; min-inline-size: 0; }
+
 .changed-title {
   font-size: 13px;
   font-weight: 500;
@@ -55,6 +60,49 @@
   font-size: 10px;
   line-height: 16px;
 }
+.changed-statCounts { display: inline-flex; gap: 6px; font-family: var(--howhow-font-family-code); }
+
+.changed-icon {
+  display: grid;
+  flex: 0 0 40px;
+  block-size: 40px;
+  place-items: center;
+  border: .5px solid var(--howhow-border-l1);
+  border-radius: 10px;
+  background: rgb(255 255 255 / 50%);
+}
+body[data-howhow-dark-theme] .changed-icon { background: rgb(255 255 255 / 5%); }
+
+.changed-file-symbol {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 20px;
+  border-radius: 3px;
+  clip-path: polygon(0 0, 69% 0, 100% 28%, 100% 100%, 0 100%);
+  color: #fff;
+  background: #4176e6;
+  font: 700 6px/1 var(--howhow-font-family-code);
+}
+.changed-file-symbol::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto auto;
+  inline-size: 31%;
+  block-size: 28%;
+  border-end-start-radius: 2px;
+  background: rgb(255 255 255 / 70%);
+}
+.changed-file-symbol > :is(span, svg) { margin-block-start: 3px; }
+
+.changed-previewHint { display: none; }
+.changed-header:focus-visible .changed-previewHint { display: inline; }
+.changed-header:focus-visible .changed-statCounts { display: none; }
+.changed-counts { display: inline-flex; gap: 6px; }
+
+:is(.changed-card, .change-review-counts) .row-diffAdded { color: var(--howhow-state-success-primary); }
+:is(.changed-card, .change-review-counts) .row-diffRemoved { color: var(--howhow-state-error-primary); }
 
 .changed-list {
   margin: 0;
@@ -92,12 +140,87 @@
 
 @media (hover: hover) {
   .changed-card .changed-header:hover { background-color: var(--howhow-card-fill-hover); }
+  .changed-header:hover .changed-previewHint { display: inline; }
+  .changed-header:hover .changed-statCounts { display: none; }
   .changed-card :is(.changed-row, .changed-toggle):hover { background-color: var(--howhow-interactive-bg-hover); }
 }
+
+.howhow-change-hover { display: flex; flex-direction: column; min-block-size: 0; overflow: hidden; }
+.changed-previewBar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 38px;
+  box-sizing: border-box;
+  padding: 0 6px 0 8px;
+  border-block-end: .5px solid var(--howhow-border-l3);
+}
+.changed-previewPath {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: auto hidden;
+  color: var(--howhow-label-tertiary);
+  font: 12px/20px var(--howhow-font-family-code);
+  white-space: nowrap;
+}
+.changed-previewDetails { display: flex; flex-direction: column; min-block-size: 0; }
+.changed-previewStatus { margin: 0; padding: 16px; font-size: 13px; color: var(--howhow-label-secondary); }
+.changed-previewDetails .compare-root { flex: 1; margin: 0; border: 0; border-radius: 0; background: transparent; }
+.changed-previewDetails .compare-body { overscroll-behavior: contain; }
+.changed-previewDetails .compare-root .compare-hunkHeader { display: none; }
+.changed-previewDetails .diff-hunk:not(:first-child) + .diff-line { margin-block-start: 8px; }
+.changed-previewDetails .compare-context .compare-text { color: var(--howhow-label-secondary); }
+.changed-previewDetails :is(.compare-add, .compare-del) .compare-sign { color: var(--compare-ink); }
 
 @media (pointer: coarse) {
   .changed-card :is(.changed-row, .changed-toggle) { min-block-size: 44px; }
 }
+
+.right-view.change-review {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-inline-size: 0;
+}
+
+.change-review-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-block-end: .5px solid var(--howhow-border-l2);
+}
+
+.change-review-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  min-block-size: 28px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--howhow-radius-md);
+  background: transparent;
+  color: var(--howhow-label-primary);
+  font: inherit;
+  text-align: start;
+}
+
+.change-review-picker:hover { background: var(--howhow-interactive-bg-hover); }
+.change-review-picker svg { flex-shrink: 0; }
+.change-review-path { display: flex; min-inline-size: 0; font: 12px/18px var(--howhow-font-family); }
+.change-review-directory { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--howhow-label-tertiary); }
+.change-review-filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0; max-inline-size: 100%; }
+.change-review-counts { display: inline-flex; margin-inline-end: auto; gap: 6px; font: 12px/20px var(--howhow-font-family-code); }
+.change-review-actions { display: flex; flex-shrink: 0; gap: 2px; margin-inline-start: auto; }
+.change-review-actions button[aria-pressed='true'] { background-color: var(--howhow-interactive-bg-hover); }
+.change-review-actions button:disabled { opacity: .45; }
+.change-review-body { min-block-size: 0; flex: auto; overflow: auto; overscroll-behavior: contain; }
+.change-review-body > .detail-metadata, .change-review-body > button { margin: 10px 12px; }
+.change-review-body .compare-root { margin: 0; border: 0; border-radius: 0; background: transparent; }
+.change-review-body .compare-body { padding-block-start: 0; }
+.change-review-body .compare-root .compare-sideLine { grid-template-columns: 3.5em 1.2em minmax(0, 1fr); }
+.change-review-body .compare-root :is(.compare-add, .compare-del) .compare-sign { color: var(--compare-ink); }
 
 .compare-root {
   box-sizing: border-box;

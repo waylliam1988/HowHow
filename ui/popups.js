@@ -10,7 +10,7 @@ import { element, icon, focusWithoutRing, isMobileDevice } from './dom.js';
 /** @type {{ root: HTMLDivElement, anchor: HTMLElement, toggleAnchor: boolean, onClose: (() => void) | undefined } | undefined} */ let popup;
 /** @type {{bubble:HTMLDivElement, observer:MutationObserver} | undefined} */ let hint;
 /** @type {number | undefined} */ let hintTimer;
-/** @type {{anchor: HTMLElement, open: number, close: number, node?: HTMLDivElement} | undefined} */
+/** @type {{anchor: HTMLElement, open: number, close: number, node?: HTMLDivElement, place?: () => void, observer?: ResizeObserver} | undefined} */
 let preview;
 /** @type {HTMLElement | undefined} */ let hovered;
 /** @param {KeyboardEvent} event */
@@ -144,8 +144,46 @@ function hidePreview() {
   if (!preview) return;
   clearTimeout(preview.open);
   clearTimeout(preview.close);
+  preview.observer?.disconnect();
   preview.node?.remove();
   preview = undefined;
+}
+
+function dismissPreview() {
+  const card = preview?.node;
+  if (!preview || !card?.hasAttribute('data-hover-diff') || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    hidePreview();
+    return;
+  }
+  if (card.hasAttribute('data-closing')) return;
+  clearTimeout(preview.close);
+  card.toggleAttribute('data-closing', true);
+  preview.close = window.setTimeout(hidePreview, 100);
+}
+
+/** @param {HTMLElement} card @param {HTMLElement} anchor @param {HTMLElement} widthAnchor */
+function placeDiffPreview(card, anchor, widthAnchor) {
+  const trigger = anchor.getBoundingClientRect();
+  if (!anchor.isConnected || anchor.closest('[hidden], [inert]') || trigger.bottom <= 0 || trigger.top >= innerHeight) {
+    hidePreview();
+    return;
+  }
+  const bounds = widthAnchor.getBoundingClientRect();
+  const viewportMargin = 8;
+  const inset = 24;
+  const maxHeight = 420;
+  const width = Math.max(0, Math.min(bounds.width - 2 * inset, innerWidth - 2 * viewportMargin));
+  const clearance = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--howhow-frame-top-clearance'));
+  const topMargin = Number.isNaN(clearance) ? viewportMargin : Math.max(viewportMargin,
+    Math.min((document.documentElement.hasAttribute('data-fullscreen') ? 0 : clearance) + 20, trigger.bottom + viewportMargin));
+  const belowTop = Math.max(topMargin, trigger.bottom + viewportMargin);
+  const above = Math.max(0, trigger.top - viewportMargin - topMargin);
+  const below = Math.max(0, innerHeight - belowTop - viewportMargin);
+  const onTop = above >= Math.min(maxHeight, below);
+  card.style.width = `${width}px`;
+  card.style.maxHeight = `${Math.min(maxHeight, onTop ? above : below)}px`;
+  card.style.left = `${Math.max(viewportMargin, Math.min(bounds.left + inset, innerWidth - width - viewportMargin))}px`;
+  card.style.top = `${onTop ? Math.max(topMargin, trigger.top - card.offsetHeight - viewportMargin) : belowTop}px`;
 }
 
 /** @param {HTMLElement} row @param {HTMLElement} title */
@@ -212,47 +250,63 @@ function showHint(anchor) {
   hint = { bubble, observer };
 }
 
-/** @param {HTMLElement} anchor @param {() => Node} content */
-export function hoverCard(anchor, content) {
+/** @param {HTMLElement} anchor @param {() => Node} content @param {{widthAnchor?:HTMLElement}} [options] */
+export function hoverCard(anchor, content, { widthAnchor } = {}) {
   anchor.addEventListener('pointerenter', event => {
     if (event.pointerType === 'touch') return;
     if (preview?.anchor === anchor && preview.node) {
       clearTimeout(preview.close);
+      preview.node.removeAttribute('data-closing');
       return;
     }
     hidePreview();
     const open = window.setTimeout(() => {
-      if (!anchor.isConnected || popup || document.querySelector('dialog[open]')) return hidePreview();
+      if (preview?.anchor !== anchor || !anchor.isConnected || popup || document.querySelector('dialog[open]')) return hidePreview();
       const card = element('div');
       card.dataset.hoverCard = '';
+      if (widthAnchor) card.dataset.hoverDiff = '';
       card.append(content());
       document.body.append(card);
-      const trigger = anchor.getBoundingClientRect();
-      const { width, height } = card.getBoundingClientRect();
-      card.style.left = `${Math.max(8, Math.min(trigger.right + 8, innerWidth - width - 8))}px`;
-      card.style.top = `${Math.max(8, Math.min(trigger.top, innerHeight - height - 8))}px`;
-      if (preview) preview.node = card;
+      preview.node = card;
+      if (widthAnchor) {
+        const place = () => placeDiffPreview(card, anchor, widthAnchor);
+        preview.place = place;
+        preview.observer = new ResizeObserver(place);
+        preview.observer.observe(card);
+        preview.observer.observe(widthAnchor);
+        place();
+      } else {
+        const trigger = anchor.getBoundingClientRect();
+        const { width, height } = card.getBoundingClientRect();
+        card.style.left = `${Math.max(8, Math.min(trigger.right + 8, innerWidth - width - 8))}px`;
+        card.style.top = `${Math.max(8, Math.min(trigger.top, innerHeight - height - 8))}px`;
+      }
       card.addEventListener('pointerenter', () => clearTimeout(preview?.close));
-      card.addEventListener('pointerleave', hidePreview);
-    }, 800);
+      card.addEventListener('pointerleave', widthAnchor ? dismissPreview : hidePreview);
+    }, widthAnchor ? 500 : 800);
     preview = { anchor, open, close: 0 };
   });
   anchor.addEventListener('pointerleave', () => {
     if (preview?.anchor !== anchor) return;
     clearTimeout(preview.open);
-    preview.close = window.setTimeout(hidePreview, 180);
+    preview.close = window.setTimeout(widthAnchor ? dismissPreview : hidePreview, 180);
   });
+  if (widthAnchor) anchor.addEventListener('click', () => { if (preview?.anchor === anchor) dismissPreview(); });
 }
 
 export function installPopups() {
   document.addEventListener('pointerdown', event => {
-    document.documentElement.dataset.inputModality = 'pointer'; hideHint(); hidePreview();
+    document.documentElement.dataset.inputModality = 'pointer'; hideHint();
+    if (preview?.place) {
+      if (!(event.target instanceof Node && preview.node?.contains(event.target))) dismissPreview();
+    } else hidePreview();
     if (popup && !(event.target instanceof Node && (popup.root.contains(event.target)
       || (popup.toggleAnchor && popup.anchor.contains(event.target))))) dismissPopup();
   }, true);
   document.addEventListener('keydown', event => {
     if (['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) document.documentElement.dataset.inputModality = 'keyboard';
     if (escape(event) && popup) { event.preventDefault(); event.stopPropagation(); if (!event.repeat) dismissPopup(true); }
+    if (escape(event) && preview?.place) dismissPreview();
     hideHint();
   }, true);
   /** @param {Element | null} anchor */
@@ -267,11 +321,14 @@ export function installPopups() {
   document.addEventListener('pointerout', event => { if (hovered && !(event.relatedTarget instanceof Node && hovered.contains(event.relatedTarget))) { hovered = undefined; hideHint(); } });
   document.addEventListener('focusin', event => { if (document.documentElement.dataset.inputModality === 'keyboard') show(event.target instanceof Element ? event.target.closest('[data-tooltip]') : null); });
   document.addEventListener('focusout', hideHint);
-  window.addEventListener('resize', () => { dismissPopup(); hideHint(); });
+  window.addEventListener('resize', () => { dismissPopup(); hideHint(); preview?.place?.(); });
   document.addEventListener('scroll', event => {
     if (!(event.target instanceof Node && popup?.root.contains(event.target))) {
       hideHint();
-      if (preview?.node) hidePreview();
+      if (preview?.node && !(event.target instanceof Node && preview.place && preview.node.contains(event.target))) {
+        if (preview.place) preview.place();
+        else hidePreview();
+      }
     }
   }, true);
 }

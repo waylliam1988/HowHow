@@ -149,7 +149,8 @@ def main():
                 diff.get_by_role('button', name='展开 27 行').click()
                 assert diff.locator('.diff-add').all_text_contents() == unfolded
                 checks.append({'check': '查看已保存结果时不会重新执行工具，刷新后仍可展开并读取完整 diff', 'mode': mode})
-                page.locator('.changed-header').first.click()
+                page.locator('#rightbar-open').click()
+                page.locator('[data-dock-kind="changes"]').click()
                 page.wait_for_function("() => !document.querySelector('#undo-run').disabled")
                 if mode == 'external':
                     assert '含外部修改，无法自动 Undo' in page.locator('#changes-body').inner_text()

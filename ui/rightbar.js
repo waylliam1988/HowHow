@@ -10,7 +10,8 @@
 /** @typedef {{ root: HTMLElement, scrollElement?: HTMLElement, update?: (session: Session) => void,
  * dispose?: () => void, visible?: (shown: boolean) => void, refresh?: () => unknown,
  * attachNavigator?: (navigator: FileNavigator) => void, locate?: (line: number, endLine: number) => unknown,
- * focusFileSearch?: () => void, focusSearch?: () => void, focusNavigator?: () => void }} DocumentController */
+ * focusFileSearch?: () => void, focusSearch?: () => void, focusNavigator?: () => void,
+ * selectReviewFile?: (path: string) => void }} DocumentController */
 /** @typedef {{cell: HTMLDivElement, section: HTMLElement, header: HTMLDivElement, body: HTMLDivElement,
  * tab: DockTab, controller?: DocumentController, wasVisible?: boolean, resize?:HTMLDivElement}} TabHost */
 /** @typedef {{ notify: ReturnType<typeof import('./notices.js').createNotices>,
@@ -32,7 +33,7 @@ import { emptyLayout, loadLayout, tabById, paneOf, closeTab, moveTab, splitPane,
 const navigatorSettings = shape({ open: optional(boolean), width: optional(number), folders: optional(array(string)), top: optional(number) });
 const toolTitleFields = shape({ path: optional(string), command: optional(string), pattern: optional(string) });
 const prefix = 'howhow.rightbar.';
-const glyphs = { guide: 'compass', changes: 'edit-outline', git: 'branch-outline', tool: 'inspect-outline', summary: 'api-outline', file: 'code-outline', files: 'folder-open', terminal: 'terminal-outline', info: 'inspect-outline' };
+const glyphs = { guide: 'compass', changes: 'edit-outline', review: 'code-outline', git: 'branch-outline', tool: 'inspect-outline', summary: 'api-outline', file: 'code-outline', files: 'folder-open', terminal: 'terminal-outline', info: 'inspect-outline' };
 /** @param {RightbarOptions} options */
 export function createRightbar({ notify, renderContent, onPresentation, openProjectFile, newTerminal }) {
   const panel = requiredElement('#rightbar'); const panelBody = requiredElement('.right-panelBody', HTMLElement, panel);
@@ -103,6 +104,7 @@ export function createRightbar({ notify, renderContent, onPresentation, openProj
     if (tab.kind === 'info') return '会话信息';
     if (tab.kind === 'guide') return '新标签页';
     if (!snapshot) return tab.reference;
+    if (tab.kind === 'review') { const at = snapshot.runs.findIndex(run => run.id === tab.reference); return at < 0 ? '审阅改动' : `审阅 · 第 ${at + 1} 轮`; }
     if (tab.kind === 'changes') { const at = snapshot.runs.findIndex(run => run.id === tab.reference); return at < 0 ? '文件改动' : `文件改动 · 第 ${at + 1} 轮`; }
     if (tab.kind === 'summary') { const at = snapshot.messages.filter(message => message.role === 'summary').findIndex(message => message.id === tab.reference); return `上下文摘要${at < 0 ? '' : ` · ${at + 1}`}`; }
     if (tab.kind === 'file') return tab.reference;
@@ -546,6 +548,11 @@ export function createRightbar({ notify, renderContent, onPresentation, openProj
     /** @param {Session} next */
     update(next) { if (next.id !== snapshot?.id) return; snapshot = next; for (const tab of record.tabs) hosts.get(key(tab.id))?.controller?.update?.(next); },
     openTool: /** @param {string} id */ (id) => open('tool', id), openSummary: /** @param {string} id */ (id) => open('summary', id), openChanges: /** @param {string} [id] */ (id) => open('changes', id),
+    /** @param {string} runId @param {string} [path] */
+    openReview(runId, path) {
+      open('review', runId);
+      if (path !== undefined && snapshot) hosts.get(key(`review:${runId}`))?.controller?.selectReviewFile?.(path);
+    },
     openFiles: (path='.') => open('files', path), openInfo: () => open('info'),
     searchFiles() {
       if (!record || !snapshot) return;

@@ -9,7 +9,7 @@ import { errorMessage } from './validation.js';
 import * as wire from './contracts.js';
 import { uiStorage } from './ui-state.js';
 import { request } from './api.js';
-import { element, setText, icon, requiredElement } from './dom.js';
+import { displayPath, element, setText, icon, requiredElement } from './dom.js';
 import { createCodeToolbar } from './code-card.js';
 import { highlightTokens, tokenSpans, languageForHint } from './highlight.js';
 import { fileButton } from './file-links.js';
@@ -85,12 +85,14 @@ export function renderInlineDiff(file, { maxLines = 16 } = {}) {
 /** @typedef {{ start:number, end:number, delta:number, busy:boolean, error:string }} ContextGap */
 /** @typedef {{side:'old'|'new',number:number,text:string}} DiffLine */
 /** @param {DiffSource} file @param {{maxLines?:number,loadContext?:(line:number,limit:number)=>Promise<string[]>,
- * sideBySide?:boolean,wrapLines?:boolean,onLine?:(anchor:HTMLButtonElement,line:DiffLine)=>void}} [options] */
-export function renderDiffCard(file, { maxLines = 16, loadContext, sideBySide = false, wrapLines = false, onLine } = {}) {
+ * sideBySide?:boolean,wrapLines?:boolean,toolbar?:boolean,review?:boolean,rowLimit?:number,onLine?:(anchor:HTMLButtonElement,line:DiffLine)=>void}} [options] */
+export function renderDiffCard(file, { maxLines = 16, loadContext, sideBySide = false, wrapLines = false, toolbar = true, review = false, rowLimit = Infinity, onLine } = {}) {
   const root = element('div', 'card-card diff-block row-diffBody compare-root');
   root.dataset.codeWrap = String(wrapLines);
   root.dataset.diff = '';
   const rows = diffRows(file); const language = languageForHint(file.path?.split('.').pop());
+  const rowLimitReached = rows.length > rowLimit;
+  if (rowLimitReached) rows.length = rowLimit;
   /** @type {Map<DiffRow,ContextGap>} */ const gaps = new Map([]);
   /** @type {Map<DiffRow,DiffRow[]>} */ const contextRows = new Map([]);
   if (loadContext) {
@@ -118,17 +120,23 @@ export function renderDiffCard(file, { maxLines = 16, loadContext, sideBySide = 
   /** @type {Map<DiffRow, import('./assets/shiki/core.mjs').Token[] | undefined> | undefined} */ let tokens;
   const storageKey = `howhow.diff.${JSON.stringify([file.path, file.before_version, file.after_version, maxLines])}`;
   let expanded = uiStorage.getItem(storageKey) === 'expanded';
-  const header = createCodeToolbar({language, copyText:file.diff, wrapped,
-    onWrap: enabled => {
-      wrapped = enabled;
-      root.dataset.codeWrap = String(enabled);
-      if (split) render();
-      else body.toggleAttribute('data-review-wrap', enabled);
-    }});
-  const switcher = element('button','card-action');switcher.type='button';switcher.ariaLabel='并排比较';tip(switcher,'并排比较');switcher.append(icon('dock-split',14));
-  switcher.ariaPressed = String(split);
-  switcher.addEventListener('click',()=>{split=!split;switcher.ariaPressed=String(split);tip(switcher,split?'统一比较':'并排比较');render();});header.querySelector('.card-actions')?.prepend(switcher);
-  const body = element('div', 'diff-body compare-body'); root.append(header,body);
+  const body = element('div', 'diff-body compare-body');
+  const switcher = toolbar ? element('button', 'card-action') : undefined;
+  if (switcher) {
+    const header = createCodeToolbar({ language, copyText: file.diff, wrapped,
+      onWrap: enabled => {
+        wrapped = enabled;
+        root.dataset.codeWrap = String(enabled);
+        if (split) render();
+        else body.toggleAttribute('data-review-wrap', enabled);
+      } });
+    switcher.type = 'button'; switcher.ariaLabel = '并排比较'; tip(switcher, '并排比较'); switcher.append(icon('dock-split', 14));
+    switcher.ariaPressed = String(split);
+    switcher.addEventListener('click', () => { split = !split; switcher.ariaPressed = String(split); tip(switcher, split ? '统一比较' : '并排比较'); render(); });
+    header.querySelector('.card-actions')?.prepend(switcher);
+    root.append(header);
+  }
+  root.append(body);
   /** @param {ContextGap} gap @param {DiffRow} row */
   function contextButton(gap, row) {
     const count = Math.min(20, gap.end - gap.start);
@@ -178,9 +186,8 @@ export function renderDiffCard(file, { maxLines = 16, loadContext, sideBySide = 
     if(['hunk','gap'].includes(row.kind))return element('div',`diff-line diff-${row.kind} compare-hunkHeader`,row.text);
     const node=element('div',`diff-line diff-${row.kind} compare-${side?'sideLine':'line'} compare-${row.kind}`);
     node.append(lineNumber(row, side ?? 'old'));
-    if (!side) {
-      node.append(lineNumber(row, 'new'), element('span', 'compare-sign', row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ''));
-    }
+    if (!side) node.append(lineNumber(row, 'new'));
+    if (!side || review) node.append(element('span', 'compare-sign', row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ''));
     const text = element('span', 'howhow-diff-source compare-text', row.text);
     const highlighted = tokens?.get(row);
     if (highlighted) text.replaceChildren(tokenSpans(highlighted));
@@ -230,7 +237,26 @@ export function renderDiffCard(file, { maxLines = 16, loadContext, sideBySide = 
           index++;
         }
       }
-      if (!wrapped) grid.append(left, right);
+      if (!wrapped) {
+        grid.append(left, right);
+        if (review) {
+          // Set the peer's remembered offset after the browser clamps its scroll position.
+          let leftOffset = 0;
+          let rightOffset = 0;
+          left.addEventListener('scroll', () => {
+            if (leftOffset === left.scrollLeft) return;
+            leftOffset = left.scrollLeft;
+            right.scrollLeft = leftOffset;
+            rightOffset = right.scrollLeft;
+          });
+          right.addEventListener('scroll', () => {
+            if (rightOffset === right.scrollLeft) return;
+            rightOffset = right.scrollLeft;
+            left.scrollLeft = rightOffset;
+            leftOffset = left.scrollLeft;
+          });
+        }
+      }
       body.append(grid);
     } else for (const row of displayRows) {
       const gap = gaps.get(row);
@@ -238,6 +264,7 @@ export function renderDiffCard(file, { maxLines = 16, loadContext, sideBySide = 
       if (!gap || row.text) body.append(line(row));
     }
     if(rows.length>maxLines){const toggle=element('button','diff-expand',expanded?'收起':`展开 ${rows.length-maxLines} 行`);toggle.type='button';toggle.addEventListener('click',()=>{expanded=!expanded;uiStorage.setItem(storageKey,expanded?'expanded':'collapsed');render();});body.append(toggle);}
+    if (rowLimitReached) body.append(element('p', 'detail-metadata', `仅显示前 ${rowLimit} 行差异`));
   }
   render();
   void highlightTokens(rows.map(row=>row.text).join('\n'),language).then(result=>{if(!result)return;tokens=new Map(rows.map((row,index)=>[row,result[index]]));if(!root.contains(getSelection()?.anchorNode ?? null) && !root.contains(document.activeElement))render();});
@@ -247,28 +274,104 @@ export function renderDiffCard(file, { maxLines = 16, loadContext, sideBySide = 
       if (split === sideBySide && wrapped === wrapLines) return;
       split = sideBySide;
       wrapped = wrapLines;
-      switcher.ariaPressed = String(split);
+      if (switcher) switcher.ariaPressed = String(split);
       root.dataset.codeWrap = String(wrapped);
       render();
     },
   });
 }
 
-/** @param {Run} run @param {(id:string, path?:string) => unknown} openChanges */
-export function createChangeSummary(run, openChanges) {
+/** @param {Run} run @param {string} project @param {(id:string, path?:string) => unknown} openChanges */
+export function createChangeSummary(run, project, openChanges) {
   const root=element('div','changed-card');root.dataset.changedFiles='';
   /** @type {Changes | undefined} */ let data;
   let expanded = false;
-  const header=element('button','changed-header');header.type='button';const title=element('span','changed-title',`${run.files.length} 个文件已修改`);const stat=element('span','changed-stat');header.append(title,stat);header.addEventListener('click',()=>openChanges?.(run.id));
+  const header = element('button', 'changed-header'); header.type = 'button';
+  const badge = element('span', 'changed-icon');
+  const symbol = element('span', 'changed-file-symbol'); symbol.ariaHidden = 'true'; badge.append(symbol);
+  const title = element('span', 'changed-title');
+  const stat = element('span', 'changed-stat');
+  const counts = element('span', 'changed-statCounts');
+  const hint = element('span', 'changed-previewHint', '在侧边栏预览');
+  const titles = element('span', 'changed-titles');
+  stat.append(counts, hint); titles.append(title, stat); header.append(badge, titles);
+  header.addEventListener('click', () => openChanges(run.id, (data?.files ?? run.files)[0]?.path));
   const list=element('ul','changed-list');const toggle=element('button','changed-toggle');toggle.type='button';root.append(header,list,toggle);
+  /** @param {string} path */
+  const fullPath = path => `${displayPath(project).replaceAll('\\', '/').replace(/\/$/, '')}/${path.replaceAll('\\', '/')}`;
+  const hoverOptions = { widthAnchor: root };
+  const countFormat = new Intl.NumberFormat('en-US');
+  /** @param {number} added @param {number} removed */
+  const lineCounts = (added, removed) => [element('span', 'row-diffAdded', `+${countFormat.format(added)}`),
+    element('span', 'row-diffRemoved', `−${countFormat.format(removed)}`)];
+  const changesRequest = request(wire.changes, `/api/runs/${run.id}/changes`);
   /** @param {{path:string}} file */
-  function preview(file){const host=element('div','howhow-change-hover');if(data){host.append(renderInlineDiff(data.files.find(row=>row.path===file.path)??{path:file.path,diff:''},{maxLines:16}));}else host.textContent='正在读取差异…';return host;}
-  function draw(){list.replaceChildren();const files=data?.files??run.files;stat.textContent=data?`+${data.files.reduce((sum,f)=>sum+f.added,0)}  −${data.files.reduce((sum,f)=>sum+f.removed,0)}`:'';
-    for(const file of expanded?files:files.slice(0,4)){const item=element('li');const button=element('button','changed-row');button.type='button';button.append(element('span','changed-path',file.path),element('span','changed-counts','added' in file ? `+${file.added} −${file.removed}` : ''));button.addEventListener('click',()=>openChanges?.(run.id,file.path));hoverCard(button,()=>preview(file));item.append(button);list.append(item);}
-    toggle.hidden=files.length<=4;toggle.textContent=expanded?'收起':`查看全部 ${files.length} 个文件`;toggle.ariaExpanded=String(expanded);
+  function preview(file) {
+    const host = element('div', 'howhow-change-hover');
+    const pathBar = element('div', 'changed-previewBar');
+    pathBar.append(element('span', 'changed-previewPath', fullPath(file.path)));
+    const details = element('div', 'changed-previewDetails');
+    host.append(pathBar, details);
+    /** @param {Changes} result */
+    function show(result) {
+      const diff = result.files.find(row => row.path === file.path);
+      if (diff?.added || diff?.removed) {
+        details.replaceChildren(renderDiffCard(diff, { toolbar: false, rowLimit: 5000, maxLines: Infinity }));
+      } else {
+        const status = !diff ? '此文件的改动已不可用。'
+          : diff.confirmation === 'unknown' ? '文件工具结果尚未确认。' : '修改前后的内容相同。';
+        details.replaceChildren(element('p', 'changed-previewStatus', status));
+      }
+    }
+    if (data) show(data);
+    else {
+      details.append(element('p', 'changed-previewStatus', '正在读取改动…'));
+      void showWhenReady();
+    }
+    async function showWhenReady() {
+      try { show(await changesRequest); }
+      catch (error) { details.replaceChildren(element('p', 'changed-previewStatus', `无法读取改动：${errorMessage(error)}`)); }
+    }
+    return host;
   }
+  function draw() {
+    list.replaceChildren();
+    const files = data?.files ?? run.files;
+    const only = files.length === 1 ? files[0] : undefined;
+    title.textContent = only ? `已编辑 ${only.path.split(/[\\/]/).at(-1)}` : `已编辑 ${files.length} 个文件`;
+    header.ariaLabel = only ? `查看 ${only.path} 的改动` : '在侧边栏查看本轮改动';
+    if (only) header.setAttribute('aria-description', fullPath(only.path));
+    root.toggleAttribute('data-single', !!only);
+    symbol.replaceChildren(only && /\.(?:md|mdx|markdown)$/i.test(only.path) ? element('span', '', 'MD') : icon('inspect-outline', 12));
+    list.hidden = !!only;
+    if (data) counts.replaceChildren(...lineCounts(data.files.reduce((sum, file) => sum + file.added, 0),
+      data.files.reduce((sum, file) => sum + file.removed, 0)));
+    if (!only) for (const file of expanded ? files : files.slice(0, 4)) {
+      const item = element('li');
+      const button = element('button', 'changed-row'); button.type = 'button';
+      button.ariaLabel = `查看 ${file.path} 的改动`;
+      button.setAttribute('aria-description', fullPath(file.path));
+      const rowCounts = element('span', 'changed-counts');
+      if ('added' in file) rowCounts.append(...lineCounts(file.added, file.removed));
+      button.append(element('span', 'changed-path', file.path), rowCounts);
+      button.addEventListener('click', () => openChanges(run.id, file.path));
+      hoverCard(button, () => preview(file), hoverOptions);
+      item.append(button); list.append(item);
+    }
+    toggle.hidden = files.length <= 4;
+    toggle.replaceChildren(element('span', '', expanded ? '收起' : `查看全部 ${files.length} 个文件`),
+      icon(expanded ? 'chevron-up-outline' : 'chevron-down-outline', 14));
+    toggle.ariaExpanded = String(expanded);
+  }
+  const first = run.files[0];
+  if (first && run.files.length === 1) hoverCard(header, () => preview(first), hoverOptions);
   toggle.addEventListener('click',()=>{expanded=!expanded;draw();});draw();
-  void request(wire.changes, `/api/runs/${run.id}/changes`).then(value=>{data=value;draw();}).catch(/** @param {unknown} error */ (error)=>{stat.textContent=errorMessage(error);});return root;
+  async function loadChanges() {
+    try { data = await changesRequest; draw(); }
+    catch (error) { counts.textContent = errorMessage(error); }
+  }
+  void loadChanges();
+  return root;
 }
 
 /** @param {ChangeOptions} options */
