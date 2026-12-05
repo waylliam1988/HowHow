@@ -130,6 +130,9 @@ class ShellAcceptance(unittest.TestCase):
         fourth = command(f, 3, 'awaiting_approval')
         decide(f, fourth)
         f.client.wait_finished(f.sid)
+        receipt = next(m['content'] for m in f.requests[-1]['messages']
+                       if m.get('tool_call_id') == 'command-2')
+        self.assertIn('本轮已执行相同命令', receipt)
         self.assertEqual((f.project / 'sub/runs.txt').read_text(), 'x')
         original = f.sid
         f.sid = f.client.call('/api/sessions', {'project': str(f.project)})['id']

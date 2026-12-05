@@ -11,7 +11,7 @@ mod tools;
 
 use context_maintenance::{ContextMaintenance, PreparedRequest, prepare_request_context};
 pub use tools::find_output;
-use tools::{FailureStreak, ReadProgress, ToolBatch, execute_tool_batch};
+use tools::{ToolBatch, ToolProgress, execute_tool_batch};
 pub async fn start_run(
     app: Arc<Application>,
     handle: Arc<session::SessionHandle>,
@@ -289,8 +289,7 @@ async fn drive_run(
     let shell_guidance = shell::guidance(&app.shell);
     let image_directory = vision_enabled.then(|| crate::image_resize::directory(&app.data_dir));
     let mut step = 0;
-    let mut previous_failure = FailureStreak::None;
-    let mut read_progress = ReadProgress::Advancing;
+    let mut progress = ToolProgress::default();
     loop {
         check_cancel(cancel).await?;
         step += 1;
@@ -334,7 +333,7 @@ async fn drive_run(
                 continue;
             }
             if !owner.pending(run_id).is_empty() {
-                read_progress = ReadProgress::Advancing;
+                progress.on_user_input();
             }
             owner.take_steering(run_id, step);
             let run = owner.active_run_mut(run_id)?;
@@ -407,16 +406,7 @@ async fn drive_run(
         check_cancel(cancel).await?;
         let has_tools = generation.tool_count() > 0;
         if has_tools {
-            execute_tool_batch(
-                app,
-                handle,
-                run_id,
-                &batch,
-                cancel,
-                &mut previous_failure,
-                &mut read_progress,
-            )
-            .await?;
+            execute_tool_batch(app, handle, run_id, &batch, cancel, &mut progress).await?;
         }
         // Taking steering and deciding the terminal outcome are serialized with submit/withdraw.
         let mut owner = handle.owner.lock().await;

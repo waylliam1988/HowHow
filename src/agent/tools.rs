@@ -1,8 +1,10 @@
 use super::check_cancel;
+use crate::approval::{CommandMode, CommandOutcome, CommandRecord, CommandState};
 use crate::errors::ErrorCode;
 use crate::{application::Application, files, session, shell};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 pub(super) struct ToolBatch {
@@ -12,7 +14,7 @@ pub(super) struct ToolBatch {
 }
 
 #[derive(Default)]
-pub(super) enum FailureStreak {
+enum FailureStreak {
     #[default]
     None,
     Repeating {
@@ -35,7 +37,7 @@ impl FailureStreak {
 }
 
 #[derive(Default)]
-pub(super) enum ReadProgress {
+enum ReadProgress {
     #[default]
     Advancing,
     Repeating {
@@ -75,14 +77,99 @@ impl ReadProgress {
         count
     }
 }
+
+#[derive(Hash, PartialEq, Eq)]
+struct CommandObservation {
+    command: String,
+    cwd: PathBuf,
+    mode: CommandMode,
+    code: Option<i32>,
+    output: String,
+}
+
+#[derive(Default)]
+pub(super) struct ToolProgress {
+    failure: FailureStreak,
+    reads: ReadProgress,
+    edits: BTreeMap<String, (String, BTreeMap<String, u8>)>,
+    commands: HashSet<CommandObservation>,
+}
+
+impl ToolProgress {
+    pub(super) fn on_user_input(&mut self) {
+        self.reads = ReadProgress::Advancing;
+        self.edits.clear();
+        self.commands.clear();
+    }
+
+    fn observe_edit(
+        &mut self,
+        result: &mut Value,
+        intent: Option<files::FileVersion>,
+    ) -> anyhow::Result<()> {
+        let (Some(path), Some(status)) = (result["path"].as_str(), result["status"].as_str())
+        else {
+            return Ok(());
+        };
+        if matches!(status, "created" | "modified" | "deleted") {
+            self.edits.remove(path);
+        }
+        let (Some(intent), Some(version), "unchanged") =
+            (intent, result["version"].as_str(), status)
+        else {
+            return Ok(());
+        };
+        let (observed_version, counts) = self.edits.entry(path.to_owned()).or_default();
+        if observed_version != version {
+            version.clone_into(observed_version);
+            counts.clear();
+        }
+        let count = counts.entry(intent.0).or_default();
+        *count += 1;
+        if *count >= 3 {
+            return Err(crate::errors::error(
+                ErrorCode::RepeatedEdit,
+                format!("本轮已对同一版本的 {path} 提交三次相同编辑，文件无变化，已停止。"),
+            ));
+        }
+        if *count == 2 {
+            result["notice"] =
+                json!("本轮已两次提交相同编辑，文件无变化。请核对已有内容，避免再次提交相同编辑。");
+        }
+        Ok(())
+    }
+
+    fn observe_command(&mut self, record: &CommandRecord) -> bool {
+        let CommandState::Finished {
+            outcome: CommandOutcome::Exited { code },
+        } = record.state
+        else {
+            return false;
+        };
+        let output = &record.output;
+        if output.truncated
+            || output.encoding_loss
+            || output.saved_bytes != output.tail.len() as u64
+        {
+            return false;
+        }
+        !self.commands.insert(CommandObservation {
+            command: record.binding.command.clone(),
+            cwd: record.binding.cwd.clone(),
+            mode: record.binding.mode,
+            code,
+            output: output.tail.clone(),
+        })
+    }
+}
+
 pub(super) async fn execute_tool_batch(
     app: &Application,
     handle: &session::SessionHandle,
     run_id: &session::RunId,
     batch: &ToolBatch,
     cancel: &CancellationToken,
-    previous_failure: &mut FailureStreak,
-    read_progress: &mut ReadProgress,
+    progress: &mut ToolProgress,
 ) -> anyhow::Result<()> {
     let message_id = &batch.message_id;
     let (blocks, mut instructions) = {
@@ -103,7 +190,6 @@ pub(super) async fn execute_tool_batch(
             .collect::<BTreeMap<_, _>>();
         (blocks, instructions)
     };
-    let mut repeated_tool_failure = None;
     for block in blocks.iter().cloned() {
         let session::BlockContent::Tool {
             name,
@@ -138,6 +224,7 @@ pub(super) async fn execute_tool_batch(
         }
         let decoded = files::decode_tool_args(&name, &arguments);
         let mut repairs = Vec::new();
+        let mut edit_intent = None;
         let execution = match decoded {
             Err(error) => Err(error),
             Ok((request, normalized)) => {
@@ -164,6 +251,12 @@ pub(super) async fn execute_tool_batch(
                                 "当前会话为只读权限，不能修改文件",
                             ))
                         } else {
+                            if let files::MutationRequest::Edit(edit) = &request {
+                                edit_intent = Some(files::version(&serde_json::to_vec(&(
+                                    &edit.content,
+                                    &edit.replacements,
+                                ))?));
+                            }
                             files::execute_mutation(
                                 app,
                                 handle,
@@ -198,6 +291,7 @@ pub(super) async fn execute_tool_batch(
             }
         };
         let mut owner = handle.owner.lock().await;
+        let mut stop = None;
         let (mut result, metadata, state) = match execution {
             Ok(mut execution) => {
                 let mut has_read = false;
@@ -207,7 +301,7 @@ pub(super) async fn execute_tool_batch(
                         continue;
                     }
                     has_read = true;
-                    let repeated = read_progress.observe(&owner.read_references, &reference);
+                    let repeated = progress.reads.observe(&owner.read_references, &reference);
                     if repeated >= 2 {
                         execution.result["read_notice"] = json!(format!(
                             "同一版本的该范围已返回，连续 {} 次没有新读取覆盖。请根据已有正文给出结论，或用 grep 定位真正缺少的代码。继续递增到未读范围属于正常分页。",
@@ -237,8 +331,8 @@ pub(super) async fn execute_tool_batch(
                     .is_some_and(|error| !error.is_null())
                 {
                     let failure = format!("{name}\n{arguments}\n{}", execution.result["error"]);
-                    if previous_failure.record(failure.clone()) {
-                        repeated_tool_failure = Some(crate::errors::error(
+                    if progress.failure.record(failure.clone()) {
+                        stop = Some(crate::errors::error(
                             ErrorCode::RepeatedToolError,
                             format!("相同参数和错误连续三次，停止空转。\n{failure}"),
                         ));
@@ -246,9 +340,9 @@ pub(super) async fn execute_tool_batch(
                     session::ToolState::Error
                 } else {
                     if !has_read {
-                        *read_progress = ReadProgress::Advancing;
+                        progress.reads = ReadProgress::Advancing;
                     }
-                    *previous_failure = FailureStreak::None;
+                    progress.failure = FailureStreak::None;
                     session::ToolState::Ok
                 };
                 if state == session::ToolState::Ok {
@@ -264,13 +358,29 @@ pub(super) async fn execute_tool_batch(
                 } else {
                     execution.metadata.instruction_changes.clear();
                 }
+                if matches!(name.as_str(), "edit" | "write_file" | "delete_file") {
+                    stop = stop.or(progress
+                        .observe_edit(&mut execution.result, edit_intent)
+                        .err());
+                }
+                if let Some(id) = &execution.metadata.command_id
+                    && let Some(command) = owner
+                        .commands
+                        .iter()
+                        .rev()
+                        .find(|command| &command.id == id)
+                    && progress.observe_command(command)
+                {
+                    execution.result["repeat_notice"] =
+                        json!("本轮已执行相同命令，退出状态和输出相同。请根据已有结果决定下一步。");
+                }
                 (execution.result, execution.metadata, state)
             }
             Err(error) => {
                 let result = files::error_result(&error);
                 let failure = format!("{name}\n{arguments}\n{result}");
-                if previous_failure.record(failure.clone()) {
-                    repeated_tool_failure = Some(crate::errors::error(
+                if progress.failure.record(failure.clone()) {
+                    stop = Some(crate::errors::error(
                         ErrorCode::RepeatedToolError,
                         format!("相同参数和错误连续三次，停止空转。\n{failure}"),
                     ));
@@ -294,12 +404,12 @@ pub(super) async fn execute_tool_batch(
             timing,
         )?;
         app.publish(handle, &owner).await?;
-    }
-    if let Some(failure) = repeated_tool_failure {
-        return Err(failure);
+        if let Some(failure) = stop {
+            return Err(failure);
+        }
     }
     crate::errors::require(
-        !matches!(read_progress, ReadProgress::Repeating { count: 5.. }),
+        !matches!(progress.reads, ReadProgress::Repeating { count: 5.. }),
         ErrorCode::RepeatedRead,
         "连续五次读取已覆盖的相同版本范围，未取得新代码；已保留真实结果，请检查已有内容后继续。",
     )?;

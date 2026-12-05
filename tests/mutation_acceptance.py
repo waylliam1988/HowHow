@@ -30,7 +30,19 @@ class EditModel(MockModel):
         fixture.requests.append(request)
         number = len(fixture.requests)
         calls = []
-        if fixture.mode == 'recover-range':
+        if fixture.mode == 'repeat-unchanged':
+            calls = {
+                1: [('original', 'read_file', {'path': 'sample.py'})],
+                2: [('unchanged-1', 'edit', {'path': 'sample.py', 'old_string': 'return 1',
+                                            'new_string': 'return 1'})],
+                3: [('reread', 'read_file', {'path': './sample.py'})],
+                4: [('unchanged-2', 'edit', {'filePath': './sample.py', 'replacements': [
+                    {'old_string': 'return 1', 'new_string': 'return 1'}]})],
+                5: [('unchanged-3', 'edit', {'path': 'sample.py', 'old_string': 'return 1',
+                                            'new_string': 'return 1'}),
+                    ('must-stop', 'write_file', {'path': 'unexpected.txt', 'content': 'unexecuted'})],
+            }.get(number, [])
+        elif fixture.mode == 'recover-range':
             old = ''.join(f'行 {line:02d} before\n' for line in range(50, 62))
             edit = {'path': 'target.txt', 'old_string': old, 'new_string': 'updated\n'}
             if number == 1:
@@ -216,6 +228,27 @@ class MutationFixture:
 
 
 class MutationAcceptance(unittest.TestCase):
+    def test_repeated_unchanged_edits_stop_after_saving_the_third_result(self):
+        f = MutationFixture('repeat-unchanged')
+        self.addCleanup(f.close)
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        run = final['runs'][-1]
+        self.assertEqual(run['state']['outcome'], 'failed')
+        self.assertTrue(run['error'].startswith('RepeatedEdit:'), run)
+        tools = {b['call_id']: b for m in final['messages'] for b in m['blocks']
+                 if b['kind'] == 'tool'}
+        unchanged = [tools[f'unchanged-{i}']['result'] for i in range(1, 4)]
+        self.assertTrue(all(result['status'] == 'unchanged' for result in unchanged))
+        self.assertEqual(len({result['version'] for result in unchanged}), 1)
+        self.assertEqual(tools['must-stop']['state'], 'stopped')
+        self.assertEqual(len(f.requests), 5)
+        receipt = next(m['content'] for m in f.requests[-1]['messages']
+                       if m.get('tool_call_id') == 'unchanged-2')
+        self.assertIn('两次提交相同编辑', receipt)
+        self.assertEqual((f.project / 'sample.py').read_bytes(), ORIGINAL)
+        self.assertFalse((f.project / 'unexpected.txt').exists())
+
     def test_path_candidates_and_directory_hint_are_actionable(self):
         fixture = self.fixture
         fixture.mode = 'path-recovery'

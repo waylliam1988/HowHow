@@ -542,7 +542,7 @@ pub async fn execute_mutation(
     if plan.before == plan.after {
         return Ok(ToolExecution {
             result: json!({"status":"unchanged","path":path,
-            "matches":plan.matches}),
+            "matches":plan.matches,"version":plan.before.as_deref().map(version)}),
             references: Vec::new(),
             metadata: Default::default(),
         });

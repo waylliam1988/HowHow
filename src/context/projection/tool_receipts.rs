@@ -92,6 +92,9 @@ fn run(result: &Value) -> Option<String> {
     if output["encoding_loss"] == true {
         content.push_str("\n[部分日志字符无法按原编码解码。]");
     }
+    if let Some(notice) = result["repeat_notice"].as_str() {
+        let _ = write!(content, "\n\n[提示：{notice}]");
+    }
     Some(content)
 }
 
