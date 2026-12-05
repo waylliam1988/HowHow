@@ -148,7 +148,7 @@ def verify(exe, dev_ui):
             client = Client(url)
             assert client.snapshot(session)["draft"]["text"] == "关窗前刚输入的草稿"
             window = Desktop(backend="uia").window(handle=hwnd)
-            draft = window.child_window(title="消息", control_type="Edit").wait("ready", timeout=15)
+            draft = window.child_window(auto_id="draft", control_type="Edit").wait("ready", timeout=15)
             wait_for(lambda: draft.get_value() == "关窗前刚输入的草稿", "restored draft")
             client.call(f"/api/sessions/{session}/terminals", {"shell": "cmd"})
             children = [child for child in psutil.Process(proc.pid).children(recursive=True)
