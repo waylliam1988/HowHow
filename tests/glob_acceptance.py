@@ -114,6 +114,7 @@ def verify_browser(fixture):
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.goto(fixture.client.url)
+        page.locator('[data-turn-process]').click()
         rows = page.locator('.row-root[data-tool="glob"]')
         rows.first.wait_for()
         assert rows.count() == 8

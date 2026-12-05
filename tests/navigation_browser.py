@@ -105,6 +105,7 @@ def main():
             page.locator('#collapse-history').click(); page.set_viewport_size({'width':1440,'height':1000})
             checks.append('窄屏 Ctrl+K 打开抽屉并聚焦搜索；菜单不被抽屉抢焦点，Escape 返回触发按钮')
 
+            page.locator('[data-turn-process]').click()
             open_inspection(page,0); open_inspection(page,1)
             assert page.locator('#rightbar-tabs [data-dock-kind="tool"]').count() == 2
             ids = page.locator('#rightbar-tabs [data-dock-kind="tool"]').evaluate_all('es=>es.map(e=>e.dataset.dockTab)')

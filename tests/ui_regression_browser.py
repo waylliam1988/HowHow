@@ -74,8 +74,6 @@ def main():
             except HTTPError as error:
                 assert error.code in (422, 400)
         checks.append('只读按行预览直达 900 行；拒绝混合单位、无效行号和越界路径，不注册模型编辑引用')
-        f.start()
-        snapshot = f.finish()
         with sync_playwright() as p:
             browser = p.chromium.launch(channel='msedge', headless=True)
             context = browser.new_context(viewport={'width': 1440, 'height': 1000}, reduced_motion='reduce')
@@ -87,6 +85,23 @@ def main():
             page.on('response', lambda response: failed_assets.append(response.url) if '/assets/' in response.url and response.status >= 400 else None)
             page.goto(f.client.url)
             page.wait_for_selector('#draft[contenteditable=true]')
+            f.start()
+            process_tool = page.locator('.row-root[data-tool="read_file"]').first
+            expect(process_tool).to_be_visible()
+            snapshot = f.finish()
+            process = page.locator('[data-turn-process]')
+            reasoning = page.locator('.reasoning-root').first
+            answer = page.get_by_text('文件工具已完成；请检查真实 diff。', exact=True)
+            expect(process).to_have_attribute('aria-expanded', 'false')
+            expect(reasoning).to_be_hidden()
+            expect(process_tool).to_be_hidden()
+            expect(answer).to_be_visible()
+            process.click()
+            expect(process).to_have_attribute('aria-expanded', 'true')
+            expect(reasoning).to_be_visible()
+            expect(process_tool).to_be_visible()
+            expect(answer).to_be_visible()
+            checks.append('正常完成立即收起思考与工具过程；可手动展开，最终回答持续可见')
             page.locator('#draft').fill('原草稿\n继续保留')
             page.evaluate('''async () => {
               const {parseFileLink, projectRelativePath}=await import('/file-links.js');

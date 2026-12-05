@@ -153,6 +153,7 @@ class FilesAndArchive(ExperienceCase):
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.goto(self.c.url)
+            page.locator('[data-turn-process]').click()
             page.wait_for_selector('#timeline .row-root:visible')
             gaps = page.locator('#timeline .row-root').evaluate_all('''rows => rows.map(row => {
                 let previous = row.previousElementSibling;

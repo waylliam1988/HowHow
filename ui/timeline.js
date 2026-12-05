@@ -295,8 +295,7 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
     const interleaved = messages.some(message => message.role === 'user' && message.delivery?.kind === 'included');
     const hasContent = !interleaved && messages.some(message => message.blocks.some(block => (block.kind === 'reasoning' && hasText(block)) || block.kind === 'tool' || (block.kind === 'text' && hasText(block) && message.role === 'assistant' && message.id !== answer?.id)));
     const key = `howhow.turn.${run.id}`;
-    const open = run.state.kind !== 'finished' || run.state.outcome !== 'completed' || !hasContent || uiStorage.getItem(key) === 'open'
-      || (uiStorage.getItem(key) !== 'closed' && snapshot.runs.at(-1)?.id === run.id);
+    const open = run.state.kind !== 'finished' || run.state.outcome !== 'completed' || !hasContent || uiStorage.getItem(key) === 'open';
     return { answer, hasContent, open, key, messages };
   }
   /** @param {Run} run */

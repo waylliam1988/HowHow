@@ -52,6 +52,7 @@ def main():
             page.wait_for_function("() => !document.querySelector('.approval-root:not([hidden])')")
             assert (f.project / 'runs.txt').read_text() == 'xx'
             assert f.client.snapshot(f.sid)['commands'][1]['permission_source'] == record['id']
+            page.locator('[data-turn-process]').click()
             row = page.locator(".row-root[data-tool='run']").first
             row.locator('[data-disclosure-row]').click()
             page.wait_for_selector('[data-terminal-output]')

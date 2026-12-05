@@ -45,6 +45,7 @@ def main():
             assert draft.inner_text() == '已有草稿\n保持选区'
             checks.append('左栏默认 280、拖拽 264–420、56px 收起、重新展开回默认宽；草稿保留')
 
+            page.locator('[data-turn-process]').click()
             tool = page.locator('.row-root[data-tool="edit"]').first
             tool.locator('[data-disclosure-row]').click(); tool.get_by_role('button', name='查看详情').click()
             page.wait_for_selector('.tool-inspection')

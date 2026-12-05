@@ -117,6 +117,7 @@ def main():
                 assert ('return 30' if mode == 'external' else 'return 3') in page.locator('#changes-body').inner_text()
                 checks.append({'check': '真实 before→最终 after、三文件 diff、运行中禁用 Undo', 'mode': mode})
                 page.locator('#rightbar-collapse').click()
+                page.locator('[data-turn-process]').click()
                 tool = page.locator(".row-root[data-tool='edit'][data-state='ok']").first
                 tool.locator('[data-disclosure-row]').click()
                 tool.locator('[data-diff]').wait_for()
