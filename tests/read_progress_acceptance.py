@@ -447,21 +447,22 @@ def receipt_reduction(overflow, with_previous_summary=False):
             summary = {'id': str(uuid.uuid4()), 'run_id': previous_run, 'role': 'summary',
                        'delivery': None, 'step': 1, 'finish_reason': 'stop', 'blocks': [
                            {'id': str(uuid.uuid4()), 'kind': 'text', 'text': 'Previous verified checkpoint.'}]}
-            expected_attempt = {'kind': 'committed', 'run_id': previous_run, 'covered_messages': 6,
-                                'input_before': 18000, 'input_after': 5000, 'trigger': 16384}
+            expected_attempt = {'kind': 'committed', 'run_id': previous_run, 'summary_id': summary['id'],
+                                'covered_messages': 6, 'input_before': 18000, 'input_after': 5000, 'trigger': 16384}
             pinned = {**summary, 'id': str(uuid.uuid4()), 'role': 'user',
                       'blocks': [{'id': str(uuid.uuid4()), 'kind': 'text', 'text': 'PINNED_OLD_INPUT'}]}
             source = {**summary, 'id': str(uuid.uuid4()), 'role': 'assistant',
                       'blocks': [{'id': str(uuid.uuid4()), 'kind': 'text', 'text': 'COVERED_OLD_BODY'}]}
             with closing(sqlite3.connect(f.data / 'howhow.sqlite3')) as db, db:
                 stored = json.loads(db.execute('SELECT document FROM sessions WHERE id=?', (f.sid,)).fetchone()[0])
-                stored['projection'].update(summary_message_id=summary['id'], covered_through=source['id'],
-                                            pinned_user_ids=[pinned['id']], last_attempt=expected_attempt)
+                stored['projection'].update(
+                    checkpoints=[{'summary_id': summary['id'], 'source_ids': [source['id']]}],
+                    last_attempt=expected_attempt,
+                )
                 db.execute('UPDATE sessions SET document=? WHERE id=?', (json.dumps(stored), f.sid))
                 db.executemany('INSERT INTO messages(session_id,position,document) VALUES (?,?,?)',
                                [(f.sid, index, json.dumps(item))
                                 for index, item in enumerate((pinned, source, summary))])
-            expected_attempt = {**expected_attempt, 'summary_id': summary['id']}
             f.launch()
         f.start()
         snapshot = f.client.wait_finished(f.sid)

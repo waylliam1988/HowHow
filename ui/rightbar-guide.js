@@ -7,7 +7,7 @@
  * newTerminal:(shell?:string,target?:string)=>unknown,
  * title:(tab:Pick<DockTab,'kind'|'reference'|'title'>)=>string}} GuideOptions */
 import * as wire from './contracts.js';
-import { request, httpCode, httpStatus } from './api.js';
+import { request } from './api.js';
 import { element, icon } from './dom.js';
 import { menu, keys, iconButton } from './popups.js';
 import { resolveShortcut, terminalShortcut } from './preferences.js';
@@ -63,23 +63,16 @@ export function createRightbarGuide({ pane, getSession, open, openProjectFile, n
       ...options, onClose: () => discovery.abort(),
     });
     try {
-      const requestOptions = { signal: discovery.signal };
-      const result = await request(wire.terminalShells, '/api/terminal-shells', requestOptions).catch(/** @param {unknown} error */ async (error) => {
-        if (httpCode(error) !== 'InvalidAsset' && httpStatus(error) !== 404) throw error;
-        const { shell } = await request(wire.bootstrap, '/api/bootstrap', requestOptions);
-        return { shells: [{ id: 'default', title: ['PowerShell', shell?.version].filter(Boolean).join(' ') }], legacy: true };
-      });
+      const result = await request(wire.terminalShells, '/api/terminal-shells', { signal: discovery.signal });
       if (discovery.signal.aborted || getSession()?.id !== session || !chooseShell.isConnected
           || chooseShell.closest('[hidden], [inert]')) return;
-      const legacy = 'legacy' in result && result.legacy === true;
-      const selected = legacy ? 'default' : localStorage.getItem('howhow.terminal-shell') ?? 'default';
+      const selected = localStorage.getItem('howhow.terminal-shell') ?? 'default';
       /** @type {import('./popups.js').MenuItem[]} */
       const choices = result.shells.map(shell => ({
         label: shell.title,
         checked: shell.id === selected,
-        run: () => newTerminal(legacy ? undefined : shell.id, pane()?.id),
+        run: () => newTerminal(shell.id, pane()?.id),
       }));
-      if (legacy) choices.push({ label: '更新 HowHow 后端可选择其他 Shell', disabled: true });
       menu(chooseShell, choices.length ? choices : [{ label: '未找到可用 Shell', disabled: true }], options);
     } catch (error) {
       if (discovery.signal.aborted || getSession()?.id !== session || !chooseShell.isConnected

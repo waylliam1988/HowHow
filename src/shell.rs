@@ -337,7 +337,11 @@ pub async fn execute(
                 }
             }
             Err(_) if cancel.is_cancelled() => approval::CommandOutcome::Cancelled,
-            Err(error) if error.to_string().starts_with("ProcessLaunchFailed") => {
+            Err(error)
+                if error
+                    .downcast_ref::<crate::errors::OperatorError>()
+                    .is_some_and(|error| error.code == ErrorCode::ProcessLaunchFailed) =>
+            {
                 approval::CommandOutcome::SpawnFailed {
                     message: error.to_string(),
                 }

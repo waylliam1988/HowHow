@@ -26,8 +26,6 @@ def main():
             result = page.evaluate("""async()=>{
               const d=await import('/dock.js');
               const test=(value,label)=>{if(!value)throw new Error(label)};
-              const migrated=d.loadLayout({view:'expanded',mode:'push',tabs:[{kind:'tool',reference:'old',scrollTop:12},{kind:'tool',reference:'old'}],selected:'tool'});
-              test(migrated.version===2&&migrated.tabs.length===1&&migrated.panes[0].selected==='tool:old','legacy migration');
               const state=d.emptyLayout();state.view='expanded';
               for(const id of ['a','b','c']){state.tabs.push({id,kind:'tool',reference:id,scrollTop:0});state.panes[0].tabs.push(id)}state.panes[0].selected='a';
               const second=d.splitPane(state,'main','right','b');
@@ -41,7 +39,7 @@ def main():
               return true;
             }""")
             assert result
-            checks.append('实际 ES Modules：旧布局迁移、去重、两栏上限、浮窗/收回/关闭不丢文档；拒绝重复布局和无效滚动值')
+            checks.append('实际 ES Modules：两栏上限、浮窗/收回/关闭不丢文档；拒绝重复布局和无效滚动值')
             draft=page.locator('#draft');draft.fill('详情流式更新不能覆盖此草稿')
             f.start(); command(f,kind='awaiting_approval')
             tool=page.locator('.row-root[data-tool="run"]').first

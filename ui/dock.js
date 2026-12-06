@@ -10,8 +10,6 @@ const documentKind = choice('guide', 'changes', 'review', 'git', 'tool', 'summar
 const view = choice('collapsed', 'expanded');
 const mode = choice('push', 'fullscreen');
 const rectFields = shape({ x: number, y: number, width: number, height: number });
-const legacyTab = shape({ kind: documentKind, reference: optional(string), scrollTop: optional(number) });
-const legacyLayout = shape({ version: optional(unrestricted), view, mode, tabs: array(unrestricted), selected: optional(unrestricted) });
 const tabFields = shape({ id: string, kind: documentKind, reference: string, scrollTop: number, title: optional(string) });
 const paneFields = shape({ id: string, tabs: array(string), selected: nullable(string), share: number, stripScroll: optional(number) });
 const layoutFields = shape({ version: choice(2), view, mode, tabs: array(tabFields), panes: array(paneFields),
@@ -52,20 +50,6 @@ export function resistedRect(rect) {
 }
 /** @param {unknown} stored @returns {DockLayout} */
 export function loadLayout(stored) {
-  if (legacyLayout(stored) && stored.version !== 2) {
-    const migrated = emptyLayout(); migrated.view = stored.view; migrated.mode = stored.mode;
-    const first = migrated.panes[0];
-    if (!first) return migrated;
-    for (const old of stored.tabs) {
-      if (!legacyTab(old) || old.kind === 'guide') continue;
-      const id = `${old.kind}:${old.reference ?? ''}`;
-      if (migrated.tabs.some(tab => tab.id === id)) continue;
-      migrated.tabs.push({ id, kind: old.kind, reference: old.reference ?? '', scrollTop: old.scrollTop !== undefined && old.scrollTop >= 0 ? old.scrollTop : 0 });
-      first.tabs.push(id); if (stored.selected === old.kind) first.selected = id;
-    }
-    first.selected ??= first.tabs[0] ?? null;
-    if (!migrated.tabs.length) migrated.view = 'collapsed'; return migrated;
-  }
   if (!layoutFields(stored) || stored.panes.length < 1 || stored.panes.length > 2) return emptyLayout();
   const remaining = new Set(stored.tabs.map(tab => tab.id));
   if (remaining.size !== stored.tabs.length || stored.tabs.some(tab => tab.scrollTop < 0)) return emptyLayout();

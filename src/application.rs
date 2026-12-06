@@ -137,35 +137,7 @@ impl Application {
             .await
             .with_context(data_error)?;
         let mut sessions = HashMap::new();
-        let saved_sessions = store.load().await?;
-        let sources: HashMap<_, _> = saved_sessions
-            .iter()
-            .map(|session| (&session.id, session))
-            .collect();
-        let legacy_boundaries: HashMap<_, _> = saved_sessions
-            .iter()
-            .filter_map(|child| {
-                let origin = child.experience.origin.as_ref()?;
-                if origin.inherited_through.is_some() {
-                    return None;
-                }
-                let source = sources.get(&origin.session_id)?;
-                let index = source
-                    .messages
-                    .iter()
-                    .position(|message| message.id == origin.message_id)?;
-                let inherited = child.messages.get(index)?;
-                (inherited.role == session::Role::Assistant
-                    && inherited.finish_reason.as_deref() == Some("stop"))
-                .then(|| (child.id.clone(), inherited.id.clone()))
-            })
-            .collect();
-        for mut session in saved_sessions {
-            if let Some(id) = legacy_boundaries.get(&session.id)
-                && let Some(origin) = &mut session.experience.origin
-            {
-                origin.inherited_through = Some(id.clone());
-            }
+        for mut session in store.load().await? {
             let had_pending = session.experience.queue.iter().any(|item| {
                 matches!(
                     item.state,
