@@ -170,47 +170,17 @@ async fn start_run_inner(
     let _ = app.session_updates.send(());
     drop(owner);
     let background_id = run_id.clone();
-    tokio::spawn(async move {
-        let result = drive_run(&app, &handle, &background_id, &cancellation).await;
-        let mut owner = handle.owner.lock().await;
-        match result {
-            Ok(()) => {
-                if owner.active_run().is_some() {
-                    owner.finish(&background_id, session::RunOutcome::Completed, None);
-                }
-            }
-            Err(error) => {
-                let outcome = if cancellation.is_cancelled() {
-                    session::RunOutcome::Cancelled
-                } else {
-                    session::RunOutcome::Failed
-                };
-                owner.finish(&background_id, outcome, Some(error));
-            }
-        }
-        if owner.runs.last().is_some_and(|run| {
-            !matches!(
-                run.state,
-                session::RunState::Finished {
-                    outcome: session::RunOutcome::Completed
-                }
-            )
-        }) {
-            crate::experience::hold_queue(&mut owner, "运行未完成；请检查结果后手动继续排队消息");
-        }
-        if let Err(error) = app.publish(&handle, &owner).await {
-            eprintln!("保存运行终态失败：{error:#}");
-        }
-        let project = owner.project.clone();
-        drop(owner);
-        let mut gates = app.projects.lock().await;
-        if gates.get(&project) == Some(&background_id) {
-            gates.remove(&project);
-        }
-        *handle.cancellation.lock().await = None;
-        drop(gates);
-        let _ = app.session_updates.send(());
-    });
+    let work_app = app.clone();
+    let work_handle = handle.clone();
+    let work_id = background_id.clone();
+    let work_cancel = cancellation.clone();
+    tokio::spawn(supervise_run(
+        app,
+        handle,
+        background_id,
+        cancellation,
+        async move { drive_run(&work_app, &work_handle, &work_id, &work_cancel).await },
+    ));
     Ok(run_id)
 }
 
@@ -265,6 +235,60 @@ fn same_context(left: &session::Session, right: &session::Session) -> bool {
         && left.projection == right.projection
         && provider::ToolSet::for_session(left) == provider::ToolSet::for_session(right)
 }
+
+async fn supervise_run<F>(
+    app: Arc<Application>,
+    handle: Arc<session::SessionHandle>,
+    background_id: session::RunId,
+    cancellation: CancellationToken,
+    work: F,
+) where
+    F: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    let result = match tokio::spawn(work).await {
+        Ok(result) => result,
+        Err(join_error) => Err(anyhow::anyhow!("运行任务异常中止：{join_error}")),
+    };
+    let mut owner = handle.owner.lock().await;
+    match result {
+        Ok(()) => {
+            if owner.active_run().is_some() {
+                owner.finish(&background_id, session::RunOutcome::Completed, None);
+            }
+        }
+        Err(error) => {
+            let outcome = if cancellation.is_cancelled() {
+                session::RunOutcome::Cancelled
+            } else {
+                session::RunOutcome::Failed
+            };
+            owner.finish(&background_id, outcome, Some(error));
+        }
+    }
+    if owner.runs.last().is_some_and(|run| {
+        !matches!(
+            run.state,
+            session::RunState::Finished {
+                outcome: session::RunOutcome::Completed
+            }
+        )
+    }) {
+        crate::experience::hold_queue(&mut owner, "运行未完成；请检查结果后手动继续排队消息");
+    }
+    if let Err(error) = app.publish(&handle, &owner).await {
+        eprintln!("保存运行终态失败：{error:#}");
+    }
+    let project = owner.project.clone();
+    drop(owner);
+    let mut gates = app.projects.lock().await;
+    if gates.get(&project) == Some(&background_id) {
+        gates.remove(&project);
+    }
+    *handle.cancellation.lock().await = None;
+    drop(gates);
+    let _ = app.session_updates.send(());
+}
+
 async fn drive_run(
     app: &Application,
     handle: &session::SessionHandle,

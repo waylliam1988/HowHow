@@ -120,7 +120,7 @@ pub fn list_paths(
             return false;
         }
         !entry.file_type().is_some_and(|kind| kind.is_dir())
-            || (!matches!(name.as_ref(), ".git" | "target" | "node_modules" | ".venv")
+            || (!crate::files::EXCLUDED_DIRECTORIES.contains(&name.as_ref())
                 && !std::fs::symlink_metadata(entry.path())
                     .is_ok_and(|metadata| is_link(entry.path(), &metadata).unwrap_or(true)))
     });
@@ -217,7 +217,7 @@ pub fn list_paths(
     let complete = truncation.is_empty();
     let mut result = json!({"path":request.path,"pattern":pattern,"entries":entries,
         "visited_entries":visited,"complete":complete,"truncation":truncation,
-        "excluded_directories":[".git","target","node_modules",".venv"],
+        "excluded_directories":crate::files::EXCLUDED_DIRECTORIES,
         "next_action":(!complete).then_some("请缩小 path 或 pattern；没有 offset 分页。"),
         "notice":"pattern 相对于 path；返回路径相对于项目根目录。目录条目不包含子项；查看子项请使用 path 和 pattern:*。默认排除后代中的依赖/构建目录，显式指定 path 可查看。不跟随链接或 junction，未应用 .gitignore。",
         "instructions":instructions_for(root, &request.path)?});

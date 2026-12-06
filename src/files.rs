@@ -18,6 +18,9 @@ const MAX_PAGE_BYTES: usize = 32 * 1024;
 const MAX_READ_LINES: usize = 2000;
 const MAX_READ_BYTES: usize = 50 * 1024;
 
+pub(super) const EXCLUDED_DIRECTORIES: &[&str] =
+    &[".git", "target", "node_modules", ".venv", "__pycache__"];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FileVersion(pub String);

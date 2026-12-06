@@ -113,13 +113,22 @@ async fn events(
         let stream_query = if query.paged() { HistoryQuery::from_offset(offset) } else { query };
         yield Ok::<Event, Infallible>(Event::default().event("snapshot")
             .json_data(history_view(&previous, &stream_query)).unwrap_or_else(|_| Event::default().event("error")));
+        const MIN_PATCH_INTERVAL: Duration = Duration::from_millis(40);
+        let mut last_sent: Option<tokio::time::Instant> = None;
         loop {
             let received = tokio::select! { _ = shutdown.cancelled() => break, received = updates.recv() => received };
             if matches!(received, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
-            while updates.try_recv().is_ok() {}
+            if let Some(previous_sent) = last_sent {
+                let remaining = MIN_PATCH_INTERVAL.saturating_sub(previous_sent.elapsed());
+                if !remaining.is_zero() {
+                    tokio::select! { _ = shutdown.cancelled() => break, _ = tokio::time::sleep(remaining) => {} }
+                }
+            }
+            while !matches!(updates.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty | tokio::sync::broadcast::error::TryRecvError::Closed)) {}
             let snapshot = handle.owner.lock().await.clone();
             let patch = session_patch(&previous, &snapshot, offset, command_deltas);
             previous=snapshot;
+            last_sent = Some(tokio::time::Instant::now());
             yield Ok(Event::default().event("patch").json_data(patch)
                 .unwrap_or_else(|_| Event::default().event("error")));
         }

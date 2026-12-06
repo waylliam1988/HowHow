@@ -306,10 +306,10 @@ pub fn search_files(
         let directory = entry.file_type().is_dir();
         let excluded_directory = entry.depth() > 0
             && directory
-            && matches!(
-                entry.file_name().to_str(),
-                Some(".git" | "target" | "node_modules" | ".venv")
-            );
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| EXCLUDED_DIRECTORIES.contains(&name));
         while rules
             .last()
             .is_some_and(|rule| !entry.path().starts_with(rule.path()))
