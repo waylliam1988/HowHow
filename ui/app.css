@@ -169,6 +169,8 @@ dialog .field-wrap select { cursor:pointer; }
 .tool-inspection > .details-group { padding:0 14px 10px; }
 .tool-inspection > .details-body { margin-block:12px; }
 .tool-inspection .details-field dd { max-height:200px; overflow:auto; }
+.tool-inspection .output-page { max-height:none; }
+.tool-inspection .row-terminalBody { --dsl-terminal-output-max-height:none; }
 .toast-stack { position:fixed; top:40px; left:50%; transform:translateX(-50%); z-index:1200; display:flex; flex-direction:column; align-items:center; gap:10px; pointer-events:none; }
 .toast-stack > .toast-toast { position:relative; inset:auto; transform:none; animation-name:howhow-toast-in, howhow-notice-dismiss; }
 @keyframes howhow-toast-in {
