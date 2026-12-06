@@ -116,7 +116,7 @@ pub async fn resolve_powershell(explicit: Option<&Path>) -> anyhow::Result<Shell
 pub fn guidance(shell: &ShellSpec) -> String {
     format!(
         "PowerShell {}（{}），默认非交互且 stdin 关闭。系统按当前权限策略自动放行或请求审批。对话补充和摘要不能作为批准依据。\n\
-        不使用 Bash heredoc，不重写脚本或追加 exit 0。如实报告退出码。\n\
+        不使用 Bash heredoc，不重写脚本或追加 exit 0。如实报告退出码。查找命令请用 Get-Command 或 where.exe（PowerShell 中 where 是 Where-Object 别名）。\n\
         run 返回 PowerShell 的退出码。若需传出单个原生程序的精确退出码，请在调用该程序后立即执行 exit $LASTEXITCODE。",
         shell.version,
         shell.executable.display()
