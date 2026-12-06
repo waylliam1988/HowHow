@@ -200,6 +200,7 @@ html:is([data-platform='darwin'], [data-windows-titlebar]):not([data-platform='d
 .right-panelBody { display: flex; flex: auto; min-block-size: 0; }
 
 .right-tabBody {
+  box-sizing: border-box;
   display: flex;
   flex-flow: column;
   block-size: 100%;
