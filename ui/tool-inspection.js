@@ -61,7 +61,11 @@ function readCard(result) {
 /** @param {import('../types/contracts.js').SearchResult} result */
 function searchCard(result) {
   const root = element('div', 'search-block row-searchBody');
-  const header = element('div', 'search-header'); header.append(element('span', 'search-summary', `${result.matches.length} 处匹配`), copyButton(JSON.stringify(result.matches, null, 2), 'search-copyButton'));
+  const status = result.complete ? '' : ' · 搜索未完成';
+  const reason = result.complete ? '' : result.errors?.length || result.errors_truncated ? ' · 有读取错误'
+    : result.truncation ? ' · 结果已截断' : '';
+  const header = element('div', 'search-header');
+  header.append(element('span', 'search-summary', `${result.matches.length} 处匹配${status}${reason}`), copyButton(JSON.stringify(result.matches, null, 2), 'search-copyButton'));
   const body = element('div', 'search-body');
   /** @type {Map<string, import('../types/contracts.js').SearchResult['matches']>} */ const groups = new Map([]);
   result.matches.forEach(match => {

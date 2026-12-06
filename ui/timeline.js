@@ -192,6 +192,7 @@ function createToolRow(onLayout, openTool, memoryKey) {
     const result = wire.toolDetails(block.result) ? block.result : undefined;
     const error = typeof result?.error === 'string' ? result.error : result?.error?.message;
     const target = block.name === 'glob' ? `${args.path ?? '.'} · ${args.pattern ?? '*'}`
+      : block.name === 'grep' ? [args.path ?? '.', args.pattern, args.glob].filter(Boolean).join(' · ')
       : args.path ?? args.pattern ?? args.output_id ?? '';
     const summary = block.name === 'run' ? args.command?.split('\n')[0] ?? ''
       : [target, error].filter(Boolean).join(' · ');
@@ -323,8 +324,6 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
       /** @param {Run} run @param {ReturnType<typeof turnPresentation>} presentation */
       updateRun(run, presentation) {
       if (run.state.kind !== 'finished') return;
-      setText(error, humanError(run.error));
-      error.hidden = !error.textContent;
       button.disabled = !presentation.hasContent || run.state.outcome !== 'completed';
       button.toggleAttribute('data-open', presentation.open); button.ariaExpanded = String(presentation.open);
       button.dataset.turnProcessMessages = String(presentation.messages.filter(message => message.role === 'assistant' && message.id !== presentation.answer?.id && message.blocks.some(block => block.kind === 'text' && hasText(block))).length);
@@ -342,6 +341,9 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
         if (duration >= 60) label.append(element('span', 'turn-durationNumber', Math.floor(duration / 60) % 60), element('span', '', '分'));
         label.append(element('span', 'turn-durationNumber', duration % 60), element('span', '', '秒'));
       }
+      const reason = humanError(run.error).trim();
+      setText(error, reason);
+      error.hidden = !reason || reason === label.textContent;
     } };
   }
   let previousMessageCount = 0;

@@ -211,7 +211,10 @@ export const filePreview = shape({
   version: string, next: optional(nullable(pathPage)),
 });
 export const matchItem = shape({ path: string, line: count, content: string, line_truncated: boolean });
-export const searchResult = shape({ matches: array(matchItem), complete: boolean });
+export const searchResult = shape({
+  matches: array(matchItem), complete: boolean, truncation: optional(nullable(string)),
+  errors: optional(array(string)), errors_truncated: optional(boolean),
+});
 export const fileApplications = shape({ applications: array(shape({ id: string, label: string })) });
 export const htmlPreview = shape({ url: string });
 export const context = shape({ system: count, tools: count, messages: count });
@@ -235,6 +238,7 @@ export const outputPage = shape({ content: string, complete: boolean, next: opti
 export const stoppedRun = nullable(run);
 export const toolArguments = shape({
   path: optional(string), command: optional(string), pattern: optional(string), output_id: optional(string),
+  glob: optional(string),
   replacements: optional(array(shape({ old_string: string, new_string: string }))),
 });
 export const toolDetails = shape({

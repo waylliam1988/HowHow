@@ -342,6 +342,8 @@ Forward[^a].`;
                   error: 'RepeatedEdit: 相同编辑未改变文件，已停止'},
                 {...snapshot.runs[0], id: 'failed-network', state: {kind: 'finished', outcome: 'failed'},
                   error: 'ProviderTransport: 无法连接模型服务'},
+                {...snapshot.runs[0], id: 'cancelled', state: {kind: 'finished', outcome: 'cancelled'},
+                  error: 'Cancelled: 已停止'},
               ];
               const messages = runs.map(run => ({id: run.id + '-user', run_id: run.id,
                 role: 'user', blocks: [{kind: 'text', text: '测试'}], delivery: null}));
@@ -362,10 +364,41 @@ Forward[^a].`;
                 if (!error || error.hidden || error.textContent !== reason) throw new Error('lost run error: ' + id);
               }
               if (host.querySelectorAll('.run-error:not([hidden])').length !== 2) throw new Error('duplicate errors');
+              if (host.querySelector('[data-turn-process="cancelled"] .turn-label').textContent !== '已停止') {
+                throw new Error('missing cancelled status');
+              }
               const summary = host.querySelector('[data-tool="read_file"] [data-disclosure-row]');
               if (!summary.textContent.includes('missing.png · 文件不存在')) throw new Error('missing tool path');
             }''', snapshot)
             checks.append('历史轮次各自保留失败原因，折叠工具行显示文件路径和错误')
+            page.evaluate('''async snapshot => {
+              const {createTimeline} = await import('/timeline.js');
+              const run = {...snapshot.runs[0], state: {kind: 'requesting'}};
+              const results = [
+                {matches: [], complete: true},
+                {matches: [], complete: false, truncation: null, errors: ['文件无法读取']},
+                {matches: [], complete: false, truncation: 'scan_limit'},
+              ];
+              const blocks = results.map((result, index) => ({id: 'grep-' + index, kind: 'tool',
+                name: 'grep', state: 'ok', result,
+                arguments: JSON.stringify({path: '.', pattern: 'needle', ...(index ? {glob: '*.py'} : {})})}));
+              const host = document.createElement('div');
+              const timeline = createTimeline(host, {onLayout(){}});
+              timeline.update({...snapshot, runs: [run],
+                messages: [{id: 'grep-message', run_id: run.id, role: 'assistant', blocks}]});
+              const labels = ['0 处匹配', '0 处匹配 · 搜索未完成 · 有读取错误', '0 处匹配 · 搜索未完成 · 结果已截断'];
+              for (const [index, row] of [...host.querySelectorAll('[data-tool="grep"]')].entries()) {
+                const toggle = row.querySelector('[data-disclosure-row]');
+                if (!toggle.textContent.includes(index ? '. · needle · *.py' : '. · needle')) {
+                  throw new Error('missing grep arguments');
+                }
+                toggle.click();
+                if (row.querySelector('.search-summary').textContent !== labels[index]) {
+                  throw new Error('incorrect search completion');
+                }
+              }
+            }''', snapshot)
+            checks.append('手动停止只显示一次，搜索工具显示关键词、过滤条件和未完成原因')
             page.locator('.row-root[data-tool="read_file"]').first.locator('[data-disclosure-row]').click()
             page.locator('.row-root[data-tool="read_file"]').first.get_by_role('button', name='查看详情', exact=True).click()
             page.wait_for_selector('.tool-inspection .details-badge')
