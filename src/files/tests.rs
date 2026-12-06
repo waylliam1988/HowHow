@@ -1329,11 +1329,12 @@ fn protected_data_dir_canonicalizes_uncanonical_mixed_case_paths_and_fails_close
     std::fs::write(root.join("runtime-data-extra/public.txt"), "NEEDLE")?;
 
     // Pass uncanonicalized root and differently-cased data_dir spelling on Windows.
-    let mixed_case = if cfg!(windows) {
-        raw_root.join("RUNTIME-DATA")
+    let data_name = if cfg!(windows) {
+        "RUNTIME-DATA"
     } else {
-        raw_root.join("runtime-data")
+        "runtime-data"
     };
+    let mixed_case = raw_root.join(data_name);
     let protected =
         ProtectedDataDir::overlap(raw_root, &mixed_case)?.expect("overlapping data dir");
 
@@ -1366,7 +1367,7 @@ fn protected_data_dir_canonicalizes_uncanonical_mixed_case_paths_and_fails_close
         &root,
         &RunId::new(),
         ToolRequest::ReadFile(ReadRequest {
-            path: "RUNTIME-DATA/backups/secret.txt".into(),
+            path: format!("{data_name}/backups/secret.txt"),
             offset: 1,
             limit: 20,
         }),
