@@ -343,7 +343,7 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
       }
       const reason = humanError(run.error).trim();
       setText(error, reason);
-      error.hidden = !reason || reason === label.textContent;
+      error.hidden = !reason;
     } };
   }
   let previousMessageCount = 0;

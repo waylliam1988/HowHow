@@ -264,12 +264,11 @@ async fn supervise_run<F>(
             }
         }
         Err(error) => {
-            let outcome = if cancellation.is_cancelled() && !panicked {
-                session::RunOutcome::Cancelled
+            if cancellation.is_cancelled() && !panicked {
+                owner.finish(&background_id, session::RunOutcome::Cancelled, None);
             } else {
-                session::RunOutcome::Failed
-            };
-            owner.finish(&background_id, outcome, Some(error));
+                owner.finish(&background_id, session::RunOutcome::Failed, Some(error));
+            }
         }
     }
     if owner.runs.last().is_some_and(|run| {
@@ -588,6 +587,53 @@ mod tests {
                 Some(QueueState::Held { .. })
             ));
         }
+
+        // Normal cancellation without panic records Cancelled with no run error.
+        let run_id = session::RunId::new();
+        let mut conversation = session::Session::new(project.clone());
+        conversation.runs.push(session::Run {
+            id: run_id.clone(),
+            state: session::RunState::Preparing { step: 1 },
+            connection: provider::Connection::default(),
+            vision_enabled: false,
+            error: None,
+            provider_failure: None,
+            budget: None,
+            files: Vec::new(),
+            undo: None,
+            finished_ms: None,
+            final_message_id: None,
+        });
+        app.store.save(&conversation).await?;
+        let handle = Arc::new(session::SessionHandle::new(conversation));
+        let cancel = app.shutdown.child_token();
+        app.projects
+            .lock()
+            .await
+            .insert(project.clone(), run_id.clone());
+        *handle.cancellation.lock().await = Some((run_id.clone(), cancel.clone()));
+        cancel.cancel();
+
+        supervise_run(
+            app.clone(),
+            handle.clone(),
+            run_id.clone(),
+            cancel.clone(),
+            async move { check_cancel(&cancel).await },
+        )
+        .await;
+
+        assert!(app.projects.lock().await.is_empty());
+        assert!(handle.cancellation.lock().await.is_none());
+        let owner = handle.owner.lock().await;
+        let run = owner.runs.last().expect("cancelled run");
+        assert_eq!(
+            run.state,
+            session::RunState::Finished {
+                outcome: session::RunOutcome::Cancelled,
+            }
+        );
+        assert_eq!(run.error, None);
         Ok(())
     }
 }

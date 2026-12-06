@@ -343,7 +343,7 @@ Forward[^a].`;
                 {...snapshot.runs[0], id: 'failed-network', state: {kind: 'finished', outcome: 'failed'},
                   error: 'ProviderTransport: 无法连接模型服务'},
                 {...snapshot.runs[0], id: 'cancelled', state: {kind: 'finished', outcome: 'cancelled'},
-                  error: 'Cancelled: 已停止'},
+                  error: null},
               ];
               const messages = runs.map(run => ({id: run.id + '-user', run_id: run.id,
                 role: 'user', blocks: [{kind: 'text', text: '测试'}], delivery: null}));
