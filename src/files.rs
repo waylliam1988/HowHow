@@ -384,11 +384,12 @@ pub fn execute(
     run_id: &RunId,
     request: ToolRequest,
     image_directory: Option<&Path>,
+    data_dir: Option<&Path>,
 ) -> anyhow::Result<ToolExecution> {
     let (mut result, reference) = match request {
-        ToolRequest::Glob(request) => (glob_paths(root, &request)?, None),
+        ToolRequest::Glob(request) => (glob_paths(root, &request, data_dir)?, None),
         ToolRequest::ReadFile(request) => {
-            let bytes = path_diagnostic::model_read_bytes(root, &request.path)?;
+            let bytes = path_diagnostic::model_read_bytes(root, &request.path, data_dir)?;
             if let Some(format) = crate::image_resize::supported_format(&bytes) {
                 let directory = image_directory.ok_or_else(|| {
                     crate::errors::error(ErrorCode::UnsupportedImage, "当前模型未启用视觉能力")
@@ -406,7 +407,7 @@ pub fn execute(
             let (result, reference) = tools::read_lines_from_bytes(root, run_id, &request, &bytes)?;
             (result, Some(reference))
         }
-        ToolRequest::Search(request) => (search_files(root, &request)?, None),
+        ToolRequest::Search(request) => (search_files(root, &request, data_dir)?, None),
         ToolRequest::ReadOutput(_) => {
             return Err(crate::errors::error(
                 ErrorCode::ReadOutput,

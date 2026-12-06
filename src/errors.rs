@@ -179,6 +179,7 @@ error_codes! {
         ProcessIdMissing,
         ProcessLaunchFailed,
         ProjectAccessDenied,
+        ProtectedDataDirectory,
         ProjectIsFile,
         ProjectUnavailable,
         ProviderError,

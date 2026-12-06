@@ -396,6 +396,7 @@ fn page_samples() -> anyhow::Result<Value> {
             limit: 1,
         }),
         None,
+        None,
     )?;
     assert_eq!(lines.metadata.instruction_paths, ["docs/AGENTS.md"]);
     let (bytes, _) = files::read_file_bytes(

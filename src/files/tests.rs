@@ -43,6 +43,7 @@ fn model_reads_use_grep_lines_and_preserve_original_bytes() -> anyhow::Result<()
     let search = search_files(
         &root,
         &serde_json::from_value(json!({"pattern":"pub fn measure_request"}))?,
+        None,
     )?;
     assert_eq!(search["matches"][0]["line"], 92);
     let (page, reference) = read_file(
@@ -158,7 +159,7 @@ fn model_read_caps_keep_whole_lines_and_never_authorize_a_clipped_line() -> anyh
 
 fn glob_result(root: &Path, arguments: Value) -> anyhow::Result<Value> {
     let (request, _) = decode_tool_args("glob", &arguments.to_string())?;
-    let execution = execute(root, &RunId::new(), request, None)?;
+    let execution = execute(root, &RunId::new(), request, None, None)?;
     assert!(
         execution.references.is_empty(),
         "discovery grants no read authority"
@@ -476,7 +477,7 @@ fn junction_cannot_authorize_read_write_or_undo_outside_project() -> anyhow::Res
         ("linkd/private.txt", "NotFound"),
     ] {
         let request = ToolRequest::ReadFile(serde_json::from_value(json!({"path":path}))?);
-        let error = execute(&root, &run, request, None)
+        let error = execute(&root, &run, request, None, None)
             .err()
             .expect("unsafe or missing path");
         let result = error_result(&error);
@@ -486,6 +487,7 @@ fn junction_cannot_authorize_read_write_or_undo_outside_project() -> anyhow::Res
     let search = search_files(
         &root,
         &serde_json::from_value(json!({"pattern":"outside"}))?,
+        None,
     )?;
     assert_eq!(search["matches"], json!([]));
     assert_eq!(search["complete"], true);
@@ -660,8 +662,13 @@ async fn formatter_then_fresh_read_can_edit_in_same_run_but_never_regains_undo()
         Some(b"before\r\n".to_vec())
     );
     let root = fixture.project.path().canonicalize()?;
-    let report =
-        crate::run_backup::restore_run(&root, &fixture.app.backup_dir, &fixture.run, changes)?;
+    let report = crate::run_backup::restore_run(
+        &root,
+        &fixture.app.backup_dir,
+        &fixture.run,
+        changes,
+        None,
+    )?;
     assert_eq!(report.outcome, crate::run_backup::UndoOutcome::Conflict);
     assert_eq!(std::fs::read(&path)?, b"latest\r\n");
     Ok(())
@@ -889,7 +896,8 @@ fn decode_is_finite_and_search_does_not_hide_errors() -> anyhow::Result<()> {
     let root = directory.path().canonicalize()?;
     std::fs::write(root.join("a"), "[]\n命中\n命中\n")?;
     let request = serde_json::from_value(json!({"pattern":"[","limit":1}))?;
-    let error = search_files(&root, &request).expect_err("default regex rejects an unclosed class");
+    let error =
+        search_files(&root, &request, None).expect_err("default regex rejects an unclosed class");
     assert_eq!(error_result(&error)["error"]["code"], "InvalidRegex");
     assert!(error.to_string().contains("regex=false"));
     let literal = search_files(
@@ -898,6 +906,7 @@ fn decode_is_finite_and_search_does_not_hide_errors() -> anyhow::Result<()> {
             regex: false,
             ..request
         },
+        None,
     )?;
     assert_eq!(literal["matches"][0]["line"], 1);
     Ok(())
@@ -913,7 +922,7 @@ fn search_distinguishes_filtered_entries_pagination_and_read_errors() -> anyhow:
         std::fs::write(root.join(format!("image-{index}.bin")), b"\0\xff")?;
     }
     std::fs::write(root.join("sample"), "hit\nhit\n")?;
-    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?);
+    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?, None);
     let complete = search(json!({"pattern":"hit"}))?;
     assert_eq!(complete["complete"], true);
     assert_eq!(
@@ -964,7 +973,7 @@ fn grep_options_inherit_project_ignores_and_merge_context() -> anyhow::Result<()
         root.join("src/nested/main.rs"),
         "A.B\r\nfirst\r\nA.B\r\nlast\r\nAxB\r\n",
     )?;
-    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?);
+    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?, None);
 
     let first = search(
         json!({"pattern":"a.b","regex":false,"ignore_case":true,"glob":"*.rs","context":1,"limit":1}),
@@ -1026,7 +1035,7 @@ fn grep_options_inherit_project_ignores_and_merge_context() -> anyhow::Result<()
 fn grep_page_budget_always_advances_and_never_returns_an_invalid_offset() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
-    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?);
+    let search = |args: Value| search_files(&root, &serde_json::from_value(args)?, None);
     let line = format!("needle {}\n", "🦀".repeat(500));
     std::fs::write(root.join("dense"), line.repeat(40))?;
     let mut page = search(
@@ -1093,7 +1102,11 @@ fn grep_does_not_load_a_redirected_gitignore() -> anyhow::Result<()> {
     let rule = outside.path().join("outside-rules");
     std::fs::write(&rule, "kept\n")?;
     std::os::windows::fs::symlink_file(&rule, root.join(".gitignore"))?;
-    let result = search_files(&root, &serde_json::from_value(json!({"pattern":"marker"}))?)?;
+    let result = search_files(
+        &root,
+        &serde_json::from_value(json!({"pattern":"marker"}))?,
+        None,
+    )?;
     assert_eq!(result["matches"][0]["path"], "kept");
     assert_eq!(result["complete"], false);
     assert!(

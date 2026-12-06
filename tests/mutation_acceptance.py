@@ -42,6 +42,20 @@ class EditModel(MockModel):
                                             'new_string': 'return 1'}),
                     ('must-stop', 'write_file', {'path': 'unexpected.txt', 'content': 'unexecuted'})],
             }.get(number, [])
+        elif fixture.mode == 'protected-data':
+            if number == 1:
+                profile = 'RUNTIME-PROFILE' if os.name == 'nt' else 'runtime-profile'
+                internal = f'{profile}/backups/internal.txt'
+                calls = [
+                    ('project-glob', 'glob', {'pattern': '**/*.txt'}),
+                    ('project-grep', 'grep', {'path': '.', 'pattern': 'protection-marker', 'include_ignored': True}),
+                    ('data-glob', 'glob', {'path': profile}),
+                    ('data-grep', 'grep', {'path': internal, 'pattern': 'protection-marker'}),
+                    ('data-read', 'read_file', {'path': internal}),
+                    ('data-write', 'write_file', {'path': f'{profile}/new.txt', 'content': 'blocked'}),
+                    ('data-edit', 'edit', {'path': internal, 'content': 'blocked'}),
+                    ('data-delete', 'delete_file', {'path': internal}),
+                ]
         elif fixture.mode == 'recover-range':
             old = ''.join(f'行 {line:02d} before\n' for line in range(50, 62))
             edit = {'path': 'target.txt', 'old_string': old, 'new_string': 'updated\n'}
@@ -165,11 +179,11 @@ class EditModel(MockModel):
 
 
 class MutationFixture:
-    def __init__(self, mode='cycle', *, model_handler=EditModel, port=47840, powershell=None):
+    def __init__(self, mode='cycle', *, model_handler=EditModel, port=47840, powershell=None, data_in_project=False):
         self.temp = tempfile.TemporaryDirectory(prefix='howhow-mutation-')
         self.project = Path(self.temp.name) / '项目 空格'
         self.project.mkdir()
-        self.data = Path(self.temp.name) / 'data'
+        self.data = self.project / 'runtime-profile' if data_in_project else Path(self.temp.name) / 'data'
         (self.project / 'sample.py').write_bytes(ORIGINAL)
         (self.project / 'delete.txt').write_bytes(DELETED)
         self.mode = mode
@@ -225,6 +239,35 @@ class MutationFixture:
         self.model.shutdown()
         self.model.server_close()
         self.temp.cleanup()
+
+
+class ProtectedDataAcceptance(unittest.TestCase):
+    def test_project_tools_exclude_internal_data(self):
+        f = MutationFixture('protected-data', data_in_project=True)
+        self.addCleanup(f.close)
+        internal = f.data / 'backups' / 'internal.txt'
+        internal.parent.mkdir(exist_ok=True)
+        internal.write_bytes(b'protection-marker')
+        source_paths = {'data/source.txt', 'runtime-profile-sibling/source.txt'}
+        for name in source_paths:
+            path = f.project / name
+            path.parent.mkdir()
+            path.write_bytes(b'protection-marker')
+
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        results = {b['call_id']: b['result'] for m in final['messages'] for b in m['blocks']
+                   if b['kind'] == 'tool'}
+        for call, field in [('project-glob', 'entries'), ('project-grep', 'matches')]:
+            result = results[call]
+            self.assertTrue(result['complete'])
+            self.assertEqual(result['skipped']['app_data'], 1)
+            paths = {entry['path'] for entry in result[field]}
+            self.assertEqual(paths, source_paths | ({'delete.txt'} if call == 'project-glob' else set()))
+        for call in ['data-glob', 'data-grep', 'data-read', 'data-write', 'data-edit', 'data-delete']:
+            self.assertEqual(results[call]['error']['code'], 'ProtectedDataDirectory')
+        self.assertEqual(internal.read_bytes(), b'protection-marker')
+        self.assertFalse((f.data / 'new.txt').exists())
 
 
 class MutationAcceptance(unittest.TestCase):

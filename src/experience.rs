@@ -136,6 +136,7 @@ async fn list_files(
             &request.exclusions,
             request.query.as_deref(),
             request.respect_ignores,
+            None,
         )
     })
     .await??;

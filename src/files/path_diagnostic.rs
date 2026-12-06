@@ -19,8 +19,12 @@ pub(super) enum CandidateKind {
     Either,
 }
 
-pub(super) fn model_read_bytes(root: &Path, relative: &str) -> anyhow::Result<Vec<u8>> {
-    let path = resolve_path(root, relative)?;
+pub(super) fn model_read_bytes(
+    root: &Path,
+    relative: &str,
+    data_dir: Option<&Path>,
+) -> anyhow::Result<Vec<u8>> {
+    let path = resolve_project_tool_path(root, relative, data_dir)?;
     let describe = |error| missing_io(root, relative, CandidateKind::File, "文件不存在", error);
     let metadata = fs::metadata(&path).map_err(describe)?;
     if metadata.is_dir() {

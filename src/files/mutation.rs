@@ -470,8 +470,12 @@ pub fn prepare_mutation(
     })
 }
 
-fn commit_prepared(root: &Path, plan: &PreparedMutation) -> anyhow::Result<()> {
-    let path = resolve_path(root, &plan.path)?;
+fn commit_prepared(
+    root: &Path,
+    plan: &PreparedMutation,
+    data_dir: Option<&Path>,
+) -> anyhow::Result<()> {
+    let path = resolve_project_tool_path(root, &plan.path, data_dir)?;
     let current = crate::run_backup::current_bytes(root, &plan.path)?;
     crate::errors::require(
         current.as_deref().map(version) == plan.before.as_deref().map(version),
@@ -495,7 +499,11 @@ pub async fn execute_mutation(
     let root = handle.owner.lock().await.project.clone();
     let (path, before, request) = {
         let root = root.clone();
+        let data_dir = app.data_dir.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            if let Some(data_dir) = overlapping_data_dir(&root, &data_dir) {
+                resolve_project_tool_path(&root, request.path(), Some(data_dir))?;
+            }
             let path = canonical_relative(&root, request.path()).map_err(|error| {
                 if matches!(
                     request,
@@ -572,8 +580,9 @@ pub async fn execute_mutation(
     }
     let (plan, committed) = {
         let root = root.clone();
+        let data_dir = app.data_dir.clone();
         tokio::task::spawn_blocking(move || {
-            let result = commit_prepared(&root, &plan);
+            let result = commit_prepared(&root, &plan, overlapping_data_dir(&root, &data_dir));
             (plan, result)
         })
         .await?

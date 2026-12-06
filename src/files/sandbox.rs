@@ -111,6 +111,45 @@ pub fn resolve_path(root: &Path, relative: &str) -> anyhow::Result<PathBuf> {
     Ok(current)
 }
 
+pub(crate) fn overlapping_data_dir<'a>(root: &Path, data_dir: &'a Path) -> Option<&'a Path> {
+    (data_dir.starts_with(root) || root.starts_with(data_dir)).then_some(data_dir)
+}
+
+pub(crate) fn resolve_project_tool_path(
+    root: &Path,
+    relative: &str,
+    data_dir: Option<&Path>,
+) -> anyhow::Result<PathBuf> {
+    let path = resolve_path(root, relative)?;
+    let Some(data_dir) = data_dir else {
+        return Ok(path);
+    };
+    // For a new file, resolve its nearest existing ancestor to get the filesystem's spelling.
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(canonical) => {
+                crate::errors::require(
+                    !canonical.starts_with(data_dir),
+                    ErrorCode::ProtectedDataDirectory,
+                    "目标位于 HowHow 运行数据目录",
+                )?;
+                return if ancestor == path {
+                    Ok(canonical)
+                } else {
+                    Ok(canonical.join(path.strip_prefix(ancestor)?))
+                };
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(path)
+}
+
 pub(super) fn is_redirecting_tag(tag: u32) -> bool {
     tag & 0x2000_0000 != 0
 }

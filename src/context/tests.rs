@@ -34,14 +34,14 @@ fn tool_image_is_paired_reducible_and_uses_no_file_read_authority() -> anyhow::R
             limit: 2000,
         })
     };
-    let error = files::execute(&root, &run, request(), None)
+    let error = files::execute(&root, &run, request(), None, None)
         .err()
         .expect("vision disabled");
     assert_eq!(
         files::error_result(&error)["error"]["code"],
         "UnsupportedImage"
     );
-    let result = files::execute(&root, &run, request(), Some(&images))?;
+    let result = files::execute(&root, &run, request(), Some(&images), None)?;
     assert!(result.references.is_empty());
     assert!(result.metadata.instruction_changes.is_empty());
     assert_eq!(result.result["width"], 1568);

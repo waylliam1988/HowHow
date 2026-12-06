@@ -158,7 +158,11 @@ impl SearchContext {
     }
 }
 
-pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Value> {
+pub fn search_files(
+    root: &Path,
+    request: &SearchRequest,
+    data_dir: Option<&Path>,
+) -> anyhow::Result<Value> {
     crate::errors::require(
         (1..=100).contains(&request.limit) && request.offset <= MAX_OFFSET && request.context <= 5,
         ErrorCode::InvalidPage,
@@ -204,7 +208,7 @@ pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Valu
         })
         .transpose()?;
 
-    let path = resolve_path(root, &request.path)?;
+    let path = resolve_project_tool_path(root, &request.path, data_dir)?;
     let metadata = std::fs::metadata(&path).map_err(|error| {
         path_diagnostic::missing_io(
             root,
@@ -282,6 +286,11 @@ pub fn search_files(root: &Path, request: &SearchRequest) -> anyhow::Result<Valu
                 continue;
             }
         };
+        if data_dir.is_some_and(|data_dir| entry.path() == data_dir) {
+            walker.skip_current_dir();
+            *skipped.entry("app_data").or_insert(0usize) += 1;
+            continue;
+        }
         let relative = entry
             .path()
             .strip_prefix(root)?

@@ -288,8 +288,15 @@ pub(super) async fn execute_tool_batch(
                         let run_id = run_id.clone();
                         // Await blocking work even after Stop, retaining the project gate until it settles.
                         let image_directory = batch.image_directory.clone();
+                        let data_dir = app.data_dir.clone();
                         tokio::task::spawn_blocking(move || {
-                            files::execute(&root, &run_id, request, image_directory.as_deref())
+                            files::execute(
+                                &root,
+                                &run_id,
+                                request,
+                                image_directory.as_deref(),
+                                files::overlapping_data_dir(&root, &data_dir),
+                            )
                         })
                         .await?
                     }

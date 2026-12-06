@@ -1,7 +1,16 @@
 //! Bounded discovery, reading, search, instruction loading and tool schemas.
 use super::*;
 use crate::errors::ErrorCode;
-pub fn glob_paths(root: &Path, request: &GlobRequest) -> anyhow::Result<Value> {
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+pub fn glob_paths(
+    root: &Path,
+    request: &GlobRequest,
+    data_dir: Option<&Path>,
+) -> anyhow::Result<Value> {
     validate_pattern_length(&request.pattern)?;
     let pattern = request.pattern.replace('\\', "/");
     let pattern = pattern.strip_prefix("./").unwrap_or(&pattern);
@@ -11,7 +20,7 @@ pub fn glob_paths(root: &Path, request: &GlobRequest) -> anyhow::Result<Value> {
         path: request.path.clone(),
         limit: request.limit,
     };
-    list_paths(root, &normalized, true, &[], None, false)
+    list_paths(root, &normalized, true, &[], None, false, data_dir)
 }
 
 pub(super) fn compile_relative_glob(pattern: &str) -> anyhow::Result<globset::GlobMatcher> {
@@ -53,6 +62,7 @@ pub fn list_paths(
     exclusions: &[String],
     query: Option<&str>,
     respect_ignores: bool,
+    data_dir: Option<&Path>,
 ) -> anyhow::Result<Value> {
     const MAX_VISITED: usize = 10_000;
     const MAX_ENTRY_BYTES: usize = 16 * 1024;
@@ -63,7 +73,7 @@ pub fn list_paths(
         "limit 应为 1..200",
     )?;
     validate_pattern_length(&request.pattern)?;
-    let base = resolve_path(root, &request.path)?;
+    let base = resolve_project_tool_path(root, &request.path, data_dir)?;
     crate::errors::require(base.is_dir(), ErrorCode::WrongType, "path 必须是目录")?;
     let pattern = request.pattern.replace('\\', "/");
     let query = query.filter(|text| !text.is_empty()).map(str::to_lowercase);
@@ -82,9 +92,16 @@ pub fn list_paths(
     }
     let filter_root = root.to_path_buf();
     let filter_exclusions = exclusions.to_vec();
+    let data_dir = data_dir.map(Path::to_path_buf);
+    let skipped_data = Arc::new(AtomicBool::new(false));
+    let filter_skipped_data = skipped_data.clone();
     walk.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
+        }
+        if data_dir.as_deref() == Some(entry.path()) {
+            filter_skipped_data.store(true, Ordering::Relaxed);
+            return false;
         }
         let name = entry.file_name().to_string_lossy();
         let relative = entry
@@ -198,14 +215,16 @@ pub fn list_paths(
         entries.push(item);
     }
     let complete = truncation.is_empty();
-    Ok(
-        json!({"path":request.path,"pattern":pattern,"entries":entries,
+    let mut result = json!({"path":request.path,"pattern":pattern,"entries":entries,
         "visited_entries":visited,"complete":complete,"truncation":truncation,
         "excluded_directories":[".git","target","node_modules",".venv"],
         "next_action":(!complete).then_some("请缩小 path 或 pattern；没有 offset 分页。"),
         "notice":"pattern 相对于 path；返回路径相对于项目根目录。目录条目不包含子项；查看子项请使用 path 和 pattern:*。默认排除后代中的依赖/构建目录，显式指定 path 可查看。不跟随链接或 junction，未应用 .gitignore。",
-        "instructions":instructions_for(root, &request.path)?}),
-    )
+        "instructions":instructions_for(root, &request.path)?});
+    if skipped_data.load(Ordering::Relaxed) {
+        result["skipped"] = json!({"app_data":1});
+    }
+    Ok(result)
 }
 
 pub fn read_file(

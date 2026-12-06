@@ -191,7 +191,13 @@ pub fn restore_run(
     data: &Path,
     run: &RunId,
     changes: &mut [FileChange],
+    data_dir: Option<&Path>,
 ) -> anyhow::Result<UndoReport> {
+    if data_dir.is_some() {
+        for change in changes.iter() {
+            files::resolve_project_tool_path(root, &change.path, data_dir)?;
+        }
+    }
     let mut report = UndoReport {
         outcome: UndoOutcome::Complete,
         restored: Vec::new(),
@@ -254,7 +260,7 @@ pub fn restore_run(
                     "预检后文件又发生变化，未覆盖",
                 ));
             }
-            let path = files::resolve_path(root, &change.path)?;
+            let path = files::resolve_project_tool_path(root, &change.path, data_dir)?;
             match load_snapshot(data, run, &change.before)? {
                 Some(before) => files::atomic_write_path(&path, &before, false)?,
                 None => std::fs::remove_file(&path)?,
@@ -359,11 +365,18 @@ pub async fn undo(
     // Dropping the HTTP future never releases the project while filesystem work is still running.
     tokio::spawn(async move {
         let data = app.backup_dir.clone();
+        let data_dir = app.data_dir.clone();
         let work_root = root.clone();
         let work_run = run.clone();
         let work = tokio::task::spawn_blocking(move || {
             let mut changes = changes;
-            let result = restore_run(&work_root, &data, &work_run, &mut changes);
+            let result = restore_run(
+                &work_root,
+                &data,
+                &work_run,
+                &mut changes,
+                files::overlapping_data_dir(&work_root, &data_dir),
+            );
             (changes, result)
         })
         .await;
@@ -392,6 +405,36 @@ pub async fn undo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_data_stops_undo_before_restoring_any_file() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path().canonicalize()?;
+        std::fs::create_dir(root.join("runtime"))?;
+        let data_dir = root.join("runtime").canonicalize()?;
+        let backups = data_dir.join("backups");
+        let run = RunId::new();
+        let mut changes = Vec::new();
+        for path in ["notes.txt", "runtime/internal.txt"] {
+            capture_before(&backups, &run, &mut changes, path, Some(b"before"))?;
+            record_tool_after(
+                &backups,
+                &run,
+                changes.last_mut().expect("recorded change"),
+                Some(b"after"),
+            )?;
+            std::fs::write(root.join(path), b"after")?;
+        }
+        let failure = restore_run(&root, &backups, &run, &mut changes, Some(&data_dir))
+            .expect_err("protected data");
+        assert_eq!(
+            files::error_result(&failure)["error"]["code"],
+            "ProtectedDataDirectory"
+        );
+        assert_eq!(std::fs::read(root.join("notes.txt"))?, b"after");
+        assert_eq!(std::fs::read(data_dir.join("internal.txt"))?, b"after");
+        Ok(())
+    }
 
     #[test]
     fn first_before_is_never_replaced() -> anyhow::Result<()> {
@@ -423,7 +466,7 @@ mod tests {
         assert_eq!(files[0].eligibility, UndoEligibility::ExternallyModified);
         record_tool_after(data.path(), &run, &mut files[0], Some(b"later"))?;
         std::fs::write(root.join("a"), b"later")?;
-        let result = restore_run(&root, data.path(), &run, &mut files)?;
+        let result = restore_run(&root, data.path(), &run, &mut files, None)?;
         assert_eq!(result.outcome, UndoOutcome::Conflict);
         assert_eq!(std::fs::read(root.join("a"))?, b"later");
         assert_eq!(files[0].eligibility, UndoEligibility::ExternallyModified);
@@ -458,14 +501,14 @@ mod tests {
             }
         }
         assert_eq!(
-            restore_run(&root, data.path(), &run, &mut files)?.outcome,
+            restore_run(&root, data.path(), &run, &mut files, None)?.outcome,
             UndoOutcome::Complete
         );
         assert!(!root.join("create").exists());
         assert_eq!(std::fs::read(root.join("edit"))?, b"\xef\xbb\xbfbefore\r\n");
         assert_eq!(std::fs::read(root.join("delete"))?, b"deleted");
         assert_eq!(
-            restore_run(&root, data.path(), &run, &mut files)?.outcome,
+            restore_run(&root, data.path(), &run, &mut files, None)?.outcome,
             UndoOutcome::Complete
         );
         Ok(())
@@ -491,14 +534,14 @@ mod tests {
         }
         std::fs::write(root.join("b"), b"external")?;
         assert_eq!(
-            restore_run(&root, data.path(), &run, &mut files)?.outcome,
+            restore_run(&root, data.path(), &run, &mut files, None)?.outcome,
             UndoOutcome::Conflict
         );
         assert_eq!(std::fs::read(root.join("a"))?, b"after");
         assert_eq!(files[1].eligibility, UndoEligibility::ExternallyModified);
         files[0].confirmation = Confirmation::Unknown;
         assert_eq!(
-            restore_run(&root, data.path(), &run, &mut files)?.outcome,
+            restore_run(&root, data.path(), &run, &mut files, None)?.outcome,
             UndoOutcome::Conflict
         );
         Ok(())
@@ -547,7 +590,7 @@ mod tests {
         let mut readonly = original.clone();
         readonly.set_readonly(true);
         std::fs::set_permissions(&blocked, readonly)?;
-        let result = restore_run(&root, data.path(), &run, &mut changes);
+        let result = restore_run(&root, data.path(), &run, &mut changes, None);
         // Clear the test's read-only attribute before TempDir attempts cleanup on Windows.
         std::fs::set_permissions(&blocked, original)?;
         let result = result?;
@@ -571,7 +614,7 @@ mod tests {
             );
         }
         assert_eq!(
-            restore_run(&root, data.path(), &run, &mut changes)?.outcome,
+            restore_run(&root, data.path(), &run, &mut changes, None)?.outcome,
             UndoOutcome::Complete
         );
         Ok(())
