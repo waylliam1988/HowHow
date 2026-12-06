@@ -335,6 +335,37 @@ Forward[^a].`;
               if(toggle.ariaExpanded!=='true'||failed.textContent.includes('SummaryStillNearTrigger:'))throw new Error('failed compaction disclosure');
             }''', snapshot)
             checks.append('正常完成过程可折叠；含 Included 插话的过程保持展开；停止/插话无误导箭头，摘要统计与失败检查行保留展开状态')
+            page.evaluate('''async snapshot => {
+              const {createTimeline} = await import('/timeline.js');
+              const runs = [
+                {...snapshot.runs[0], id: 'failed-edit', state: {kind: 'finished', outcome: 'failed'},
+                  error: 'RepeatedEdit: 相同编辑未改变文件，已停止'},
+                {...snapshot.runs[0], id: 'failed-network', state: {kind: 'finished', outcome: 'failed'},
+                  error: 'ProviderTransport: 无法连接模型服务'},
+              ];
+              const messages = runs.map(run => ({id: run.id + '-user', run_id: run.id,
+                role: 'user', blocks: [{kind: 'text', text: '测试'}], delivery: null}));
+              messages.splice(1, 0, {id: 'read-error', run_id: runs[0].id, role: 'assistant',
+                blocks: [{id: 'read-error-tool', kind: 'tool', name: 'read_file', state: 'error',
+                  arguments: JSON.stringify({path: 'missing.png'}), result: {error: '文件不存在'}}]});
+              const current = {...snapshot, runs, messages};
+              const host = document.createElement('div');
+              const timeline = createTimeline(host, {onLayout(){}});
+              timeline.update(current);
+              runs.push({...snapshot.runs[0], id: 'active', error: null, state: {kind: 'requesting'}});
+              timeline.update(current);
+              for (const [id, reason] of [
+                ['failed-edit', '相同编辑未改变文件，已停止'], ['failed-network', '无法连接模型服务']
+              ]) {
+                const turn = host.querySelector(`[data-turn-process="${id}"]`).parentElement;
+                const error = turn.querySelector('.run-error');
+                if (!error || error.hidden || error.textContent !== reason) throw new Error('lost run error: ' + id);
+              }
+              if (host.querySelectorAll('.run-error:not([hidden])').length !== 2) throw new Error('duplicate errors');
+              const summary = host.querySelector('[data-tool="read_file"] [data-disclosure-row]');
+              if (!summary.textContent.includes('missing.png · 文件不存在')) throw new Error('missing tool path');
+            }''', snapshot)
+            checks.append('历史轮次各自保留失败原因，折叠工具行显示文件路径和错误')
             page.locator('.row-root[data-tool="read_file"]').first.locator('[data-disclosure-row]').click()
             page.locator('.row-root[data-tool="read_file"]').first.get_by_role('button', name='查看详情', exact=True).click()
             page.wait_for_selector('.tool-inspection .details-badge')

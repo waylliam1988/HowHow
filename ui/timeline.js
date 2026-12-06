@@ -190,8 +190,12 @@ function createToolRow(onLayout, openTool, memoryKey) {
     row.setIcon(glyphs[block.name] ?? 'browse-outline');
     const args = storedValue(block.arguments, wire.toolArguments) ?? {};
     const result = wire.toolDetails(block.result) ? block.result : undefined;
-    const error = result?.error;
-    setText(row.summaryText, block.name === 'run' ? args.command?.split('\n')[0] ?? '' : (typeof error === 'string' ? error : error?.message) ?? (block.name === 'glob' ? `${args.path ?? '.'} · ${args.pattern ?? '*'}` : args.path ?? args.pattern ?? args.output_id ?? ''));
+    const error = typeof result?.error === 'string' ? result.error : result?.error?.message;
+    const target = block.name === 'glob' ? `${args.path ?? '.'} · ${args.pattern ?? '*'}`
+      : args.path ?? args.pattern ?? args.output_id ?? '';
+    const summary = block.name === 'run' ? args.command?.split('\n')[0] ?? ''
+      : [target, error].filter(Boolean).join(' · ');
+    setText(row.summaryText, summary);
     row.root.dataset.state = block.state; row.root.dataset.tool = block.name;
     row.summary.classList.toggle('row-errorSummary', block.state === 'error');
     const commandLabels = { awaiting_approval: '待批准', launching: '正在启动', running: '运行中' };
@@ -289,7 +293,6 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
   const statusContent = element('span', 'chat-runningContent');
   const statusText = document.createTextNode(''); const animatedStatus = shimmer(statusText); animatedStatus.classList.add('chat-runningText');
   statusContent.append(animatedStatus); status.append(divider, statusContent); status.role = 'status';
-  const errorStatus = element('div', 'run-error'); errorStatus.role = 'status';
   /** @type {Session | undefined} */ let latestSnapshot;
   /** @param {Session} snapshot @param {Run} run */
   function turnPresentation(snapshot, run) {
@@ -306,7 +309,8 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
     const root = element('div', 'chat-flowItem'); root.dataset.chatFlowKind = 'turn-process';
     const button = element('button', 'turn-root'); button.type = 'button'; button.dataset.turnProcess = run.id;
     const label = element('span', 'turn-label'); const chevron = icon('chevron-down-outline'); chevron.classList.add('turn-chevron');
-    button.append(label, chevron); root.append(button);
+    const error = element('div', 'run-error'); error.role = 'status'; error.hidden = true;
+    button.append(label, chevron); root.append(button, error);
     button.addEventListener('click', () => {
       const top = button.getBoundingClientRect().top;
       const latest = latestSnapshot;
@@ -319,6 +323,8 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
       /** @param {Run} run @param {ReturnType<typeof turnPresentation>} presentation */
       updateRun(run, presentation) {
       if (run.state.kind !== 'finished') return;
+      setText(error, humanError(run.error));
+      error.hidden = !error.textContent;
       button.disabled = !presentation.hasContent || run.state.outcome !== 'completed';
       button.toggleAttribute('data-open', presentation.open); button.ariaExpanded = String(presentation.open);
       button.dataset.turnProcessMessages = String(presentation.messages.filter(message => message.role === 'assistant' && message.id !== presentation.answer?.id && message.blocks.some(block => block.kind === 'text' && hasText(block))).length);
@@ -470,7 +476,6 @@ export function createTimeline(host, { onWithdraw, onRestore, hasRestored = () =
     const stateLabels = { finished: '', requesting: '正在生成', preparing: '正在准备', executing_tools: '正在执行工具', compacting: '正在整理上下文', stopping: '正在停止' };
     setText(statusText, active ? stateLabels[active.state.kind] ?? '' : ''); setShimmer(animatedStatus, !!active);
     if (active) desired.push(status);
-    else if (run?.error) { setText(errorStatus, humanError(run.error)); desired.push(errorStatus); }
     if (!active && attempt?.kind === 'failed' && attempt.run_id===run?.id) {
       const marker = get(`compaction-${attempt.run_id}`, () => {
         const root = element('div', 'message-compactionRow'); const button = element('button', 'message-compactionButton'); button.type = 'button';
