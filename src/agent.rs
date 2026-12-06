@@ -245,9 +245,16 @@ async fn supervise_run<F>(
 ) where
     F: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
 {
-    let result = match tokio::spawn(work).await {
-        Ok(result) => result,
-        Err(join_error) => Err(anyhow::anyhow!("运行任务异常中止：{join_error}")),
+    let (result, panicked) = match tokio::spawn(work).await {
+        Ok(result) => (result, false),
+        Err(join_error) => {
+            let panicked = join_error.is_panic();
+            cancellation.cancel();
+            (
+                Err(anyhow::anyhow!("运行任务异常中止：{join_error}")),
+                panicked,
+            )
+        }
     };
     let mut owner = handle.owner.lock().await;
     match result {
@@ -257,7 +264,7 @@ async fn supervise_run<F>(
             }
         }
         Err(error) => {
-            let outcome = if cancellation.is_cancelled() {
+            let outcome = if cancellation.is_cancelled() && !panicked {
                 session::RunOutcome::Cancelled
             } else {
                 session::RunOutcome::Failed
@@ -485,5 +492,102 @@ async fn generate_into_message(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::experience::{QueueState, QueuedInput};
+
+    #[tokio::test]
+    async fn supervise_run_recovers_lock_and_marks_failed_on_panic() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let data_dir = temp.path().join("data");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project)?;
+        let project = project.canonicalize()?;
+        let app = Application::open(
+            crate::application::Options {
+                native_picker: None,
+                picker_initial: String::new(),
+                port: 0,
+                ui_dir: None,
+                data_dir: Some(data_dir),
+                powershell: None,
+            },
+            None,
+        )
+        .await?;
+
+        for cancel_before_panic in [false, true] {
+            let run_id = session::RunId::new();
+            let mut conversation = session::Session::new(project.clone());
+            conversation.runs.push(session::Run {
+                id: run_id.clone(),
+                state: session::RunState::Preparing { step: 1 },
+                connection: provider::Connection::default(),
+                vision_enabled: false,
+                error: None,
+                provider_failure: None,
+                budget: None,
+                files: Vec::new(),
+                undo: None,
+                finished_ms: None,
+                final_message_id: None,
+            });
+            conversation.experience.queue.push(QueuedInput {
+                id: "queued-1".into(),
+                text: "follow up".into(),
+                attachments: Vec::new(),
+                state: QueueState::Pending,
+            });
+            app.store.save(&conversation).await?;
+            let handle = Arc::new(session::SessionHandle::new(conversation));
+            let cancel = app.shutdown.child_token();
+            app.projects
+                .lock()
+                .await
+                .insert(project.clone(), run_id.clone());
+            *handle.cancellation.lock().await = Some((run_id.clone(), cancel.clone()));
+            if cancel_before_panic {
+                cancel.cancel();
+            }
+
+            supervise_run(
+                app.clone(),
+                handle.clone(),
+                run_id.clone(),
+                cancel.clone(),
+                async move {
+                    panic!("simulated boom");
+                },
+            )
+            .await;
+
+            assert!(app.projects.lock().await.is_empty());
+            assert!(handle.cancellation.lock().await.is_none());
+            assert!(cancel.is_cancelled());
+            let owner = handle.owner.lock().await;
+            let run = owner.runs.last().expect("recorded run");
+            assert_eq!(
+                run.state,
+                session::RunState::Finished {
+                    outcome: session::RunOutcome::Failed,
+                }
+            );
+            assert!(
+                run.error
+                    .as_deref()
+                    .is_some_and(|message| message.contains("simulated boom")),
+                "unexpected error: {:?}",
+                run.error
+            );
+            assert!(matches!(
+                owner.experience.queue.first().map(|item| &item.state),
+                Some(QueueState::Held { .. })
+            ));
+        }
+        Ok(())
     }
 }
