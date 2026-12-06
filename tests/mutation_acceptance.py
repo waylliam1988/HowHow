@@ -229,8 +229,8 @@ class MutationFixture:
 
 class MutationAcceptance(unittest.TestCase):
     def test_repeated_unchanged_edits_stop_after_saving_the_third_result(self):
-        f = MutationFixture('repeat-unchanged')
-        self.addCleanup(f.close)
+        f = self.fixture
+        f.mode = 'repeat-unchanged'
         f.start()
         final = f.client.wait_finished(f.sid)
         run = final['runs'][-1]
@@ -243,11 +243,19 @@ class MutationAcceptance(unittest.TestCase):
         self.assertEqual(len({result['version'] for result in unchanged}), 1)
         self.assertEqual(tools['must-stop']['state'], 'stopped')
         self.assertEqual(len(f.requests), 5)
-        receipt = next(m['content'] for m in f.requests[-1]['messages']
-                       if m.get('tool_call_id') == 'unchanged-2')
-        self.assertIn('两次提交相同编辑', receipt)
+        receipts = {m['tool_call_id']: m['content'] for m in f.requests[-1]['messages']
+                    if m['role'] == 'tool'}
+        self.assertIn('内容与当前文件相同，未写入', receipts['unchanged-1'])
+        self.assertIn('两次提交相同编辑', receipts['unchanged-2'])
         self.assertEqual((f.project / 'sample.py').read_bytes(), ORIGINAL)
         self.assertFalse((f.project / 'unexpected.txt').exists())
+        self.assertIn('三次相同编辑，文件无变化，已停止', unchanged[2]['notice'])
+
+        f.start()
+        self.assertEqual(f.client.wait_finished(f.sid)['runs'][-1]['state']['outcome'], 'completed')
+        receipt = next(m['content'] for m in f.requests[-1]['messages']
+                       if m.get('tool_call_id') == 'unchanged-3')
+        self.assertIn('三次相同编辑，文件无变化，已停止', receipt)
 
     def test_path_candidates_and_directory_hint_are_actionable(self):
         fixture = self.fixture

@@ -127,10 +127,10 @@ impl ToolProgress {
         let count = counts.entry(intent.0).or_default();
         *count += 1;
         if *count >= 3 {
-            return Err(crate::errors::error(
-                ErrorCode::RepeatedEdit,
-                format!("本轮已对同一版本的 {path} 提交三次相同编辑，文件无变化，已停止。"),
-            ));
+            let notice =
+                format!("本轮已对同一版本的 {path} 提交三次相同编辑，文件无变化，已停止。");
+            result["notice"] = json!(&notice);
+            return Err(crate::errors::error(ErrorCode::RepeatedEdit, notice));
         }
         if *count == 2 {
             result["notice"] =

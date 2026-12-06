@@ -189,7 +189,9 @@ fn render_tool_content(
         let receipt = match (name, result["status"].as_str()) {
             ("write_file", Some("created")) => Some(format!("已创建 {path}")),
             ("delete_file", Some("deleted")) => Some(format!("已删除 {path}")),
-            ("edit", Some("unchanged")) => Some(format!("{path} 无变化")),
+            ("edit", Some("unchanged")) => Some(format!(
+                "{path} 无变化。应用本次编辑后的内容与当前文件相同，未写入。"
+            )),
             ("edit", Some("modified")) => result["matches"].as_array().map(|matches| {
                 if matches.len() == 1 && matches[0]["kind"] == "full_content" {
                     format!("已覆盖 {path} 全文")
