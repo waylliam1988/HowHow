@@ -191,6 +191,7 @@ error_codes! {
         ReadOutput,
         ReadRequired,
         ReparseTagUnavailable,
+        RepeatedCommand,
         RepeatedEdit,
         RepeatedRead,
         RepeatedToolError,

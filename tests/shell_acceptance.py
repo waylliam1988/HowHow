@@ -66,7 +66,15 @@ class ShellModel(MockModel):
             self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
             self.wfile.flush()
         try:
-            if number <= len(fixture.scripts):
+            batches = getattr(fixture, 'tool_batches', [])
+            if number <= len(batches):
+                emit({'tool_calls': [
+                    {'index': index, 'id': f'call-{number}-{index}', 'function': {
+                        'name': name, 'arguments': json.dumps(arguments)}}
+                    for index, (name, arguments) in enumerate(batches[number - 1])
+                ]})
+                emit({}, 'tool_calls')
+            elif number <= len(fixture.scripts):
                 script, cwd, timeout = fixture.scripts[number - 1]
                 arguments = {'command': script, 'cwd': cwd, 'timeout_seconds': timeout}
                 if getattr(fixture, 'interactive', False):
@@ -104,6 +112,49 @@ class ShellAcceptance(unittest.TestCase):
         self.addCleanup(f.close)
         f.start()
         return f
+
+    def test_fifth_identical_command_stops_after_saving_receipt(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        run = ('run', {'command': "Write-Output 'stable'"})
+        read = ('read_file', {'path': 'sample.py'})
+        write = ('write_file', {'path': 'must-not-run.txt', 'content': 'unexpected'})
+        f.tool_batches = [[run], [read]] * 4 + [[run, write]]
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'allow_commands', 'PUT')
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['runs'][-1]['state']['outcome'], 'failed')
+        self.assertTrue(final['runs'][-1]['error'].startswith('RepeatedCommand:'))
+        self.assertEqual(len(final['commands']), 5)
+        tools = [b for m in final['messages'] for b in m['blocks'] if b['kind'] == 'tool']
+        commands = [b for b in tools if b['name'] == 'run']
+        self.assertTrue(all(b['state'] == 'ok' for b in commands))
+        self.assertNotIn('repeat_notice', commands[0]['result'])
+        self.assertIn('本轮已执行相同命令', commands[1]['result']['repeat_notice'])
+        self.assertIn('已五次执行相同命令', commands[-1]['result']['repeat_notice'])
+        output = f.client.call(f'/api/sessions/{f.sid}/outputs', {
+            'output_id': commands[-1]['result']['output_id']})
+        self.assertEqual(output['content'].strip(), 'stable')
+        self.assertEqual(tools[-1]['state'], 'stopped')
+        self.assertEqual(len(f.requests), 9)
+        self.assertFalse((f.project / 'must-not-run.txt').exists())
+
+    def test_file_tool_change_resets_repeat_count(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        run = ('run', {'command': "Write-Output 'stable'"})
+        write = ('write_file', {'path': 'progress.txt', 'content': 'written'})
+        f.tool_batches = [[run]] * 4 + [[write]] + [[run]] * 4
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'allow_commands', 'PUT')
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['runs'][-1]['state']['outcome'], 'completed')
+        self.assertEqual(len(final['commands']), 8)
+        commands = [b['result'] for m in final['messages'] for b in m['blocks']
+                    if b['kind'] == 'tool' and b['name'] == 'run']
+        self.assertNotIn('repeat_notice', commands[4])
+        self.assertIn('本轮已执行相同命令', commands[5]['repeat_notice'])
+        self.assertEqual((f.project / 'progress.txt').read_text(encoding='utf-8'), 'written')
 
     def test_once_duplicate_decisions_launch_once_and_denial_never_executes(self):
         f = self.use([(BASE, '.', 10), (BASE, '.', 10)])

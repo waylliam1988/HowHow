@@ -3,7 +3,7 @@ use crate::approval::{CommandMode, CommandOutcome, CommandRecord, CommandState};
 use crate::errors::ErrorCode;
 use crate::{application::Application, files, session, shell};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -92,7 +92,7 @@ pub(super) struct ToolProgress {
     failure: FailureStreak,
     reads: ReadProgress,
     edits: BTreeMap<String, (String, BTreeMap<String, u8>)>,
-    commands: HashSet<CommandObservation>,
+    commands: HashMap<CommandObservation, u8>,
 }
 
 impl ToolProgress {
@@ -113,6 +113,7 @@ impl ToolProgress {
         };
         if matches!(status, "created" | "modified" | "deleted") {
             self.edits.remove(path);
+            self.commands.clear();
         }
         let (Some(intent), Some(version), "unchanged") =
             (intent, result["version"].as_str(), status)
@@ -139,27 +140,32 @@ impl ToolProgress {
         Ok(())
     }
 
-    fn observe_command(&mut self, record: &CommandRecord) -> bool {
+    fn observe_command(&mut self, record: &CommandRecord) -> u8 {
         let CommandState::Finished {
             outcome: CommandOutcome::Exited { code },
         } = record.state
         else {
-            return false;
+            return 0;
         };
         let output = &record.output;
         if output.truncated
             || output.encoding_loss
             || output.saved_bytes != output.tail.len() as u64
         {
-            return false;
+            return 0;
         }
-        !self.commands.insert(CommandObservation {
-            command: record.binding.command.clone(),
-            cwd: record.binding.cwd.clone(),
-            mode: record.binding.mode,
-            code,
-            output: output.tail.clone(),
-        })
+        let count = self
+            .commands
+            .entry(CommandObservation {
+                command: record.binding.command.clone(),
+                cwd: record.binding.cwd.clone(),
+                mode: record.binding.mode,
+                code,
+                output: output.tail.clone(),
+            })
+            .or_default();
+        *count += 1;
+        *count
     }
 }
 
@@ -369,10 +375,19 @@ pub(super) async fn execute_tool_batch(
                         .iter()
                         .rev()
                         .find(|command| &command.id == id)
-                    && progress.observe_command(command)
                 {
-                    execution.result["repeat_notice"] =
-                        json!("本轮已执行相同命令，退出状态和输出相同。请根据已有结果决定下一步。");
+                    let count = progress.observe_command(command);
+                    if count >= 5 {
+                        let notice = "本轮已五次执行相同命令，退出状态和输出相同，已停止。";
+                        execution.result["repeat_notice"] = json!(notice);
+                        stop.get_or_insert_with(|| {
+                            crate::errors::error(ErrorCode::RepeatedCommand, notice)
+                        });
+                    } else if count >= 2 {
+                        execution.result["repeat_notice"] = json!(
+                            "本轮已执行相同命令，退出状态和输出相同。请根据已有结果决定下一步。"
+                        );
+                    }
                 }
                 (execution.result, execution.metadata, state)
             }
