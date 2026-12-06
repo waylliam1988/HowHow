@@ -193,6 +193,7 @@ fn glob_defaults_recursive_patterns_and_project_relative_paths() -> anyhow::Resu
         "target",
         "node_modules",
         ".venv",
+        "__pycache__",
     ] {
         std::fs::create_dir_all(root.join(path))?;
     }
@@ -206,6 +207,7 @@ fn glob_defaults_recursive_patterns_and_project_relative_paths() -> anyhow::Resu
         "target/generated.rs",
         "node_modules/dependency.rs",
         ".venv/library.rs",
+        "__pycache__/cached.rs",
     ] {
         std::fs::write(root.join(path), "中文内容")?;
     }

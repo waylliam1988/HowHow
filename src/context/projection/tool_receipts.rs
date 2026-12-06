@@ -355,10 +355,10 @@ mod tests {
         assert!(loss_receipt.contains("line1"));
         assert!(loss_receipt.contains("line3"));
 
-        // 含 '\0' 的 run 输出被省略
+        // 含 '\0' 且本来会触发 preview_cut / encoding_loss 的 run 输出被省略，且不再引导 read_output
         let null_byte = json!({
             "state":{"kind":"finished","outcome":{"kind":"exited","code":0}},
-            "output":{"tail":"before\0after","saved_bytes":10,"truncated":false},
+            "output":{"tail":"before\0after","saved_bytes":10000,"truncated":true,"encoding_loss":true},
             "output_id":"log-null","error":null,
         });
         let null_receipt = render("run", &ToolState::Ok, &null_byte).expect("null byte receipt");
@@ -366,6 +366,7 @@ mod tests {
         assert!(!null_receipt.contains("before"));
         assert!(!null_receipt.contains("after"));
         assert!(!null_receipt.contains("read_output"));
+        assert!(!null_receipt.contains("原编码"));
 
         // 含大量 \u{fffd} 的 run 输出被省略
         let many_replacements = json!({
