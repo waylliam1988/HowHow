@@ -6,6 +6,25 @@ use std::{
     fmt::Write as _,
 };
 
+fn looks_binary(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    if text.contains('\0') {
+        return true;
+    }
+    let mut total = 0usize;
+    let mut suspect = 0usize;
+    for ch in text.chars() {
+        total += 1;
+        // 放行常见空白与 ANSI 转义符 \x1b，避免误杀彩色终端输出
+        if ch == '\u{fffd}' || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t' | '\x1b')) {
+            suspect += 1;
+        }
+    }
+    suspect >= 16 && suspect * 10 >= total
+}
+
 pub(super) fn render(name: &str, state: &ToolState, result: &Value) -> Option<String> {
     if name == "run" && matches!(state, ToolState::Ok | ToolState::Error) {
         return run(result);
@@ -51,7 +70,10 @@ fn run(result: &Value) -> Option<String> {
         "CommandFailed · "
     };
     let mut content = format!("run · {error}{status}");
-    if let Some(head) = head {
+    let binary = looks_binary(tail) || head.is_some_and(looks_binary);
+    if binary {
+        content.push_str("\n\n[输出疑似包含二进制或大量不可解码控制字符，已省略预览以避免污染上下文。如需检查请改用文本过滤命令。]");
+    } else if let Some(head) = head {
         let tail_limit = if truncated {
             PREVIEW_TAIL_BYTES
         } else {
@@ -69,7 +91,7 @@ fn run(result: &Value) -> Option<String> {
         content.push_str("\n\n");
         content.push_str(tail);
     }
-    if preview_cut {
+    if !binary && preview_cut {
         let reason = if truncated {
             "输出超过留存上限，已保存日志不完整，可从留存窗口的起点查看。"
         } else if head.is_some() {
@@ -89,7 +111,7 @@ fn run(result: &Value) -> Option<String> {
             let _ = write!(content, "\n[查看已留存日志：read_output {next}]");
         }
     }
-    if output["encoding_loss"] == true {
+    if !binary && output["encoding_loss"] == true {
         content.push_str("\n[部分日志字符无法按原编码解码。]");
     }
     if let Some(notice) = result["repeat_notice"].as_str() {
@@ -217,6 +239,11 @@ fn read_output(result: &Value) -> Option<String> {
     let complete = result["complete"].as_bool()?;
     let mut content = if body.is_empty() {
         format!("read_output · 字节偏移 {offset} 处无内容，共留存 {total} 字节")
+    } else if looks_binary(body) {
+        let last = offset.checked_add(body.len() as u64)?.checked_sub(1)?;
+        format!(
+            "read_output · 字节 {offset}–{last}，共留存 {total} 字节\n\n[该片段疑似包含二进制或不可解码控制字符，已省略正文。]"
+        )
     } else {
         let last = offset.checked_add(body.len() as u64)?.checked_sub(1)?;
         format!("read_output · 字节 {offset}–{last}，共留存 {total} 字节\n\n{body}")
@@ -304,6 +331,62 @@ mod tests {
         assert!(!wire.contains("overlaps"));
         assert!(wire.contains("部分上下文行已省略"));
         assert!(wire.ends_with(&format!("[续页：grep {next}]")));
+    }
+
+    #[test]
+    fn binary_output_is_redacted_while_ansi_and_minor_loss_stay_visible() {
+        // ANSI 颜色码保持可见
+        let ansi = json!({
+            "state":{"kind":"finished","outcome":{"kind":"exited","code":0}},
+            "output":{"tail":"\x1b[32mPASS\x1b[0m\n中文\n","saved_bytes":10,"truncated":false},
+            "output_id":"log-ansi","error":null,
+        });
+        let ansi_receipt = render("run", &ToolState::Ok, &ansi).expect("ANSI receipt");
+        assert!(ansi_receipt.contains("PASS"));
+        assert!(ansi_receipt.contains("中文"));
+
+        // 仅含 2 个 \u{fffd} 的普通日志保持可见
+        let minor_loss = json!({
+            "state":{"kind":"finished","outcome":{"kind":"exited","code":0}},
+            "output":{"tail":"line1\n\u{fffd}\u{fffd}\nline3\n","saved_bytes":15,"truncated":false},
+            "output_id":"log-loss","error":null,
+        });
+        let loss_receipt = render("run", &ToolState::Ok, &minor_loss).expect("minor loss receipt");
+        assert!(loss_receipt.contains("line1"));
+        assert!(loss_receipt.contains("line3"));
+
+        // 含 '\0' 的 run 输出被省略
+        let null_byte = json!({
+            "state":{"kind":"finished","outcome":{"kind":"exited","code":0}},
+            "output":{"tail":"before\0after","saved_bytes":10,"truncated":false},
+            "output_id":"log-null","error":null,
+        });
+        let null_receipt = render("run", &ToolState::Ok, &null_byte).expect("null byte receipt");
+        assert!(null_receipt.contains("二进制"));
+        assert!(!null_receipt.contains("before"));
+        assert!(!null_receipt.contains("after"));
+        assert!(!null_receipt.contains("read_output"));
+
+        // 含大量 \u{fffd} 的 run 输出被省略
+        let many_replacements = json!({
+            "state":{"kind":"finished","outcome":{"kind":"exited","code":0}},
+            "output":{"tail":"\u{fffd}".repeat(40),"saved_bytes":40,"truncated":false},
+            "output_id":"log-many","error":null,
+        });
+        let many_receipt =
+            render("run", &ToolState::Ok, &many_replacements).expect("many replacements receipt");
+        assert!(many_receipt.contains("二进制"));
+
+        // 含 '\0' 的 read_output 片段正文被省略
+        let null_read = json!({
+            "content":"data\0more","offset":0,"total_bytes":10,"complete":true,
+            "next":null,"truncated":false,"notice":null
+        });
+        let null_read_receipt =
+            render("read_output", &ToolState::Ok, &null_read).expect("null read receipt");
+        assert!(null_read_receipt.contains("二进制"));
+        assert!(!null_read_receipt.contains("data"));
+        assert!(!null_read_receipt.contains("more"));
     }
 
     #[test]

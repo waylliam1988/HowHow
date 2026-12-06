@@ -655,6 +655,32 @@ pub async fn count_request(
     Ok(Some(usize::try_from(count)?))
 }
 
+const FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(300);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn timeout_error(has_first_token: bool) -> anyhow::Error {
+    let message = if has_first_token {
+        "模型流式输出超过 120 秒无新内容"
+    } else {
+        "等待模型首个输出超过 300 秒"
+    };
+    crate::errors::error(ErrorCode::ProviderTimeout, message)
+}
+
+fn stream_wait_budget(
+    has_first_token: bool,
+    attempt_elapsed: Duration,
+    idle_elapsed: Duration,
+) -> Option<Duration> {
+    let remaining = if has_first_token {
+        STREAM_IDLE_TIMEOUT.saturating_sub(idle_elapsed)
+    } else {
+        FIRST_TOKEN_TIMEOUT.saturating_sub(attempt_elapsed)
+    };
+    (!remaining.is_zero()).then_some(remaining)
+}
+
 /// Progress is broadcast from memory; the caller persists settlement. The final value is authoritative.
 pub async fn stream_generation(
     client: &reqwest::Client,
@@ -674,9 +700,7 @@ pub async fn stream_generation(
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(crate::errors::error(ErrorCode::Cancelled, "已停止")),
-            result = tokio::time::timeout(Duration::from_secs(300), stream_inner(
-                client, connection, &request, &updates, started, timing)) => result
-                    .unwrap_or_else(|_| Err(crate::errors::error(ErrorCode::ProviderTimeout, "模型请求超过 300 秒"))),
+            result = stream_inner(client, connection, &request, &updates, started, timing) => result,
         };
         let Some(error) = result.as_ref().err() else {
             return result;
@@ -711,34 +735,54 @@ async fn stream_inner(
     started: Instant,
     timing: &tokio::sync::Mutex<Timing>,
 ) -> anyhow::Result<Generation> {
+    let attempt_started = Instant::now();
     let protocol = connection.protocol;
-    let response = connection
-        .authorize(
-            client.post(connection.endpoint(if protocol == Protocol::Messages {
-                "messages"
-            } else {
-                "chat/completions"
-            })),
-        )
-        .json(request)
-        .send()
-        .await
-        .map_err(|error| crate::errors::error(ErrorCode::ProviderTransport, format!("{error}")))?;
+    let response = tokio::time::timeout(
+        FIRST_TOKEN_TIMEOUT,
+        connection
+            .authorize(
+                client.post(connection.endpoint(if protocol == Protocol::Messages {
+                    "messages"
+                } else {
+                    "chat/completions"
+                })),
+            )
+            .json(request)
+            .send(),
+    )
+    .await
+    .map_err(|_| timeout_error(false))?
+    .map_err(|error| crate::errors::error(ErrorCode::ProviderTransport, format!("{error}")))?;
     if !response.status().is_success() {
         let status = response.status();
         let mut body = response.bytes_stream();
         let mut bytes = Vec::new();
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk?;
-            bytes.extend_from_slice(&chunk[..chunk.len().min(8192 - bytes.len())]);
-            if bytes.len() >= 8192 {
-                break;
+        let timed_out = match tokio::time::timeout(ERROR_BODY_TIMEOUT, async {
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk?;
+                bytes.extend_from_slice(&chunk[..chunk.len().min(8192 - bytes.len())]);
+                if bytes.len() >= 8192 {
+                    break;
+                }
             }
-        }
-        let detail = String::from_utf8_lossy(&bytes);
-        let detail = match connection.api_key.as_deref().filter(|key| !key.is_empty()) {
-            Some(key) => detail.replace(key, "[已隐藏]"),
-            None => detail.into_owned(),
+            Ok::<_, reqwest::Error>(())
+        })
+        .await
+        {
+            Ok(result) => {
+                result?;
+                false
+            }
+            Err(_) => true,
+        };
+        let detail = if timed_out && bytes.is_empty() {
+            "读取错误正文超时".to_owned()
+        } else {
+            let detail = String::from_utf8_lossy(&bytes);
+            match connection.api_key.as_deref().filter(|key| !key.is_empty()) {
+                Some(key) => detail.replace(key, "[已隐藏]"),
+                None => detail.into_owned(),
+            }
         };
         return Err(HttpFailure {
             status: status.as_u16(),
@@ -756,7 +800,20 @@ async fn stream_inner(
     let mut message_stopped = false;
     let mut total_bytes = 0usize;
     let mut last_update = Instant::now() - Duration::from_secs(1);
-    while let Some(chunk) = body.next().await {
+    let mut last_progress = Instant::now();
+    loop {
+        let wait = stream_wait_budget(
+            first.is_some(),
+            attempt_started.elapsed(),
+            last_progress.elapsed(),
+        )
+        .ok_or_else(|| timeout_error(first.is_some()))?;
+        let Some(chunk) = tokio::time::timeout(wait, body.next())
+            .await
+            .map_err(|_| timeout_error(first.is_some()))?
+        else {
+            break;
+        };
         let chunk = chunk.map_err(|error| {
             crate::errors::error(ErrorCode::ProviderTransport, format!("{error}"))
         })?;
@@ -820,6 +877,7 @@ async fn stream_inner(
                         })
                     {
                         last = Some(started.elapsed().as_millis() as u64);
+                        last_progress = Instant::now();
                         if first.is_none() {
                             first = last;
                             timing.lock().await.first_token_ms = first;
@@ -972,6 +1030,41 @@ mod tests {
         value.generation.finish_reason = Some("length".into());
         assert!(value.generation.finish_generation().is_err());
         Ok(())
+    }
+
+    #[test]
+    fn stream_wait_budget_separates_first_token_and_idle_timeouts() {
+        // 未收到首 token 时，受 300s 限制
+        assert_eq!(
+            stream_wait_budget(false, Duration::from_secs(299), Duration::from_secs(0)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            stream_wait_budget(false, Duration::from_secs(300), Duration::from_secs(0)),
+            None
+        );
+
+        // 已收到首 token 后，即使 attempt_elapsed = 600s（超过 300s），只要 idle_elapsed = 10s，仍返回 Some(110s)
+        assert_eq!(
+            stream_wait_budget(true, Duration::from_secs(600), Duration::from_secs(10)),
+            Some(Duration::from_secs(110))
+        );
+
+        // 已收到首 token 后，若 idle_elapsed = 120s，返回 None
+        assert_eq!(
+            stream_wait_budget(true, Duration::from_secs(600), Duration::from_secs(120)),
+            None
+        );
+
+        // ProviderFailure::from_error 对两种超时都返回 Timeout
+        assert_eq!(
+            ProviderFailure::from_error(&timeout_error(false)),
+            Some(ProviderFailure::Timeout)
+        );
+        assert_eq!(
+            ProviderFailure::from_error(&timeout_error(true)),
+            Some(ProviderFailure::Timeout)
+        );
     }
 
     #[test]
