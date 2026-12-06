@@ -1,4 +1,4 @@
-import { array, choice, nullable, number, optional, shape, string, unrestricted } from './validation.js';
+import { array, choice, nullable, number, optional, shape, string } from './validation.js';
 
 /** @typedef {import('./validation.js').Checked<typeof documentKind>} DocumentKind */
 /** @typedef {import('./validation.js').Checked<typeof rectFields>} DockRect */
@@ -13,7 +13,7 @@ const rectFields = shape({ x: number, y: number, width: number, height: number }
 const tabFields = shape({ id: string, kind: documentKind, reference: string, scrollTop: number, title: optional(string) });
 const paneFields = shape({ id: string, tabs: array(string), selected: nullable(string), share: number, stripScroll: optional(number) });
 const layoutFields = shape({ version: choice(2), view, mode, tabs: array(tabFields), panes: array(paneFields),
-  floats: array(shape({ tab: string, rect: rectFields })), activePane: string, axis: optional(unrestricted) });
+  floats: array(shape({ tab: string, rect: rectFields })), activePane: string });
 // The sidebar has one or two docked panes and independent floating tabs.
 export const documentKinds = ['guide', 'changes', 'review', 'git', 'tool', 'summary', 'file', 'files', 'terminal', 'info'];
 /** @returns {DockLayout} */
@@ -66,7 +66,6 @@ export function loadLayout(stored) {
   }
   if (remaining.size > 0) return emptyLayout();
   if (!panes.has(stored.activePane) && !stored.floats.some(item => item.tab === stored.activePane)) stored.activePane = stored.panes[0]?.id ?? 'main';
-  delete stored.axis;
   return stored;
 }
 /** @param {DockLayout} layout @param {string} id */

@@ -67,6 +67,9 @@ impl Store {
                 let mut statement = database
                     .connection
                     .prepare("SELECT document FROM sessions ORDER BY rowid")?;
+                let mut messages_query = database.connection.prepare(
+                    "SELECT document FROM messages WHERE session_id=?1 ORDER BY position",
+                )?;
                 let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
                 for row in rows {
                     let document = row?;
@@ -87,10 +90,8 @@ impl Store {
                             *path = local;
                         }
                     }
-                    let mut query = database.connection.prepare(
-                        "SELECT document FROM messages WHERE session_id=?1 ORDER BY position",
-                    )?;
-                    let bodies = query.query_map([&session.id.0], |row| row.get::<_, String>(0))?;
+                    let bodies =
+                        messages_query.query_map([&session.id.0], |row| row.get::<_, String>(0))?;
                     session.messages = bodies
                         .map(|row| Ok(serde_json::from_str(&row?)?))
                         .collect::<anyhow::Result<_>>()?;
