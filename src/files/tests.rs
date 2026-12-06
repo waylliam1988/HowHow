@@ -1316,3 +1316,71 @@ async fn create_hints_at_the_first_missing_parent_without_touching_disk() -> any
     assert!(!project.join("src/componets").exists());
     Ok(())
 }
+
+#[test]
+fn protected_data_dir_canonicalizes_uncanonical_mixed_case_paths_and_fails_closed()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let raw_root = temp.path();
+    let root = raw_root.canonicalize()?;
+    std::fs::create_dir_all(root.join("runtime-data/backups"))?;
+    std::fs::create_dir_all(root.join("runtime-data-extra"))?;
+    std::fs::write(root.join("runtime-data/backups/secret.txt"), "NEEDLE")?;
+    std::fs::write(root.join("runtime-data-extra/public.txt"), "NEEDLE")?;
+
+    // Pass uncanonicalized root and differently-cased data_dir spelling on Windows.
+    let mixed_case = if cfg!(windows) {
+        raw_root.join("RUNTIME-DATA")
+    } else {
+        raw_root.join("runtime-data")
+    };
+    let protected =
+        ProtectedDataDir::overlap(raw_root, &mixed_case)?.expect("overlapping data dir");
+
+    let glob = glob_paths(
+        &root,
+        &serde_json::from_value(json!({"pattern": "**/*.txt"}))?,
+        Some(&protected),
+    )?;
+    assert_eq!(
+        glob_entries(&glob),
+        vec![("runtime-data-extra/public.txt", "file")]
+    );
+    assert_eq!(glob["skipped"]["app_data"], 1);
+
+    let search = search_files(
+        &root,
+        &serde_json::from_value(json!({"pattern": "NEEDLE"}))?,
+        Some(&protected),
+    )?;
+    let paths: Vec<_> = search["matches"]
+        .as_array()
+        .expect("matches")
+        .iter()
+        .map(|item| item["path"].as_str().expect("path"))
+        .collect();
+    assert_eq!(paths, vec!["runtime-data-extra/public.txt"]);
+    assert_eq!(search["complete"], true);
+
+    let direct = execute(
+        &root,
+        &RunId::new(),
+        ToolRequest::ReadFile(ReadRequest {
+            path: "RUNTIME-DATA/backups/secret.txt".into(),
+            offset: 1,
+            limit: 20,
+        }),
+        None,
+        Some(&protected),
+    )
+    .err()
+    .expect("direct read must be rejected");
+    assert_eq!(
+        error_result(&direct)["error"]["code"],
+        "ProtectedDataDirectory"
+    );
+
+    // Missing data_dir must fail closed rather than silently disabling protection.
+    assert!(ProtectedDataDir::overlap(raw_root, &raw_root.join("missing-data")).is_err());
+    Ok(())
+}

@@ -9,7 +9,7 @@ use std::sync::{
 pub fn glob_paths(
     root: &Path,
     request: &GlobRequest,
-    data_dir: Option<&Path>,
+    data_dir: Option<&ProtectedDataDir>,
 ) -> anyhow::Result<Value> {
     validate_pattern_length(&request.pattern)?;
     let pattern = request.pattern.replace('\\', "/");
@@ -62,7 +62,7 @@ pub fn list_paths(
     exclusions: &[String],
     query: Option<&str>,
     respect_ignores: bool,
-    data_dir: Option<&Path>,
+    data_dir: Option<&ProtectedDataDir>,
 ) -> anyhow::Result<Value> {
     const MAX_VISITED: usize = 10_000;
     const MAX_ENTRY_BYTES: usize = 16 * 1024;
@@ -92,14 +92,17 @@ pub fn list_paths(
     }
     let filter_root = root.to_path_buf();
     let filter_exclusions = exclusions.to_vec();
-    let data_dir = data_dir.map(Path::to_path_buf);
+    let data_dir = data_dir.cloned();
     let skipped_data = Arc::new(AtomicBool::new(false));
     let filter_skipped_data = skipped_data.clone();
     walk.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
         }
-        if data_dir.as_deref() == Some(entry.path()) {
+        if data_dir
+            .as_ref()
+            .is_some_and(|dir| dir.matches_canonical_entry(entry.path()))
+        {
             filter_skipped_data.store(true, Ordering::Relaxed);
             return false;
         }

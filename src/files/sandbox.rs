@@ -111,14 +111,29 @@ pub fn resolve_path(root: &Path, relative: &str) -> anyhow::Result<PathBuf> {
     Ok(current)
 }
 
-pub(crate) fn overlapping_data_dir<'a>(root: &Path, data_dir: &'a Path) -> Option<&'a Path> {
-    (data_dir.starts_with(root) || root.starts_with(data_dir)).then_some(data_dir)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtectedDataDir(PathBuf);
+
+impl ProtectedDataDir {
+    pub fn overlap(root: &Path, data_dir: &Path) -> anyhow::Result<Option<Self>> {
+        let root = root.canonicalize()?;
+        let data_dir = data_dir.canonicalize()?;
+        Ok((data_dir.starts_with(&root) || root.starts_with(&data_dir)).then_some(Self(data_dir)))
+    }
+
+    pub(super) fn contains(&self, canonical_path: &Path) -> bool {
+        canonical_path.starts_with(&self.0)
+    }
+
+    pub(super) fn matches_canonical_entry(&self, entry: &Path) -> bool {
+        entry == self.0
+    }
 }
 
 pub(crate) fn resolve_project_tool_path(
     root: &Path,
     relative: &str,
-    data_dir: Option<&Path>,
+    data_dir: Option<&ProtectedDataDir>,
 ) -> anyhow::Result<PathBuf> {
     let path = resolve_path(root, relative)?;
     let Some(data_dir) = data_dir else {
@@ -129,7 +144,7 @@ pub(crate) fn resolve_project_tool_path(
         match ancestor.canonicalize() {
             Ok(canonical) => {
                 crate::errors::require(
-                    !canonical.starts_with(data_dir),
+                    !data_dir.contains(&canonical),
                     ErrorCode::ProtectedDataDirectory,
                     "目标位于 HowHow 运行数据目录",
                 )?;

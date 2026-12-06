@@ -191,7 +191,7 @@ pub fn restore_run(
     data: &Path,
     run: &RunId,
     changes: &mut [FileChange],
-    data_dir: Option<&Path>,
+    data_dir: Option<&files::ProtectedDataDir>,
 ) -> anyhow::Result<UndoReport> {
     if data_dir.is_some() {
         for change in changes.iter() {
@@ -370,13 +370,16 @@ pub async fn undo(
         let work_run = run.clone();
         let work = tokio::task::spawn_blocking(move || {
             let mut changes = changes;
-            let result = restore_run(
-                &work_root,
-                &data,
-                &work_run,
-                &mut changes,
-                files::overlapping_data_dir(&work_root, &data_dir),
-            );
+            let result =
+                files::ProtectedDataDir::overlap(&work_root, &data_dir).and_then(|protected| {
+                    restore_run(
+                        &work_root,
+                        &data,
+                        &work_run,
+                        &mut changes,
+                        protected.as_ref(),
+                    )
+                });
             (changes, result)
         })
         .await;
@@ -425,7 +428,9 @@ mod tests {
             )?;
             std::fs::write(root.join(path), b"after")?;
         }
-        let failure = restore_run(&root, &backups, &run, &mut changes, Some(&data_dir))
+        let protected =
+            files::ProtectedDataDir::overlap(&root, &data_dir)?.expect("overlapping data dir");
+        let failure = restore_run(&root, &backups, &run, &mut changes, Some(&protected))
             .expect_err("protected data");
         assert_eq!(
             files::error_result(&failure)["error"]["code"],

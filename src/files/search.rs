@@ -161,7 +161,7 @@ impl SearchContext {
 pub fn search_files(
     root: &Path,
     request: &SearchRequest,
-    data_dir: Option<&Path>,
+    data_dir: Option<&ProtectedDataDir>,
 ) -> anyhow::Result<Value> {
     crate::errors::require(
         (1..=100).contains(&request.limit) && request.offset <= MAX_OFFSET && request.context <= 5,
@@ -286,7 +286,7 @@ pub fn search_files(
                 continue;
             }
         };
-        if data_dir.is_some_and(|data_dir| entry.path() == data_dir) {
+        if data_dir.is_some_and(|dir| dir.matches_canonical_entry(entry.path())) {
             walker.skip_current_dir();
             *skipped.entry("app_data").or_insert(0usize) += 1;
             continue;

@@ -386,7 +386,7 @@ pub fn execute(
     run_id: &RunId,
     request: ToolRequest,
     image_directory: Option<&Path>,
-    data_dir: Option<&Path>,
+    data_dir: Option<&ProtectedDataDir>,
 ) -> anyhow::Result<ToolExecution> {
     let (mut result, reference) = match request {
         ToolRequest::Glob(request) => (glob_paths(root, &request, data_dir)?, None),

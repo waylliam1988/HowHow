@@ -290,12 +290,13 @@ pub(super) async fn execute_tool_batch(
                         let image_directory = batch.image_directory.clone();
                         let data_dir = app.data_dir.clone();
                         tokio::task::spawn_blocking(move || {
+                            let protected = files::ProtectedDataDir::overlap(&root, &data_dir)?;
                             files::execute(
                                 &root,
                                 &run_id,
                                 request,
                                 image_directory.as_deref(),
-                                files::overlapping_data_dir(&root, &data_dir),
+                                protected.as_ref(),
                             )
                         })
                         .await?
