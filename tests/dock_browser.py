@@ -14,7 +14,7 @@ def main():
         f"[Console]::Write('x' * {padding})",
         '[Console]::Write("${esc}[32;1mlast-marker`r`nstill-green${esc}[0m`r`nplain-marker")',
     ]))
-    f = fixture([(script, '.', 15)])
+    f = fixture([(script, '.')])
     checks = []
     try:
         with sync_playwright() as p:

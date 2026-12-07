@@ -17,7 +17,8 @@ const MAX_TAIL_BYTES: usize = 8192;
 const LINE_BUFFER_BYTES: usize = 8192;
 const IDLE_CPU_THRESHOLD_100NS: u64 = 5_000_000;
 const IDLE_IO_THRESHOLD_BYTES: u64 = 4096;
-const ACTIVITY_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+const MIN_WATCHDOG_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_WATCHDOG_POLL_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) const PREVIEW_HEAD_BYTES: usize = 2048;
 pub(crate) const PREVIEW_TAIL_BYTES: usize = MAX_TAIL_BYTES - PREVIEW_HEAD_BYTES;
 
@@ -34,8 +35,14 @@ impl ActivitySnapshot {
     }
 }
 
-fn next_deadline(now: Instant, idle_timeout: Option<Duration>) -> Option<Instant> {
-    idle_timeout.and_then(|window| now.checked_add(window))
+fn watchdog_poll_interval(idle_timeout: Duration) -> Duration {
+    (idle_timeout / 4)
+        .clamp(MIN_WATCHDOG_POLL_INTERVAL, MAX_WATCHDOG_POLL_INTERVAL)
+        .min(idle_timeout)
+}
+
+fn next_deadline(now: Instant, interval: Option<Duration>) -> Option<Instant> {
+    interval.and_then(|window| now.checked_add(window))
 }
 
 pub(crate) fn preview_head(text: &str) -> &str {
@@ -325,9 +332,11 @@ pub async fn run(
     let stdout_task = tokio::spawn(drain(stdout, Pipe::Stdout, sender.clone()));
     let stderr_task = tokio::spawn(drain(stderr, Pipe::Stderr, sender));
     let now = Instant::now();
+    let poll_interval = idle_timeout.map(watchdog_poll_interval);
     let mut baseline = idle_timeout.and_then(|_| tree.activity());
-    let mut next_check = next_deadline(now, idle_timeout);
-    let mut next_activity_refresh = now;
+    let mut last_active = now;
+    let mut output_since_sample = false;
+    let mut next_check = next_deadline(now, poll_interval);
     let mut progress = OutputProgress::default();
     let mut head = String::new();
     let mut next_publish = now;
@@ -343,19 +352,30 @@ pub async fn run(
                 biased;
                 _ = cancel.cancelled() => break ProcessOutcome::Cancelled,
                 _ = watchdog => {
+                    let now = Instant::now();
                     let current = tree.activity();
-                    if let (Some(before), Some(after)) = (baseline, current)
-                        && !after.advanced_since(before)
-                    {
-                        break ProcessOutcome::TimedOut;
-                    }
                     if current.is_none() {
                         eprintln!("查询进程树活动状态失败，暂不触发空闲超时");
+                        baseline = None;
+                        last_active = now;
+                        output_since_sample = false;
+                    } else if output_since_sample {
+                        baseline = current;
+                        output_since_sample = false;
+                    } else if let (Some(before), Some(after)) = (baseline, current) {
+                        if after.advanced_since(before) {
+                            baseline = current;
+                            last_active = now;
+                        } else if idle_timeout
+                            .is_some_and(|window| now.saturating_duration_since(last_active) >= window)
+                        {
+                            break ProcessOutcome::TimedOut;
+                        }
+                    } else {
+                        baseline = current;
+                        last_active = now;
                     }
-                    baseline = current;
-                    let now = Instant::now();
-                    next_check = next_deadline(now, idle_timeout);
-                    next_activity_refresh = now + ACTIVITY_REFRESH_INTERVAL;
+                    next_check = next_deadline(now, poll_interval);
                 }
                 status = child.wait() => break ProcessOutcome::Exited { code: status?.code() },
                 Some(chunk) = chunks.recv() => {
@@ -363,11 +383,8 @@ pub async fn run(
                     append_log(&mut log, &mut progress, &mut head, chunk).await?;
                     let now = Instant::now();
                     if has_output && idle_timeout.is_some() {
-                        next_check = next_deadline(now, idle_timeout);
-                        if now >= next_activity_refresh {
-                            baseline = tree.activity();
-                            next_activity_refresh = now + ACTIVITY_REFRESH_INTERVAL;
-                        }
+                        last_active = now;
+                        output_since_sample = true;
                     }
                     if now >= next_publish {
                         let _ = updates.send(ProcessEvent::Output(progress.clone())).await;
@@ -833,9 +850,9 @@ mod tests {
         // Silent CPU work running longer than the idle window must survive.
         let busy = execute(
             &spec,
-            "$end = [DateTime]::UtcNow.AddSeconds(2.5); $n = 0; while ([DateTime]::UtcNow -lt $end) { $n++ }; exit 0",
+            "$end = [DateTime]::UtcNow.AddSeconds(3.5); $n = 0; while ([DateTime]::UtcNow -lt $end) { $n++ }; exit 0",
             project.path(),
-            Some(Duration::from_secs(1)),
+            Some(Duration::from_secs(2)),
             &cancel,
         )
         .await?;
@@ -899,6 +916,22 @@ mod tests {
             .advanced_since(before)
         );
         assert_eq!(next_deadline(Instant::now(), Some(Duration::MAX)), None);
+        assert_eq!(
+            watchdog_poll_interval(Duration::from_secs(900)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            watchdog_poll_interval(Duration::from_secs(60)),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            watchdog_poll_interval(Duration::from_secs(1)),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            watchdog_poll_interval(Duration::from_millis(100)),
+            Duration::from_millis(100)
+        );
     }
 
     #[test]

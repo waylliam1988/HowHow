@@ -163,7 +163,7 @@ def main():
         finally:
             f.close()
 
-        f = fixture([('Start-Sleep -Milliseconds 1500', '.', 10)])
+        f = fixture([('Start-Sleep -Milliseconds 1500', '.')])
         try:
             context, page, errors = open_page(browser, f)
             f.start(); record = command(f, kind='awaiting_approval')

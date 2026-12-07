@@ -47,7 +47,7 @@ class QuestionsAndQueue(ExperienceCase):
         self.assertIn('只读权限，可读取、分析和向用户提问', system)
         self.assertEqual(system, system.strip())
         self.assertNotIn('\n\n', system)
-        for forbidden in ('PowerShell', 'write_file', 'delete_file', 'timeout_seconds', '编辑用原文'):
+        for forbidden in ('PowerShell', 'write_file', 'delete_file', '编辑用原文'):
             self.assertNotIn(forbidden, system)
         descriptions = {row['function']['name']: row['function']['description'] for row in request['tools']}
         self.assertIn('UTF-8 字节', descriptions['read_output'])

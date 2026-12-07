@@ -75,7 +75,7 @@ class ShellModel(MockModel):
                 ]})
                 emit({}, 'tool_calls')
             elif number <= len(fixture.scripts):
-                script, cwd, _ = fixture.scripts[number - 1]
+                script, cwd = fixture.scripts[number - 1]
                 arguments = {'command': script, 'cwd': cwd}
                 if getattr(fixture, 'interactive', False):
                     arguments['mode'] = 'interactive'
@@ -157,7 +157,7 @@ class ShellAcceptance(unittest.TestCase):
         self.assertEqual((f.project / 'progress.txt').read_text(encoding='utf-8'), 'written')
 
     def test_once_duplicate_decisions_launch_once_and_denial_never_executes(self):
-        f = self.use([(BASE, '.', 10), (BASE, '.', 10)])
+        f = self.use([(BASE, '.'), (BASE, '.')])
         first = command(f, kind='awaiting_approval')
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda _: decide(f, first), range(8)))
@@ -171,7 +171,7 @@ class ShellAcceptance(unittest.TestCase):
         self.assertEqual(final['permissions'], [])
 
     def test_exact_memory_script_cwd_chat_boundary_and_revoke(self):
-        f = self.use([(BASE, '.', 10), (BASE, '.', 10), (BASE + ' ', '.', 10), (BASE, 'sub', 10)])
+        f = self.use([(BASE, '.'), (BASE, '.'), (BASE + ' ', '.'), (BASE, 'sub')])
         first = command(f, kind='awaiting_approval')
         decide(f, first, 'allow_session_exact_command')
         third = command(f, 2, 'awaiting_approval')
@@ -187,7 +187,7 @@ class ShellAcceptance(unittest.TestCase):
         self.assertEqual((f.project / 'sub/runs.txt').read_text(), 'x')
         original = f.sid
         f.sid = f.client.call('/api/sessions', {'project': str(f.project)})['id']
-        f.requests.clear(); f.scripts = [(BASE, '.', 10)]
+        f.requests.clear(); f.scripts = [(BASE, '.')]
         f.start()
         decide(f, command(f, kind='awaiting_approval'), 'deny')
         f.client.wait_finished(f.sid)
@@ -202,7 +202,7 @@ class ShellAcceptance(unittest.TestCase):
         legacy = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         script = ("Write-Output ('中文' * 7000)\n[Console]::Error.WriteLine('warning only')\n"
                   "cmd.exe /d /c exit 7\nexit $LASTEXITCODE")
-        f = self.use([(script, '.', 10)], legacy)
+        f = self.use([(script, '.')], legacy)
         record = command(f, kind='awaiting_approval')
         decide(f, record)
         final = f.client.wait_finished(f.sid)
@@ -232,7 +232,7 @@ class ShellAcceptance(unittest.TestCase):
         mixed = powershell and ctypes.windll.kernel32.GetACP() == 936
         executable = sys.executable.replace("'", "''")
         script = f"Write-Output 'PowerShell 中文'\n& '{executable}' -B probe.py"
-        f = self.use([(script, '.', 10)], powershell)
+        f = self.use([(script, '.')], powershell)
         probe = "import sys\nprint(chr(0x2713), chr(0x1f680), flush=True)\n"
         if mixed:
             probe += "sys.stdout.buffer.write(bytes.fromhex('cfb5cdb3d5d20a'))\n"
@@ -255,7 +255,7 @@ class ShellAcceptance(unittest.TestCase):
     def test_failed_command_previews_both_ends_and_recovers_the_middle(self):
         f = fixture([("Write-Output 'head sentinel'\nWrite-Output ('x' * 4000)\n"
                       "Write-Output 'middle sentinel'\nWrite-Output ('x' * 16000)\nStart-Sleep -Milliseconds 200\n"
-                      "[Console]::Error.WriteLine('stderr sentinel')\nexit 7", '.', 10)])
+                      "[Console]::Error.WriteLine('stderr sentinel')\nexit 7", '.')])
         self.addCleanup(f.close)
         f.recover_log = True
         f.start()
@@ -282,7 +282,7 @@ class ShellAcceptance(unittest.TestCase):
     def test_interactive_preview_keeps_head_after_terminal_buffer_wraps(self):
         f = fixture([("Write-Output 'terminal-head'\n1..14000 | ForEach-Object { "
                       "Write-Output ('log ' + ('x' * 100)) }\n"
-                      "Write-Output 'terminal-tail'\nStart-Sleep -Milliseconds 300\nexit 7", '.', 15)])
+                      "Write-Output 'terminal-tail'\nStart-Sleep -Milliseconds 300\nexit 7", '.')])
         self.addCleanup(f.close)
         f.interactive = True
         f.recover_log = True
@@ -303,7 +303,7 @@ class ShellAcceptance(unittest.TestCase):
         self.assertIn('terminal-tail', wire)
 
     def test_stop_waits_for_children_and_grandchildren_and_preserves_steering(self):
-        f = self.use([(heartbeat_script(), '.', 30)])
+        f = self.use([(heartbeat_script(), '.')])
         record = command(f, kind='awaiting_approval')
         decide(f, record)
         for name in ['child.txt', 'grand.txt']:
@@ -324,7 +324,7 @@ class ShellAcceptance(unittest.TestCase):
         self.assertEqual(len(f.requests), 1)
 
     def test_host_exit_kills_job_restart_interrupts_and_forgets_permissions(self):
-        f = self.use([(heartbeat_script(), '.', 30)])
+        f = self.use([(heartbeat_script(), '.')])
         record = command(f, kind='awaiting_approval')
         decide(f, record, 'allow_session_exact_command')
         wait_until(lambda: (f.project / 'grand.txt').exists())
@@ -349,11 +349,11 @@ class ShellAcceptance(unittest.TestCase):
         os.environ['HOWHOW_IDLE_TIMEOUT_SECS'] = '1'
         self.addCleanup(lambda: os.environ.__setitem__('HOWHOW_IDLE_TIMEOUT_SECS', previous)
                         if previous is not None else os.environ.pop('HOWHOW_IDLE_TIMEOUT_SECS', None))
-        f = self.use([('Start-Sleep -Seconds 20', '.', 1)])
+        f = self.use([('Start-Sleep -Seconds 20', '.')])
         decide(f, command(f, kind='awaiting_approval'))
         final = f.client.wait_finished(f.sid)
         self.assertEqual(final['commands'][0]['state']['outcome']['kind'], 'timed_out')
-        f.requests.clear(); f.scripts = [(BASE, '.', 10)]; f.start()
+        f.requests.clear(); f.scripts = [(BASE, '.')]; f.start()
         record = command(f, 1, 'awaiting_approval')
         f.client.call(f'/api/runs/{f.run}/stop', {})
         f.client.wait_finished(f.sid)

@@ -20,7 +20,7 @@ def main():
     checks = []; errors = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel='msedge', headless=True)
-        f = fixture([(BASE, '.', 10), (BASE, '.', 10)])
+        f = fixture([(BASE, '.'), (BASE, '.')])
         try:
             context, page = open_page(browser, f, errors)
             draft = page.locator('#draft'); draft.fill('已有草稿，继续打字。'); draft.focus()
@@ -69,7 +69,7 @@ def main():
         finally:
             f.close()
 
-        f = fixture([(BASE, '.', 10)])
+        f = fixture([(BASE, '.')])
         try:
             context, page = open_page(browser, f, errors)
             f.start(); page.wait_for_selector('.approval-root:not([hidden])')
@@ -87,7 +87,7 @@ def main():
         finally:
             f.close()
 
-        f = fixture([(BASE, '.', 10)])
+        f = fixture([(BASE, '.')])
         try:
             context, page = open_page(browser, f, errors)
             f.start(); page.wait_for_selector('.approval-root:not([hidden])')
@@ -99,7 +99,7 @@ def main():
             context.close()
         finally:
             f.close()
-        f = fixture([('Start-Sleep -Seconds 30', '.', 60)])
+        f = fixture([('Start-Sleep -Seconds 30', '.')])
         try:
             context, page = open_page(browser, f, errors)
             f.start(); page.wait_for_selector('.approval-root:not([hidden])')
