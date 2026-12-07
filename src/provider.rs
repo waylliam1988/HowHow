@@ -250,6 +250,13 @@ impl Connection {
         format!("{}/{}", self.base_url, suffix.trim_start_matches('/'))
     }
 
+    pub fn v1_root(&self) -> anyhow::Result<Option<&str>> {
+        let url = reqwest::Url::parse(&self.base_url)?;
+        Ok((url.path().trim_end_matches('/') == "/v1")
+            .then(|| self.base_url.trim_end_matches('/').strip_suffix("/v1"))
+            .flatten())
+    }
+
     pub fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         if self.protocol == Protocol::Messages {
             let request = request.header("anthropic-version", "2023-06-01");
@@ -592,15 +599,9 @@ pub async fn count_request(
         .service_version
         .as_deref()
         .is_some_and(|version| version.starts_with("KoboldCpp "));
-    if !known
-        || reqwest::Url::parse(&connection.base_url)?
-            .path()
-            .trim_end_matches('/')
-            != "/v1"
-    {
+    let Some(root) = (if known { connection.v1_root()? } else { None }) else {
         return Ok(None);
-    }
-    let root = connection.base_url.trim_end_matches("/v1");
+    };
     let response = client.get(format!("{root}/api/v1/model")).send().await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
@@ -1021,6 +1022,25 @@ mod tests {
         assert!(openai.get("temperature").is_none());
         let anthropic = crate::anthropic::request(&openai);
         assert!(anthropic.get("temperature").is_none());
+    }
+
+    #[test]
+    fn v1_root_handles_trailing_slashes_and_non_root_v1_paths() -> anyhow::Result<()> {
+        let connection = |base_url: &str| Connection {
+            base_url: base_url.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            connection("http://127.0.0.1:5001/v1").v1_root()?,
+            Some("http://127.0.0.1:5001")
+        );
+        assert_eq!(
+            connection("http://127.0.0.1:5001/v1/").v1_root()?,
+            Some("http://127.0.0.1:5001")
+        );
+        assert_eq!(connection("http://127.0.0.1:5001/api/v1").v1_root()?, None);
+        assert_eq!(connection("http://127.0.0.1:5001/v1?x=1").v1_root()?, None);
+        Ok(())
     }
 
     #[test]

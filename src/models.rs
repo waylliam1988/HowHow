@@ -191,11 +191,7 @@ pub async fn inspect(
     let mut running_models = Value::Null;
     let mut studio_models = Value::Null;
     let url = reqwest::Url::parse(&connection.base_url)?;
-    if url.path().trim_end_matches('/') == "/v1" {
-        let root = connection
-            .base_url
-            .trim_end_matches('/')
-            .trim_end_matches("/v1");
+    if let Some(root) = connection.v1_root()? {
         version = metadata(client, &format!("{root}/api/extra/version")).await;
         props = metadata(client, &format!("{root}/props")).await;
         if version["result"] == "KoboldCpp" {
