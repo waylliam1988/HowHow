@@ -601,11 +601,7 @@ pub async fn count_request(
         return Ok(None);
     }
     let root = connection.base_url.trim_end_matches("/v1");
-    let response = client
-        .get(format!("{root}/api/v1/model"))
-        .timeout(Duration::from_secs(2))
-        .send()
-        .await?;
+    let response = client.get(format!("{root}/api/v1/model")).send().await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -620,7 +616,6 @@ pub async fn count_request(
     )?;
     let maximum: Value = client
         .get(format!("{root}/api/extra/true_max_context_length"))
-        .timeout(Duration::from_secs(2))
         .send()
         .await?
         .error_for_status()?
@@ -635,7 +630,6 @@ pub async fn count_request(
     )?;
     let response = client
         .post(format!("{root}/api/extra/tokencount"))
-        .timeout(Duration::from_secs(5))
         .json(request)
         .send()
         .await?;
@@ -930,7 +924,7 @@ pub fn request(connection: &Connection, messages: Vec<Value>, tools: ToolSet) ->
     let messages = merge_adjacent_users(messages);
     let mut body = json!({"model": connection.model, "messages": messages,
         "max_tokens": connection.max_output_tokens, "stream": true,
-        "stream_options":{"include_usage":true}, "temperature": 0.2});
+        "stream_options":{"include_usage":true}});
     crate::models::apply(&mut body, connection);
     if tools != ToolSet::None {
         body["tools"] = tool_schemas(tools);
@@ -1010,6 +1004,23 @@ mod tests {
         let policy = RetryPolicy::default();
         assert!(policy.allows(ProviderFailure::from_error(&timeout)));
         assert!(policy.allows(ProviderFailure::from_error(&transport)));
+    }
+
+    #[test]
+    fn requests_omit_hardcoded_temperature() {
+        let connection = Connection {
+            model: "qwen3-27b".into(),
+            max_output_tokens: 4096,
+            ..Default::default()
+        };
+        let openai = request(
+            &connection,
+            vec![json!({"role": "user", "content": "hi"})],
+            ToolSet::None,
+        );
+        assert!(openai.get("temperature").is_none());
+        let anthropic = crate::anthropic::request(&openai);
+        assert!(anthropic.get("temperature").is_none());
     }
 
     #[test]

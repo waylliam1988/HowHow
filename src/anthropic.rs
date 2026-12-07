@@ -71,7 +71,7 @@ pub fn request(input: &Value) -> Value {
     }
     let mut result = json!({
         "model":input["model"], "max_tokens":input["max_tokens"], "stream":true,
-        "messages":messages, "system":system.join("\n\n"), "temperature":input["temperature"],
+        "messages":messages, "system":system.join("\n\n"),
     });
     if let Some(tools) = input["tools"].as_array() {
         result["tools"] = json!(tools.iter().map(|tool| {
