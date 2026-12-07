@@ -11,6 +11,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use tokio::sync::{Mutex, RwLock};
 
@@ -204,6 +205,8 @@ impl Application {
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(15))
+                .tcp_keepalive(Some(Duration::from_secs(30)))
                 .build()?,
             store,
             sessions: RwLock::new(sessions),
