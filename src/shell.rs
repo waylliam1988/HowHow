@@ -13,6 +13,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 900;
+const INTERACTIVE_TIMEOUT_SECS: u64 = 600;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellSpec {
@@ -26,8 +28,6 @@ pub struct RunRequest {
     pub command: String,
     #[serde(default = "dot")]
     pub cwd: String,
-    #[serde(default = "default_timeout")]
-    pub timeout_seconds: u64,
     #[serde(default)]
     pub mode: approval::CommandMode,
 }
@@ -35,8 +35,13 @@ pub struct RunRequest {
 fn dot() -> String {
     ".".into()
 }
-fn default_timeout() -> u64 {
-    120
+
+fn idle_timeout() -> Option<Duration> {
+    let seconds = std::env::var("HOWHOW_IDLE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS);
+    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 pub async fn resolve_powershell(explicit: Option<&Path>) -> anyhow::Result<ShellSpec> {
@@ -149,6 +154,9 @@ pub fn build_invocation(shell: &ShellSpec, script: &str, cwd: &Path) -> Command 
     if std::env::var_os("PYTHONIOENCODING").is_none() {
         command.env("PYTHONIOENCODING", "utf-8");
     }
+    if std::env::var_os("PYTHONUNBUFFERED").is_none() {
+        command.env("PYTHONUNBUFFERED", "1");
+    }
     command
 }
 
@@ -195,11 +203,12 @@ pub async fn execute(
         ErrorCode::InvalidCommand,
         "command 必须为非空、无 NUL 的脚本，最多 8192 UTF-16 units；长脚本先 write_file 保存再调用",
     )?;
-    crate::errors::require(
-        (1..=600).contains(&request.timeout_seconds),
-        ErrorCode::InvalidTimeout,
-        "timeout_seconds 应为 1..600",
-    )?;
+    let idle_timeout = idle_timeout();
+    let timeout_seconds = if request.mode == approval::CommandMode::Interactive {
+        INTERACTIVE_TIMEOUT_SECS
+    } else {
+        idle_timeout.map_or(0, |duration| duration.as_secs())
+    };
     let root = handle.owner.lock().await.project.clone();
     let cwd = {
         let relative = request.cwd;
@@ -249,7 +258,7 @@ pub async fn execute(
             call_id,
             output_id,
             binding: binding.clone(),
-            timeout_seconds: request.timeout_seconds,
+            timeout_seconds,
             state,
             decision: None,
             permission_source: source,
@@ -280,7 +289,7 @@ pub async fn execute(
                 handle,
                 &id,
                 &binding,
-                Duration::from_secs(request.timeout_seconds),
+                Duration::from_secs(INTERACTIVE_TIMEOUT_SECS),
                 cancel,
             )
             .await
@@ -288,13 +297,7 @@ pub async fn execute(
             let invocation = build_invocation(&binding.shell, &binding.command, &binding.cwd);
             let (sender, mut receiver) = mpsc::channel(8);
             let path = log_path(app, &id);
-            let process = managed_process::run(
-                invocation,
-                &path,
-                Duration::from_secs(request.timeout_seconds),
-                cancel,
-                sender,
-            );
+            let process = managed_process::run(invocation, &path, idle_timeout, cancel, sender);
             tokio::pin!(process);
             loop {
                 tokio::select! {

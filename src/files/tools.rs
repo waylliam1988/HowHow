@@ -493,10 +493,9 @@ pub fn tool_schemas() -> Value {
     let definitions = [
         (
             "run",
-            "执行 PowerShell，留存输出和退出码。只有需要用户在终端输入时才用 interactive。",
+            "执行 PowerShell，留存输出和退出码。非交互模式不要启动常驻服务，长脚本建议定期打印进度。只有需要用户在终端输入时才用 interactive。",
             json!({"command":{"type":"string","description":"PowerShell 命令原文"},
                 "cwd":{"type":"string","default":".","description":"项目内已有目录"},
-                "timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"default":120},
                 "mode":{"type":"string","enum":["noninteractive","interactive"],"default":"noninteractive"}}),
             vec!["command"],
         ),

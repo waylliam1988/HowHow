@@ -213,7 +213,7 @@ pub fn decode_tool_args(
         map.insert("path".into(), path);
         repairs.push(ArgumentRepair::FilePathAlias);
     }
-    for key in ["offset", "limit", "timeout_seconds"]
+    for key in ["offset", "limit"]
         .into_iter()
         .chain((name == "grep").then_some("context"))
     {

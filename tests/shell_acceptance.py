@@ -75,8 +75,8 @@ class ShellModel(MockModel):
                 ]})
                 emit({}, 'tool_calls')
             elif number <= len(fixture.scripts):
-                script, cwd, timeout = fixture.scripts[number - 1]
-                arguments = {'command': script, 'cwd': cwd, 'timeout_seconds': timeout}
+                script, cwd, _ = fixture.scripts[number - 1]
+                arguments = {'command': script, 'cwd': cwd}
                 if getattr(fixture, 'interactive', False):
                     arguments['mode'] = 'interactive'
                 emit({'tool_calls': [{'index': 0, 'id': f'command-{number}', 'function': {
@@ -345,6 +345,10 @@ class ShellAcceptance(unittest.TestCase):
         f.client.wait_finished(f.sid)
 
     def test_timeout_and_stop_before_approval_never_leave_running_work(self):
+        previous = os.environ.get('HOWHOW_IDLE_TIMEOUT_SECS')
+        os.environ['HOWHOW_IDLE_TIMEOUT_SECS'] = '1'
+        self.addCleanup(lambda: os.environ.__setitem__('HOWHOW_IDLE_TIMEOUT_SECS', previous)
+                        if previous is not None else os.environ.pop('HOWHOW_IDLE_TIMEOUT_SECS', None))
         f = self.use([('Start-Sleep -Seconds 20', '.', 1)])
         decide(f, command(f, kind='awaiting_approval'))
         final = f.client.wait_finished(f.sid)

@@ -51,7 +51,7 @@ fn run(result: &Value) -> Option<String> {
     let status = match outcome["kind"].as_str()? {
         "exited" if outcome.get("code")?.is_null() => "未取得退出码".to_owned(),
         "exited" => format!("退出码 {}", outcome["code"].as_i64()?),
-        "timed_out" => "已超时".to_owned(),
+        "timed_out" => "已超时（长时间无输出且进程树无明显 CPU/磁盘活动，已终止）".to_owned(),
         "cancelled" => "已取消".to_owned(),
         _ => return None,
     };

@@ -15,8 +15,22 @@ use tokio_util::sync::CancellationToken;
 const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TAIL_BYTES: usize = 8192;
 const LINE_BUFFER_BYTES: usize = 8192;
+const IDLE_CPU_THRESHOLD_100NS: u64 = 5_000_000;
 pub(crate) const PREVIEW_HEAD_BYTES: usize = 2048;
 pub(crate) const PREVIEW_TAIL_BYTES: usize = MAX_TAIL_BYTES - PREVIEW_HEAD_BYTES;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ActivitySnapshot {
+    cpu_100ns: u64,
+    io_bytes: u64,
+}
+
+impl ActivitySnapshot {
+    fn advanced_since(self, before: Self) -> bool {
+        self.cpu_100ns.saturating_sub(before.cpu_100ns) >= IDLE_CPU_THRESHOLD_100NS
+            || self.io_bytes > before.io_bytes
+    }
+}
 
 pub(crate) fn preview_head(text: &str) -> &str {
     &text[..text.floor_char_boundary(PREVIEW_HEAD_BYTES.min(text.len()))]
@@ -253,7 +267,7 @@ async fn append_log(
 pub async fn run(
     mut command: Command,
     log_path: &Path,
-    timeout: Duration,
+    idle_timeout: Option<Duration>,
     cancel: &CancellationToken,
     updates: mpsc::Sender<ProcessEvent>,
 ) -> anyhow::Result<ProcessResult> {
@@ -304,19 +318,41 @@ pub async fn run(
         .ok_or_else(|| crate::errors::error(ErrorCode::StderrMissing, "StderrMissing"))?;
     let stdout_task = tokio::spawn(drain(stdout, Pipe::Stdout, sender.clone()));
     let stderr_task = tokio::spawn(drain(stderr, Pipe::Stderr, sender));
-    let deadline = Instant::now() + timeout;
+    let mut baseline = tree.activity();
+    let mut next_check = idle_timeout.map(|window| Instant::now() + window);
     let mut progress = OutputProgress::default();
     let mut head = String::new();
     let mut next_publish = Instant::now();
     let settled = async {
         let outcome = loop {
+            let watchdog = async {
+                match next_check {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => break ProcessOutcome::Cancelled,
-                _ = tokio::time::sleep_until(deadline) => break ProcessOutcome::TimedOut,
+                _ = watchdog => {
+                    let current = tree.activity();
+                    if !baseline
+                        .zip(current)
+                        .is_some_and(|(before, after)| after.advanced_since(before))
+                    {
+                        break ProcessOutcome::TimedOut;
+                    }
+                    baseline = current;
+                    next_check = idle_timeout.map(|window| Instant::now() + window);
+                }
                 status = child.wait() => break ProcessOutcome::Exited { code: status?.code() },
                 Some(chunk) = chunks.recv() => {
+                    let has_output = chunk.source_bytes > 0;
                     append_log(&mut log, &mut progress, &mut head, chunk).await?;
+                    if has_output {
+                        baseline = tree.activity();
+                        next_check = idle_timeout.map(|window| Instant::now() + window);
+                    }
                     if Instant::now() >= next_publish {
                         let _ = updates.send(ProcessEvent::Output(progress.clone())).await;
                         next_publish = Instant::now() + Duration::from_millis(100);
@@ -484,6 +520,33 @@ mod windows {
             }
         }
 
+        pub(super) fn activity(&self) -> Option<ActivitySnapshot> {
+            let mut info = JobObjects::JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION::default();
+            // SAFETY: Query writes into a valid accounting struct with its exact byte size.
+            unsafe {
+                check(JobObjects::QueryInformationJobObject(
+                    self.job.as_raw_handle(),
+                    JobObjects::JobObjectBasicAndIoAccountingInformation,
+                    (&mut info as *mut JobObjects::JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION)
+                        .cast(),
+                    mem::size_of_val(&info) as u32,
+                    std::ptr::null_mut(),
+                ))
+                .ok()?;
+            }
+            let cpu_100ns = (info.BasicInfo.TotalUserTime.max(0) as u64)
+                .saturating_add(info.BasicInfo.TotalKernelTime.max(0) as u64);
+            // Ignore OtherTransferCount because OS/runtime metadata noise can tick while idle.
+            let io_bytes = info
+                .IoInfo
+                .ReadTransferCount
+                .saturating_add(info.IoInfo.WriteTransferCount);
+            Some(ActivitySnapshot {
+                cpu_100ns,
+                io_bytes,
+            })
+        }
+
         pub async fn stop_and_wait(&self) -> anyhow::Result<()> {
             // SAFETY: the job handle is owned for this entire wait. Breakaway is not enabled.
             unsafe {
@@ -523,6 +586,9 @@ impl ProcessTree {
             "v1 命令管理仅支持 Windows",
         )
         .into());
+    }
+    fn activity(&self) -> Option<ActivitySnapshot> {
+        None
     }
     async fn stop_and_wait(&self) -> anyhow::Result<()> {
         Ok(())
@@ -578,7 +644,7 @@ mod tests {
         spec: &shell::ShellSpec,
         script: &str,
         root: &Path,
-        timeout: Duration,
+        idle_timeout: Option<Duration>,
         cancel: &CancellationToken,
     ) -> anyhow::Result<ProcessResult> {
         let (sender, mut receiver) = mpsc::channel(8);
@@ -586,7 +652,7 @@ mod tests {
         let result = run(
             shell::build_invocation(spec, script, root),
             &root.join(format!("{}.log", uuid::Uuid::new_v4())),
-            timeout,
+            idle_timeout,
             cancel,
             sender,
         )
@@ -608,7 +674,7 @@ mod tests {
         ))
         .await?;
         for spec in [preferred, legacy] {
-            let result = execute(&spec,"Write-Output '中文 第一行'\n[Console]::Error.WriteLine('stderr 不是失败')\nWrite-Output (Get-Location).Path\nexit 7",&root,Duration::from_secs(10),&CancellationToken::new()).await?;
+            let result = execute(&spec,"Write-Output '中文 第一行'\n[Console]::Error.WriteLine('stderr 不是失败')\nWrite-Output (Get-Location).Path\nexit 7",&root,Some(Duration::from_secs(10)),&CancellationToken::new()).await?;
             assert!(matches!(
                 result.outcome,
                 ProcessOutcome::Exited { code: Some(7) }
@@ -625,7 +691,7 @@ mod tests {
                 &spec,
                 "[Console]::Error.WriteLine('warning only')\nexit 0",
                 &root,
-                Duration::from_secs(10),
+                Some(Duration::from_secs(10)),
                 &CancellationToken::new(),
             )
             .await?;
@@ -645,7 +711,11 @@ mod tests {
         for mode in ["cancel", "timeout", "parent-exit"] {
             let project = tempfile::tempdir()?;
             let root = project.path();
-            let script = "while ($true) { [IO.File]::AppendAllText('heartbeat.txt', 'tick'); Start-Sleep -Milliseconds 30 }";
+            let script = if mode == "timeout" {
+                "[IO.File]::WriteAllText('heartbeat.txt', 'started'); Start-Sleep -Seconds 30"
+            } else {
+                "while ($true) { [IO.File]::AppendAllText('heartbeat.txt', 'tick'); Start-Sleep -Milliseconds 30 }"
+            };
             let encoded = base64::engine::general_purpose::STANDARD.encode(
                 script
                     .encode_utf16()
@@ -680,7 +750,7 @@ mod tests {
                 &spec,
                 &parent,
                 root,
-                Duration::from_secs(if mode == "timeout" { 3 } else { 20 }),
+                Some(Duration::from_secs(if mode == "timeout" { 2 } else { 20 })),
                 &cancel,
             )
             .await?;
@@ -718,7 +788,7 @@ mod tests {
             &spec,
             "[Console]::Out.Write(('x' * 2047)); [Console]::Out.Write('中文'); [Console]::Out.Write(('y' * (9*1024*1024))); [Console]::Out.Write('最终尾部')",
             project.path(),
-            Duration::from_secs(20),
+            Some(Duration::from_secs(20)),
             &CancellationToken::new(),
         )
         .await?;
@@ -732,6 +802,54 @@ mod tests {
         );
         assert!(matches!(
             result.outcome,
+            ProcessOutcome::Exited { code: Some(0) }
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn activity_watchdog_keeps_silent_work_alive_and_stops_idle_process() -> anyhow::Result<()>
+    {
+        let project = tempfile::tempdir()?;
+        let spec = shell::resolve_powershell(None).await?;
+        let cancel = CancellationToken::new();
+
+        // Silent CPU work running longer than the idle window must survive.
+        let busy = execute(
+            &spec,
+            "$end = [DateTime]::UtcNow.AddSeconds(2.5); $n = 0; while ([DateTime]::UtcNow -lt $end) { $n++ }; exit 0",
+            project.path(),
+            Some(Duration::from_secs(1)),
+            &cancel,
+        )
+        .await?;
+        assert!(matches!(
+            busy.outcome,
+            ProcessOutcome::Exited { code: Some(0) }
+        ));
+
+        // Truly idle process with no output, CPU, or read/write I/O must time out.
+        let idle = execute(
+            &spec,
+            "Start-Sleep -Seconds 30",
+            project.path(),
+            Some(Duration::from_secs(1)),
+            &cancel,
+        )
+        .await?;
+        assert!(matches!(idle.outcome, ProcessOutcome::TimedOut));
+
+        // Watchdog disabled (None) lets silent sleep complete normally.
+        let disabled = execute(
+            &spec,
+            "Start-Sleep -Milliseconds 300; exit 0",
+            project.path(),
+            None,
+            &cancel,
+        )
+        .await?;
+        assert!(matches!(
+            disabled.outcome,
             ProcessOutcome::Exited { code: Some(0) }
         ));
         Ok(())

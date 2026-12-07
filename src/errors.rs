@@ -147,7 +147,6 @@ error_codes! {
         InvalidShell,
         InvalidStream,
         InvalidSummary,
-        InvalidTimeout,
         InvalidTitle,
         InvalidToolArguments,
         InvalidToolIdentity,
