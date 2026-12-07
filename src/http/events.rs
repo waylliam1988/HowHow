@@ -244,7 +244,6 @@ mod tests {
                     },
                     mode: CommandMode::default(),
                 },
-                timeout_seconds: 30,
                 state: CommandState::Running { pid: 1 },
                 decision: None,
                 permission_source: None,

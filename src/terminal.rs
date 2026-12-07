@@ -618,7 +618,6 @@ pub async fn run_agent(
     handle: &crate::session::SessionHandle,
     id: &crate::approval::CommandId,
     binding: &crate::approval::CommandBinding,
-    timeout: Duration,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<crate::managed_process::ProcessResult> {
     use crate::approval::{CommandState, OutputProgress};
@@ -658,7 +657,6 @@ pub async fn run_agent(
             eprintln!("保存终端状态失败：{error:#}");
         }
     }
-    let deadline = tokio::time::Instant::now() + timeout;
     let outcome = loop {
         let state = terminal
             .state
@@ -681,7 +679,6 @@ pub async fn run_agent(
         }
         let stop = tokio::select! {
             _ = cancel.cancelled() => Some(ProcessOutcome::Cancelled),
-            _ = tokio::time::sleep_until(deadline) => Some(ProcessOutcome::TimedOut),
             _ = tokio::time::sleep(Duration::from_millis(35)) => None,
         };
         if let Some(outcome) = stop {

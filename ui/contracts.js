@@ -95,7 +95,7 @@ export const progress = shape({
   received_bytes: count, saved_bytes: count, tail: string, stderr_tail: string, truncated: boolean, encoding_loss: boolean,
 });
 export const command = shape({
-  id: string, run_id: string, call_id: string, output_id: string, binding, timeout_seconds: count, state: commandState,
+  id: string, run_id: string, call_id: string, output_id: string, binding, state: commandState,
   decision: nullable(decision), permission_source: nullable(string), output: progress, terminal_id: optional(string),
 });
 const exactPermission = shape({ command_id: string, binding });

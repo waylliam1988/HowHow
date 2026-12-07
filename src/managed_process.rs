@@ -16,6 +16,8 @@ const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TAIL_BYTES: usize = 8192;
 const LINE_BUFFER_BYTES: usize = 8192;
 const IDLE_CPU_THRESHOLD_100NS: u64 = 5_000_000;
+const IDLE_IO_THRESHOLD_BYTES: u64 = 4096;
+const ACTIVITY_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) const PREVIEW_HEAD_BYTES: usize = 2048;
 pub(crate) const PREVIEW_TAIL_BYTES: usize = MAX_TAIL_BYTES - PREVIEW_HEAD_BYTES;
 
@@ -28,8 +30,12 @@ struct ActivitySnapshot {
 impl ActivitySnapshot {
     fn advanced_since(self, before: Self) -> bool {
         self.cpu_100ns.saturating_sub(before.cpu_100ns) >= IDLE_CPU_THRESHOLD_100NS
-            || self.io_bytes > before.io_bytes
+            || self.io_bytes.saturating_sub(before.io_bytes) >= IDLE_IO_THRESHOLD_BYTES
     }
+}
+
+fn next_deadline(now: Instant, idle_timeout: Option<Duration>) -> Option<Instant> {
+    idle_timeout.and_then(|window| now.checked_add(window))
 }
 
 pub(crate) fn preview_head(text: &str) -> &str {
@@ -318,11 +324,13 @@ pub async fn run(
         .ok_or_else(|| crate::errors::error(ErrorCode::StderrMissing, "StderrMissing"))?;
     let stdout_task = tokio::spawn(drain(stdout, Pipe::Stdout, sender.clone()));
     let stderr_task = tokio::spawn(drain(stderr, Pipe::Stderr, sender));
-    let mut baseline = tree.activity();
-    let mut next_check = idle_timeout.map(|window| Instant::now() + window);
+    let now = Instant::now();
+    let mut baseline = idle_timeout.and_then(|_| tree.activity());
+    let mut next_check = next_deadline(now, idle_timeout);
+    let mut next_activity_refresh = now;
     let mut progress = OutputProgress::default();
     let mut head = String::new();
-    let mut next_publish = Instant::now();
+    let mut next_publish = now;
     let settled = async {
         let outcome = loop {
             let watchdog = async {
@@ -336,26 +344,34 @@ pub async fn run(
                 _ = cancel.cancelled() => break ProcessOutcome::Cancelled,
                 _ = watchdog => {
                     let current = tree.activity();
-                    if !baseline
-                        .zip(current)
-                        .is_some_and(|(before, after)| after.advanced_since(before))
+                    if let (Some(before), Some(after)) = (baseline, current)
+                        && !after.advanced_since(before)
                     {
                         break ProcessOutcome::TimedOut;
                     }
+                    if current.is_none() {
+                        eprintln!("查询进程树活动状态失败，暂不触发空闲超时");
+                    }
                     baseline = current;
-                    next_check = idle_timeout.map(|window| Instant::now() + window);
+                    let now = Instant::now();
+                    next_check = next_deadline(now, idle_timeout);
+                    next_activity_refresh = now + ACTIVITY_REFRESH_INTERVAL;
                 }
                 status = child.wait() => break ProcessOutcome::Exited { code: status?.code() },
                 Some(chunk) = chunks.recv() => {
                     let has_output = chunk.source_bytes > 0;
                     append_log(&mut log, &mut progress, &mut head, chunk).await?;
-                    if has_output {
-                        baseline = tree.activity();
-                        next_check = idle_timeout.map(|window| Instant::now() + window);
+                    let now = Instant::now();
+                    if has_output && idle_timeout.is_some() {
+                        next_check = next_deadline(now, idle_timeout);
+                        if now >= next_activity_refresh {
+                            baseline = tree.activity();
+                            next_activity_refresh = now + ACTIVITY_REFRESH_INTERVAL;
+                        }
                     }
-                    if Instant::now() >= next_publish {
+                    if now >= next_publish {
                         let _ = updates.send(ProcessEvent::Output(progress.clone())).await;
-                        next_publish = Instant::now() + Duration::from_millis(100);
+                        next_publish = now + Duration::from_millis(100);
                     }
                 }
             }
@@ -853,6 +869,36 @@ mod tests {
             ProcessOutcome::Exited { code: Some(0) }
         ));
         Ok(())
+    }
+
+    #[test]
+    fn activity_snapshot_filters_minor_jitter_and_handles_overflow_deadlines() {
+        let before = ActivitySnapshot {
+            cpu_100ns: 10_000,
+            io_bytes: 1_000,
+        };
+        assert!(
+            !ActivitySnapshot {
+                cpu_100ns: before.cpu_100ns + IDLE_CPU_THRESHOLD_100NS - 1,
+                io_bytes: before.io_bytes + IDLE_IO_THRESHOLD_BYTES - 1,
+            }
+            .advanced_since(before)
+        );
+        assert!(
+            ActivitySnapshot {
+                cpu_100ns: before.cpu_100ns + IDLE_CPU_THRESHOLD_100NS,
+                io_bytes: before.io_bytes,
+            }
+            .advanced_since(before)
+        );
+        assert!(
+            ActivitySnapshot {
+                cpu_100ns: before.cpu_100ns,
+                io_bytes: before.io_bytes + IDLE_IO_THRESHOLD_BYTES,
+            }
+            .advanced_since(before)
+        );
+        assert_eq!(next_deadline(Instant::now(), Some(Duration::MAX)), None);
     }
 
     #[test]

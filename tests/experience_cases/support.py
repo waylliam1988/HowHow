@@ -86,10 +86,10 @@ class ExperienceModel(MockModel):
         try:
             calls=[]
             if mode == 'command' and not tools:
-                calls=[('command','run',{'command':"Write-Output 'permission-proof'",'cwd':'.','timeout_seconds':10})]
+                calls=[('command','run',{'command':"Write-Output 'permission-proof'",'cwd':'.'})]
             elif mode == 'interactive' and not tools:
                 calls=[('terminal','run',{'command':"$answer = Read-Host 'take over'; Write-Output ('ANSWER-' + $answer); exit 0",
-                                          'mode':'interactive','cwd':'.','timeout_seconds':30})]
+                                          'mode':'interactive','cwd':'.'})]
             elif retired_tool_first_request:
                 calls = [('q', 'ask_user_question', {})]
             elif mode == 'readonly-guard' and not tools:

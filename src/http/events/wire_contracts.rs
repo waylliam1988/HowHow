@@ -235,7 +235,6 @@ fn command(owner: &Session, run_id: &RunId, state: CommandState) -> CommandRecor
             },
             mode: Default::default(),
         },
-        timeout_seconds: 30,
         state,
         decision: None,
         permission_source: None,

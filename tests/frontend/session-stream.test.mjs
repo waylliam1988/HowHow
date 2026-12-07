@@ -18,7 +18,7 @@ const initial = checked(session, {
 
 const message = { id: 'message', run_id: 'run', role: 'user', blocks: [], step: 0,
   delivery: null, finish_reason: null, created_ms: null, usage: null };
-const command = { id: 'command', run_id: 'run', call_id: 'call', output_id: 'output', timeout_seconds: 60,
+const command = { id: 'command', run_id: 'run', call_id: 'call', output_id: 'output',
   binding: { project: 'project', session_id: 'session', command: 'Get-Location', cwd: '.',
     shell: { executable: 'pwsh.exe', version: '7' }, mode: 'noninteractive' },
   state: { kind: 'awaiting_approval' }, decision: null, permission_source: null,

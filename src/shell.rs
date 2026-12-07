@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 900;
-const INTERACTIVE_TIMEOUT_SECS: u64 = 600;
+const MAX_IDLE_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellSpec {
@@ -36,12 +36,31 @@ fn dot() -> String {
     ".".into()
 }
 
-fn idle_timeout() -> Option<Duration> {
-    let seconds = std::env::var("HOWHOW_IDLE_TIMEOUT_SECS")
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS);
+fn parse_idle_timeout(raw: Option<&str>) -> Option<Duration> {
+    let seconds = match raw.map(str::trim).filter(|value| !value.is_empty()) {
+        None => DEFAULT_IDLE_TIMEOUT_SECS,
+        Some(value) => match value.parse::<u64>() {
+            Ok(seconds) if seconds > MAX_IDLE_TIMEOUT_SECS => {
+                eprintln!(
+                    "HOWHOW_IDLE_TIMEOUT_SECS={seconds} 超出上限，已限制为 {MAX_IDLE_TIMEOUT_SECS} 秒"
+                );
+                MAX_IDLE_TIMEOUT_SECS
+            }
+            Ok(seconds) => seconds,
+            Err(_) => {
+                eprintln!(
+                    "忽略无效的 HOWHOW_IDLE_TIMEOUT_SECS={value:?}，已回退为默认 {DEFAULT_IDLE_TIMEOUT_SECS} 秒"
+                );
+                DEFAULT_IDLE_TIMEOUT_SECS
+            }
+        },
+    };
     (seconds > 0).then(|| Duration::from_secs(seconds))
+}
+
+fn idle_timeout() -> Option<Duration> {
+    let raw = std::env::var("HOWHOW_IDLE_TIMEOUT_SECS").ok();
+    parse_idle_timeout(raw.as_deref())
 }
 
 pub async fn resolve_powershell(explicit: Option<&Path>) -> anyhow::Result<ShellSpec> {
@@ -204,11 +223,6 @@ pub async fn execute(
         "command 必须为非空、无 NUL 的脚本，最多 8192 UTF-16 units；长脚本先 write_file 保存再调用",
     )?;
     let idle_timeout = idle_timeout();
-    let timeout_seconds = if request.mode == approval::CommandMode::Interactive {
-        INTERACTIVE_TIMEOUT_SECS
-    } else {
-        idle_timeout.map_or(0, |duration| duration.as_secs())
-    };
     let root = handle.owner.lock().await.project.clone();
     let cwd = {
         let relative = request.cwd;
@@ -258,7 +272,6 @@ pub async fn execute(
             call_id,
             output_id,
             binding: binding.clone(),
-            timeout_seconds,
             state,
             decision: None,
             permission_source: source,
@@ -284,15 +297,7 @@ pub async fn execute(
     };
     if state == approval::CommandState::Launching {
         let result = if binding.mode == approval::CommandMode::Interactive {
-            crate::terminal::run_agent(
-                app,
-                handle,
-                &id,
-                &binding,
-                Duration::from_secs(INTERACTIVE_TIMEOUT_SECS),
-                cancel,
-            )
-            .await
+            crate::terminal::run_agent(app, handle, &id, &binding, cancel).await
         } else {
             let invocation = build_invocation(&binding.shell, &binding.command, &binding.cwd);
             let (sender, mut receiver) = mpsc::channel(8);
@@ -451,4 +456,34 @@ pub async fn read_output(
         "truncated":command.output.truncated,"state":command.state,
         "next":(end<total).then(||json!({"output_id":request.output_id,"offset":end,"limit":request.limit}))}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_idle_timeout_handles_defaults_zero_clamping_and_invalid_input() {
+        assert_eq!(
+            parse_idle_timeout(None),
+            Some(Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS))
+        );
+        assert_eq!(
+            parse_idle_timeout(Some("   ")),
+            Some(Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS))
+        );
+        assert_eq!(parse_idle_timeout(Some("0")), None);
+        assert_eq!(
+            parse_idle_timeout(Some("45")),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(
+            parse_idle_timeout(Some("9999999999999999999")),
+            Some(Duration::from_secs(MAX_IDLE_TIMEOUT_SECS))
+        );
+        assert_eq!(
+            parse_idle_timeout(Some("off")),
+            Some(Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS))
+        );
+    }
 }

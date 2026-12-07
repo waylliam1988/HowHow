@@ -158,7 +158,7 @@ export function renderToolInspection(block, readOutput) {
       fieldSignature = signature; fields.replaceChildren();
       const args = storedValue(value.arguments, isRecord) ?? {};
       /** @type {Record<string, string>} */
-      const labels = { path: '文件', offset: '起始行', limit: '读取上限', pattern: '匹配模式', command: '命令', cwd: '工作目录', timeout_seconds: '超时秒数', version: '文件版本', read_reference: '读取引用', content: '内容', replacements: '替换项' };
+      const labels = { path: '文件', offset: '起始行', limit: '读取上限', pattern: '匹配模式', command: '命令', cwd: '工作目录', version: '文件版本', read_reference: '读取引用', content: '内容', replacements: '替换项' };
       if (value.name !== 'read_file') labels.offset = value.name === 'read_output' ? '字节偏移' : '结果偏移';
       for (const [key, content] of Object.entries(args)) {
         const row = element('div', 'details-field'); const body = element('dd');
