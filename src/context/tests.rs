@@ -410,10 +410,7 @@ fn text_read_is_exact_in_both_model_protocols_and_saved_result_stays_structured(
     assert_eq!(wire[1]["content"], expected);
     let anthropic = crate::anthropic::request(&json!({"messages":wire}));
     assert_eq!(anthropic["messages"][1]["content"][0]["content"], expected);
-    let reductions = OutputReductions {
-        reduced_output_ids: vec!["saved-read".into()],
-        ..Default::default()
-    };
+    let reductions = [("saved-read".into(), ReductionKind::Output)].into();
     let reduced = super::projection::wire_message(&message, &reductions, None);
     let receipt: Value =
         serde_json::from_str(reduced[1]["content"].as_str().expect("tool content"))?;
@@ -504,28 +501,32 @@ fn recovery_survives_blank_errors_and_english_punctuation() {
 }
 
 #[test]
-fn merging_reductions_keeps_existing_order_and_stale_reads_on_retry() {
-    let mut current = OutputReductions {
-        reduced_output_ids: vec!["shared".into(), "recent".into()],
-        stale_read_ids: ["recent".into()].into(),
+fn merging_reductions_never_downgrades_stale_reads_on_retry() {
+    use ReductionKind::{Output, StaleRead};
+    let mut current = ContextProjection {
+        reductions: [("shared".into(), Output), ("recent".into(), StaleRead)].into(),
+        ..Default::default()
     };
-    let incoming = OutputReductions {
-        reduced_output_ids: vec!["shared".into(), "extra".into()],
-        stale_read_ids: ["shared".into()].into(),
-    };
-    current.merge(&incoming);
-    current.merge(&incoming);
-    assert_eq!(current.reduced_output_ids, ["shared", "recent", "extra"]);
+    let incoming = [
+        ("shared".into(), StaleRead),
+        ("recent".into(), Output),
+        ("extra".into(), Output),
+    ]
+    .into();
+    current.merge_reductions(&incoming);
+    current.merge_reductions(&incoming);
     assert_eq!(
-        current.stale_read_ids,
-        ["recent".into(), "shared".into()].into()
+        json!(current.reductions),
+        json!({"shared":"stale_read","recent":"stale_read","extra":"output"})
     );
 }
 
 #[test]
 fn previously_reduced_reads_become_stale_only_during_maintenance() -> anyhow::Result<()> {
     let (mut data, run, _) = fixture();
-    data.projection = serde_json::from_value(json!({"reduced_output_ids":["output-0"]}))?;
+    data.projection
+        .reductions
+        .insert("output-0".into(), ReductionKind::Output);
     data.messages.truncate(2);
     let mut edit = mutation_message(&run, "edit", "modified", "sample.rs");
     if let session::BlockContent::Tool { output_id, .. } = &mut edit.blocks_mut()[0].content {
@@ -597,11 +598,9 @@ fn large_write_arguments_shrink_only_on_batch_reduction() -> anyhow::Result<()> 
                 .contains(&"x".repeat(5000))
         );
         assert!(reduce_old_outputs(&mut data, 1, None));
-        assert!(
-            data.projection
-                .reductions
-                .reduced_output_ids
-                .contains(&"output-0".to_string())
+        assert_eq!(
+            data.projection.reductions["output-0"],
+            ReductionKind::StaleRead
         );
         let saved: ContextProjection =
             serde_json::from_value(serde_json::to_value(&data.projection)?)?;
@@ -878,20 +877,11 @@ fn automatic_budget_keeps_recent_results_and_reopens_old_bodies() -> anyhow::Res
 
     connection.context_capacity = 16_384;
     assert!(reduce_old_outputs(&mut session, 2, None));
-    assert!(
-        session
-            .projection
-            .reductions
-            .reduced_output_ids
-            .contains(&"output-0".into())
+    assert_eq!(
+        session.projection.reductions["output-0"],
+        ReductionKind::Output
     );
-    assert!(
-        !session
-            .projection
-            .reductions
-            .reduced_output_ids
-            .contains(&"output-6".into())
-    );
+    assert!(!session.projection.reductions.contains_key("output-6"));
     let messages = build_messages(&session, &run, "", "", true, None);
     let receipt: Value = serde_json::from_str(
         messages

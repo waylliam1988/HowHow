@@ -220,53 +220,6 @@ def instruction_snapshots():
         f.close()
 
 
-def legacy_instructions():
-    f = MutationFixture(mode='instruction-replay', model_handler=ReadModel, port=47845)
-    try:
-        (f.project/'src').mkdir()
-        (f.project/'src/main.rs').write_text('fn main() {}', encoding='utf-8')
-        rule = f.project/'src/AGENTS.md'
-        rule.write_text('OLD_SNAPSHOT', encoding='utf-8')
-        f.instruction_calls = [('read_file', {'path': 'src/main.rs'})]
-        f.start()
-        assert f.client.wait_finished(f.sid)['runs'][-1]['state']['outcome'] == 'completed'
-        f.stop()
-        rule.write_text('RECOVERED_AT_UPGRADE', encoding='utf-8')
-        database = f.data/'howhow.sqlite3'
-        with closing(sqlite3.connect(database)) as db, db:
-            raw, = db.execute('SELECT document FROM sessions WHERE id=?', (f.sid,)).fetchone()
-            previous = json.loads(raw)
-            previous.pop('project_instructions')
-            db.execute('UPDATE sessions SET document=? WHERE id=?', (json.dumps(previous), f.sid))
-            rows = db.execute('SELECT position,document FROM messages WHERE session_id=? ORDER BY position',
-                              (f.sid,)).fetchall()
-            for position, raw in rows:
-                message = json.loads(raw)
-                for block in message['blocks']:
-                    if 'instruction_changes' in (block.get('metadata') or {}):
-                        block['metadata'].pop('instruction_changes')
-                        db.execute('UPDATE messages SET document=? WHERE session_id=? AND position=?',
-                                   (json.dumps(message), f.sid, position))
-            before = db.execute('SELECT document FROM messages WHERE session_id=? ORDER BY position',
-                                (f.sid,)).fetchall()
-        f.launch()
-        f.requests.clear()
-        f.instruction_calls = []
-        f.start()
-        assert f.client.wait_finished(f.sid)['runs'][-1]['state']['outcome'] == 'completed'
-        wire = f.requests[0]['messages']
-        assert 'RECOVERED_AT_UPGRADE' in wire[-1]['content']
-        assert 'RECOVERED_AT_UPGRADE' not in json.dumps(wire[:-1])
-        assert 'OLD_SNAPSHOT' not in json.dumps(wire)
-        with closing(sqlite3.connect(database)) as db:
-            after = db.execute('SELECT document FROM messages WHERE session_id=? ORDER BY position',
-                               (f.sid,)).fetchall()
-            assert after[:len(before)] == before
-        return {'recovered_at_new_turn': True, 'old_messages_unchanged': True}
-    finally:
-        f.close()
-
-
 def grep_options():
     f = MutationFixture(mode='grep-options', model_handler=ReadModel, port=47845)
     try:
@@ -484,12 +437,12 @@ def receipt_reduction(overflow, with_previous_summary=False):
             assert marker in content
         if overflow:
             assert all(json.loads(content)['reduced'] for content in rendered[:2])
-            assert len(projection['reduced_output_ids']) == 2
+            assert projection['reductions'] == {json.loads(body)['output_id']: 'output' for body in rendered[:2]}
             original = f.client.call(f'/api/sessions/{f.sid}/outputs', {
-                'output_id': projection['reduced_output_ids'][0], 'offset': 0, 'limit': 32768})
+                'output_id': json.loads(rendered[0])['output_id'], 'offset': 0, 'limit': 32768})
             assert json.loads(original['content'])['content'] == reports[0]
         else:
-            assert projection['reduced_output_ids'] == []
+            assert projection['reductions'] == {}
             assert run['budget']['input_tokens'] * 5 >= run['budget']['hard_input_limit'] * 3
             for before, after in zip(f.requests, f.requests[1:]):
                 previous = before['messages']
@@ -497,7 +450,7 @@ def receipt_reduction(overflow, with_previous_summary=False):
         assert run['budget']['input_tokens'] <= run['budget']['hard_input_limit']
         assert projection['last_attempt'] == expected_attempt, projection['last_attempt']
         return {'input_tokens': run['budget']['input_tokens'],
-                'reduced_outputs': len(projection['reduced_output_ids']),
+                'reduced_outputs': len(projection['reductions']),
                 'summary_requests': 0, 'last_attempt': projection['last_attempt']['kind']}
     finally:
         f.close()
@@ -651,7 +604,6 @@ def browser_stops():
 
 def main():
     result = {'reads': reads(), 'instruction_snapshots': instruction_snapshots(),
-        'legacy_instructions': legacy_instructions(),
         'grep_options': grep_options(), 'summary_stop': summary_stop(),
         'serial_summary': [serial_summary(window) for window in (16384, 24576, 32768)],
         'idle_summary': serial_summary(32768, mode='idle'),

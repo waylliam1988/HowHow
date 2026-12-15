@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum TokenCounting {
-    #[serde(rename = "estimated_utf8_bytes_plus_message_overhead")]
-    LegacyBytes,
     #[serde(rename = "estimated_ascii_4_non_ascii_utf8_2_plus_overhead")]
     Estimated,
     #[serde(rename = "koboldcpp_chat_template")]

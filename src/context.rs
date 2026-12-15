@@ -56,35 +56,34 @@ pub enum CompactionSchedule {
     },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputReductions {
-    pub reduced_output_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    pub stale_read_ids: std::collections::BTreeSet<String>,
-}
-
-impl OutputReductions {
-    pub(crate) fn merge(&mut self, incoming: &Self) {
-        for id in &incoming.reduced_output_ids {
-            if !self.reduced_output_ids.contains(id) {
-                self.reduced_output_ids.push(id.clone());
-            }
-        }
-        self.stale_read_ids
-            .extend(incoming.stale_read_ids.iter().cloned());
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReductionKind {
+    Output,
+    StaleRead,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextProjection {
-    #[serde(flatten)]
-    pub reductions: OutputReductions,
-    #[serde(default)]
+    pub reductions: std::collections::BTreeMap<String, ReductionKind>,
     pub checkpoints: Vec<ContextCheckpoint>,
-    #[serde(default)]
     pub last_attempt: CompactionAttempt,
-    #[serde(default)]
     pub schedule: CompactionSchedule,
+}
+
+impl ContextProjection {
+    pub(crate) fn merge_reductions(
+        &mut self,
+        incoming: &std::collections::BTreeMap<String, ReductionKind>,
+    ) {
+        for (id, &kind) in incoming {
+            if kind == ReductionKind::StaleRead {
+                self.reductions.insert(id.clone(), kind);
+            } else {
+                self.reductions.entry(id.clone()).or_insert(kind);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

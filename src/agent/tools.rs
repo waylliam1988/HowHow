@@ -191,7 +191,7 @@ pub(super) async fn execute_tool_batch(
             .messages
             .iter()
             .filter(|message| message.included())
-            .flat_map(|message| owner.instruction_changes(message))
+            .flat_map(session::Message::instruction_changes)
             .map(|change| (change.path.clone(), change.content.clone()))
             .collect::<BTreeMap<_, _>>();
         (blocks, instructions)

@@ -38,7 +38,7 @@ const runState = either(
 );
 export const budget = shape({
   capacity: count, input_tokens: count, output_reserve: count, safety_margin: count, hard_input_limit: count, trigger: count,
-  counting: choice('estimated_utf8_bytes_plus_message_overhead', 'estimated_ascii_4_non_ascii_utf8_2_plus_overhead', 'koboldcpp_chat_template'),
+  counting: choice('estimated_ascii_4_non_ascii_utf8_2_plus_overhead', 'koboldcpp_chat_template'),
 });
 const fileChange = shape({ path: string, eligibility: choice('tracked', 'externally_modified'), confirmation: choice('unknown', 'confirmed'), after: unrestricted });
 const undoProblem = shape({ path: string, reason: string });

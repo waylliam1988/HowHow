@@ -1,4 +1,4 @@
-use super::ContextCheckpoint;
+use super::{ContextCheckpoint, ReductionKind};
 use crate::session;
 use serde_json::{Value, json};
 use std::{
@@ -51,7 +51,7 @@ fn system_prompt(
 
 pub(super) fn wire_message(
     message: &session::Message,
-    reduced: &super::OutputReductions,
+    reduced: &BTreeMap<String, ReductionKind>,
     image_directory: Option<&Path>,
 ) -> Vec<Value> {
     match message.role {
@@ -82,9 +82,8 @@ pub(super) fn wire_message(
                         }
                         let result = result.clone().unwrap_or_else(|| json!({"error":{
                             "code":"Interrupted","message":"此工具未执行完成，不得重放或推断成功。"}}));
-                        let is_reduced = output_id
-                            .as_ref()
-                            .is_some_and(|id| reduced.reduced_output_ids.contains(id));
+                        let reduction = output_id.as_ref().and_then(|id| reduced.get(id)).copied();
+                        let is_reduced = reduction.is_some();
                         let omit_arguments =
                             is_reduced && large_write(name, state, &result, arguments);
                         let reduce_receipt = is_reduced && !omit_arguments;
@@ -119,7 +118,12 @@ pub(super) fn wire_message(
                             result
                         } else if reduce_receipt {
                             let id = output_id.as_deref().unwrap_or("");
-                            reduce_result(&result, id, state, reduced.stale_read_ids.contains(id))
+                            reduce_result(
+                                &result,
+                                id,
+                                state,
+                                reduction == Some(ReductionKind::StaleRead),
+                            )
                         } else {
                             result
                         };
@@ -425,7 +429,7 @@ fn recovery_note(owner: &session::Session, message: &session::Message) -> Option
 fn wire_context_message(
     owner: &session::Session,
     message: &session::Message,
-    reduced: &super::OutputReductions,
+    reduced: &BTreeMap<String, ReductionKind>,
     image_directory: Option<&Path>,
 ) -> Vec<Value> {
     if message.role == session::Role::User {
@@ -475,7 +479,7 @@ pub(crate) fn current_instruction_message(session: &session::Session) -> Option<
             .messages
             .iter()
             .filter(|message| message.included())
-            .flat_map(|message| session.instruction_changes(message)),
+            .flat_map(session::Message::instruction_changes),
         false,
     )
 }
@@ -541,7 +545,7 @@ pub fn project_messages(
                     summary,
                     checkpoint,
                     &checkpoints,
-                    checkpoint_instructions(session, checkpoint, &checkpoints),
+                    checkpoint_instructions(checkpoint, &checkpoints),
                 ));
             }
             continue;
@@ -555,10 +559,7 @@ pub fn project_messages(
             &session.projection.reductions,
             image_directory,
         ));
-        messages.extend(instruction_message(
-            session.instruction_changes(message),
-            true,
-        ));
+        messages.extend(instruction_message(message.instruction_changes(), true));
     }
     MessageProjection {
         messages,
@@ -567,7 +568,6 @@ pub fn project_messages(
 }
 
 fn checkpoint_instructions<'a>(
-    session: &'a session::Session,
     checkpoint: &ContextCheckpoint,
     index: &CheckpointIndex<'a>,
 ) -> Vec<&'a crate::files::InstructionChange> {
@@ -576,7 +576,7 @@ fn checkpoint_instructions<'a>(
         .iter()
         .filter_map(|id| index.messages.get(id).map(|(_, message)| *message))
         .filter(|message| message.included())
-        .flat_map(|message| session.instruction_changes(message))
+        .flat_map(session::Message::instruction_changes)
         .collect()
 }
 
@@ -795,11 +795,9 @@ pub fn reduce_old_outputs(
     // Looking for candidates only needs the persisted receipts.
     let spans = closed_spans(session, None);
     let latest_tool = spans.iter().rposition(|span| span.has_tools);
-    let mut outputs = Vec::new();
+    let mut outputs = BTreeMap::new();
     // Walk backwards so a successful later mutation supersedes only earlier reads.
     let mut changed = HashSet::new();
-    let mut stale_reads = Vec::new();
-    let mut newly_stale = 0;
     for (index, span) in spans.iter().enumerate().rev() {
         if span.checkpoint.is_some() {
             continue;
@@ -848,11 +846,9 @@ pub fn reduce_old_outputs(
                 && *state == session::ToolState::Ok
                 && result["kind"] != "image"
                 && path.is_some_and(|p| changed.contains(&p));
-            let existing = &session.projection.reductions;
-            if existing.reduced_output_ids.contains(id) {
-                if stale && !existing.stale_read_ids.contains(id) {
-                    stale_reads.push(id.clone());
-                    newly_stale += 1;
+            if let Some(kind) = session.projection.reductions.get(id) {
+                if stale && *kind == ReductionKind::Output {
+                    outputs.insert(id.clone(), ReductionKind::StaleRead);
                 }
                 continue;
             }
@@ -862,26 +858,21 @@ pub fn reduce_old_outputs(
                 || large_write(name, state, result, arguments)
                 || smaller_receipt(name, state, result, id, stale)
             {
-                outputs.push(id.clone());
-                if stale {
-                    stale_reads.push(id.clone());
-                }
+                outputs.insert(
+                    id.clone(),
+                    if stale {
+                        ReductionKind::StaleRead
+                    } else {
+                        ReductionKind::Output
+                    },
+                );
             }
         }
     }
-    if outputs.len() + newly_stale < minimum {
+    if outputs.len() < minimum {
         return false;
     }
-    session
-        .projection
-        .reductions
-        .stale_read_ids
-        .extend(stale_reads);
-    session
-        .projection
-        .reductions
-        .reduced_output_ids
-        .extend(outputs.into_iter().rev());
+    session.projection.reductions.extend(outputs);
     true
 }
 #[derive(Clone)]
@@ -917,7 +908,7 @@ pub fn closed_spans<'a>(
                     return None;
                 }
                 let (_, summary) = checkpoints.messages.get(&checkpoint.summary_id)?;
-                let instructions = checkpoint_instructions(session, checkpoint, &checkpoints);
+                let instructions = checkpoint_instructions(checkpoint, &checkpoints);
                 return Some(ClosedSpan {
                     message: summary,
                     checkpoint: Some(checkpoint),
@@ -952,7 +943,7 @@ pub fn closed_spans<'a>(
                     has_tools = true;
                 }
             }
-            let instructions: Vec<_> = session.instruction_changes(message).collect();
+            let instructions: Vec<_> = message.instruction_changes().collect();
             let mut wire = wire_context_message(
                 session,
                 message,

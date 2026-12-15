@@ -175,8 +175,6 @@ mod tests {
         let mut after = before.clone();
         after.project_instructions = Some(session::ProjectInstructions {
             root: Some("PRIVATE_ROOT_RULE".into()),
-            recovered_at: None,
-            recovered: Vec::new(),
         });
         let mut message = session::Message::user(
             session::MessageId::new(),

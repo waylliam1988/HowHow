@@ -140,7 +140,6 @@ fn fill_run_samples(runs: &mut [Run]) {
     }
 
     let countings = variants![TokenCounting;
-        TokenCounting::LegacyBytes => TokenCounting::LegacyBytes,
         TokenCounting::Estimated => TokenCounting::Estimated,
         TokenCounting::KoboldTemplate => TokenCounting::KoboldTemplate,
     ];
@@ -149,14 +148,20 @@ fn fill_run_samples(runs: &mut [Run]) {
         UndoOutcome::Conflict => UndoOutcome::Conflict,
         UndoOutcome::Partial => UndoOutcome::Partial,
     ];
-    for (run, (counting, outcome)) in runs
+    for (run, counting) in runs
         .iter_mut()
         .filter(|run| !run.state.active())
-        .zip(countings.into_iter().zip(outcomes))
+        .zip(countings)
     {
         let mut budget = context::measure_request(&run.connection, &json!({}));
         budget.counting = counting;
         run.budget = Some(budget);
+    }
+    for (run, outcome) in runs
+        .iter_mut()
+        .filter(|run| !run.state.active())
+        .zip(outcomes)
+    {
         let mut report = UndoReport {
             outcome,
             restored: Vec::new(),

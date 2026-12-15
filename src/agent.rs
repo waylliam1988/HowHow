@@ -81,11 +81,16 @@ async fn start_run_inner(
     // Verify once at admission; all later requests keep this captured selection.
     connection = crate::experience::capture(&app, connection, capability).await?;
     let vision_enabled = connection.vision.unwrap_or(profile_images);
-    let instruction_source = owner.project_instructions.is_none().then(|| owner.clone());
+    let instruction_source = owner
+        .project_instructions
+        .is_none()
+        .then(|| owner.project.clone());
     drop(owner);
-    let instructions = if let Some(source) = instruction_source {
-        let anchor = id.clone();
-        Some(tokio::task::spawn_blocking(move || capture_instructions(&source, anchor)).await??)
+    let instructions = if let Some(project) = instruction_source {
+        let root =
+            tokio::task::spawn_blocking(move || files::read_instruction(&project, "AGENTS.md"))
+                .await??;
+        Some(session::ProjectInstructions { root })
     } else {
         None
     };
@@ -188,42 +193,6 @@ async fn start_run_inner(
 async fn check_cancel(cancel: &CancellationToken) -> anyhow::Result<()> {
     crate::errors::require(!cancel.is_cancelled(), ErrorCode::Cancelled, "已停止")?;
     Ok(())
-}
-
-fn capture_instructions(
-    source: &session::Session,
-    anchor: session::MessageId,
-) -> anyhow::Result<session::ProjectInstructions> {
-    let observed = source
-        .messages
-        .iter()
-        .flat_map(|message| message.blocks.iter())
-        .filter_map(|block| match &block.content {
-            session::BlockContent::Tool { metadata, .. } => {
-                metadata.as_ref().map(|meta| &meta.instruction_paths)
-            }
-            _ => None,
-        })
-        .flatten()
-        .map(String::as_str)
-        .filter(|path| *path != "AGENTS.md")
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut recovered = Vec::new();
-    for path in observed {
-        if let Some(content) = files::read_instruction(&source.project, path)? {
-            recovered.push(files::InstructionChange {
-                path: files::canonical_relative(&source.project, path)?,
-                content: Some(content),
-            });
-        }
-    }
-    recovered.sort_by(|left, right| left.path.cmp(&right.path));
-    recovered.dedup_by(|left, right| left.path == right.path);
-    Ok(session::ProjectInstructions {
-        root: files::read_instruction(&source.project, "AGENTS.md")?,
-        recovered_at: (!recovered.is_empty()).then_some(anchor),
-        recovered,
-    })
 }
 
 fn same_context(left: &session::Session, right: &session::Session) -> bool {

@@ -87,7 +87,7 @@ $env:RUSTFLAGS = '-C link-self-contained=yes'
 
 桌面 EXE 内嵌 `ui/` 并使用系统的 Microsoft Edge WebView2 Runtime。默认监听 `127.0.0.1:47831`，首次启动时在 EXE 同级创建 `data/`，其中保存会话、附件、命令输出和 WebView2 数据。目录不可写时会显示错误，可用 `--data-dir` 指定可写的位置。从 Cargo 构建目录运行时，默认使用源码根目录的 `data/`。`--ui-dir ui` 可在开发时直接加载磁盘前端。
 
-如果旧版桌面数据在 `%LOCALAPPDATA%\HowHow`，退出旧版后可以将整个目录复制为新 EXE 同级的 `data/`，或用 `--data-dir` 显式指定原目录。若目标处已有数据，请先核对要接续哪一份历史，再复制。
+本版使用新的会话存储格式，首次部署请使用空数据目录。启动时会自动创建数据库，后续启动可继续使用本版保存的会话。
 
 Cargo 的中间文件放在 `target/`，也可以用 `CARGO_TARGET_DIR` 指定空目录做全量构建。
 

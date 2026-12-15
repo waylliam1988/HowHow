@@ -23,7 +23,7 @@ async fn measured_budget(
     Ok(budget)
 }
 struct ContextWork {
-    reductions: Option<context::OutputReductions>,
+    reductions: Option<std::collections::BTreeMap<String, context::ReductionKind>>,
     summaries: Vec<(context::CompactionSelection, provider::Generation)>,
 }
 
@@ -343,7 +343,7 @@ impl ContextMaintenance<'_> {
             let source = handle.owner.lock().await.clone();
             let mut next = source.clone();
             if let Some(reductions) = &work.reductions {
-                next.projection.reductions.merge(reductions);
+                next.projection.merge_reductions(reductions);
             }
             for (selection, summary) in &work.summaries {
                 context::stage_summary(&mut next, self.run_id, selection, summary)?;
