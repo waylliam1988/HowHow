@@ -440,7 +440,7 @@ class MutationAcceptance(unittest.TestCase):
                  for message in f.requests[1]['messages'] if message['role'] == 'tool'}
         self.assertEqual(reads['first'], 'sample.py · 第 1–1 行，共 3 行\n\nfirst\n\n\n[续读：同一路径，offset=2，limit=1]')
         self.assertIn('第 1–1 行，共 2 行', reads['read-delete'])
-        self.assertEqual(json.loads(reads['early-edit'])['error']['code'], 'ReadRequired')
+        self.assertTrue(reads['early-edit'].startswith('ReadRequired · '))
         tools = {block['call_id']: block for message in snapshot['messages'] for block in message['blocks'] if block['kind'] == 'tool'}
         for identity, code in [('early-edit', 'ReadRequired'), ('early-delete', 'ReadRequired'),
                                ('gap', 'OutOfReadRange'), ('incomplete', 'IncompleteRead')]:

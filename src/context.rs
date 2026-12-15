@@ -57,8 +57,16 @@ pub enum CompactionSchedule {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContextProjection {
+pub struct OutputReductions {
     pub reduced_output_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub stale_read_ids: std::collections::BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextProjection {
+    #[serde(flatten)]
+    pub reductions: OutputReductions,
     #[serde(default)]
     pub checkpoints: Vec<ContextCheckpoint>,
     #[serde(default)]

@@ -4,18 +4,47 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-fn shell_hint(command: &str) -> Option<&'static str> {
+fn shell_hint(command: &str, output: &str) -> Option<&'static str> {
+    let shell_error = [
+        "ParserError",
+        "UnexpectedToken",
+        "CommandNotFoundException",
+        "is not recognized",
+        "意外的标记",
+        "无法将",
+        "请检查名称的拼写",
+        "无法识别",
+    ]
+    .iter()
+    .any(|s| output.contains(s));
     for part in command.split([';', '\n']).flat_map(|part| part.split("&&")) {
         let part = part.trim();
         if part.split_whitespace().take(2).eq(["ls", "-la"]) {
             return Some("PowerShell 列出含隐藏文件的目录请用 Get-ChildItem -Force。");
         }
-        let path = part.trim_start_matches(['\'', '"']);
-        if path.as_bytes().get(1) == Some(&b':')
-            && path
-                .split_once(".exe")
-                .is_some_and(|(p, _)| p.contains(' '))
-        {
+        if !shell_error {
+            continue;
+        }
+        let path = match part.chars().next() {
+            Some(quote @ ('\'' | '"')) => part[1..].split_once(quote).map(|(p, _)| p),
+            _ => {
+                // An unquoted path is split by PowerShell at its first space.
+                let mut tokens = part.split_whitespace();
+                let Some(first) = tokens.next() else { continue };
+                let Some(next) = tokens.next() else { continue };
+                if next.starts_with(['-', '"', '\''])
+                    || first.to_ascii_lowercase().ends_with(".ps1")
+                    || first.to_ascii_lowercase().ends_with(".exe")
+                {
+                    continue;
+                }
+                Some(first)
+            }
+        };
+        if path.is_some_and(|p| {
+            p.as_bytes().get(1) == Some(&b':')
+                && (!part.starts_with(['\'', '"']) || p.contains(' '))
+        }) {
             return Some(
                 "PowerShell 执行含空格的程序路径请用调用运算符，例如 & 'C:/Program Files/Python/python.exe' -m pytest。",
             );
@@ -90,11 +119,35 @@ pub(super) fn command_hint(current: &CommandRecord, commands: &[CommandRecord]) 
     if current.exit_code()? == 0 {
         return None;
     }
-    if let Some(hint) = shell_hint(&current.binding.command) {
-        return Some(hint.into());
-    }
     let index = commands.iter().rposition(|cmd| cmd.id == current.id)?;
     test_delta(current, &commands[..index])
+        .or_else(|| shell_hint(&current.binding.command, &current.output.tail).map(str::to_owned))
+}
+
+fn mentions_test(output: &str, relative: &str, absolute: &Path) -> bool {
+    static COLORS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*m").expect("ANSI colors"));
+    let output = COLORS.replace_all(output, "").replace('\\', "/");
+    let absolute = crate::terminal::console_path(absolute)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let relative = relative.replace('\\', "/");
+    output.lines().any(|line| {
+        line.split(['"', '\'']).enumerate().any(|(i, chunk)| {
+            let matches = |field: &str| {
+                let path = field.trim_start_matches("./");
+                [&relative, &absolute].iter().any(|candidate| {
+                    path.strip_prefix(candidate.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', ',']))
+                })
+            };
+            if i % 2 == 1 {
+                matches(chunk)
+            } else {
+                chunk.split_whitespace().any(matches)
+            }
+        })
+    })
 }
 
 fn script_group(path: &str) -> Option<(&Path, &str, &str)> {
@@ -148,7 +201,6 @@ pub(super) fn edit_hint(session: &Session, run: &RunId, result: &Value) -> Optio
             }
             let cwd = command.binding.cwd.strip_prefix(&session.project).ok()?;
             let relative = Path::new(path).strip_prefix(cwd).ok()?.to_str()?;
-            let output = command.output.tail.replace('\\', "/");
             let test = Path::new(relative).file_name()?.to_str()?;
             let looks_test = test.starts_with("test_")
                 || test.contains("_test.")
@@ -156,10 +208,7 @@ pub(super) fn edit_hint(session: &Session, run: &RunId, result: &Value) -> Optio
                 || path.starts_with("tests/")
                 || path.contains("/tests/");
             (looks_test
-                && output.lines().any(|line| {
-                    line.split_whitespace()
-                        .any(|field| field.split(':').next() == Some(relative))
-                }))
+                && mentions_test(&command.output.tail, relative, &session.project.join(path)))
             .then_some(
                 "本次修改涉及刚刚失败的测试文件。请核对原验收要求，并说明测试条件为何需要修改。",
             )
@@ -195,14 +244,50 @@ mod tests {
     }
     #[test]
     fn hints_distinguish_valid_shell_and_numbered_scripts() {
-        assert!(shell_hint("ls -la .").is_some());
-        assert!(shell_hint("cd src && 'C:/Program Files/python.exe' -m pytest").is_some());
-        assert!(shell_hint("& 'C:/Program Files/python.exe' -m pytest").is_none());
+        assert!(shell_hint("ls -la .", "").is_some());
+        assert!(
+            shell_hint(
+                "cd src && 'C:/Program Files/python.EXE' -m pytest",
+                "ParserError"
+            )
+            .is_some()
+        );
+        assert!(
+            shell_hint(
+                "C:/Program Files/python.EXE -m pytest",
+                "CommandNotFoundException"
+            )
+            .is_some()
+        );
+        assert!(shell_hint("\"C:/Program Files/python\" -m pytest", "UnexpectedToken").is_some());
+        assert!(shell_hint("& 'C:/Program Files/python.exe' -m pytest", "ParserError").is_none());
+        assert!(shell_hint("C:/Program Files/python.EXE -m pytest", "tests failed").is_none());
+        assert!(
+            shell_hint(
+                r#"D:\scripts\run.ps1 --bin "C:\Program Files\tool.exe""#,
+                "ParserError"
+            )
+            .is_none()
+        );
         assert_eq!(
             script_group("scripts/debug.py"),
             script_group("scripts/debug3.py")
         );
         assert_ne!(script_group("scripts/debug.py"), script_group("debug3.py"));
         assert_eq!(script_group("migration3.py"), None);
+    }
+    #[test]
+    fn paths_in_tracebacks_and_colored_pytest_output() {
+        let matches = |text| {
+            mentions_test(
+                text,
+                "tests/test_x.py",
+                Path::new("D:/my project/tests/test_x.py"),
+            )
+        };
+        assert!(matches("\x1b[31mFAILED ./tests/test_x.py\x1b[0m::a"));
+        assert!(matches(r#"File "D:\my project\tests\test_x.py", line 10"#));
+        assert!(!matches("FAILED other/tests/test_x.py::a"));
+        assert!(!matches("tests/test_x.py.bak"));
     }
 }

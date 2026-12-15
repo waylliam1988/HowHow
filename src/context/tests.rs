@@ -405,12 +405,16 @@ fn text_read_is_exact_in_both_model_protocols_and_saved_result_stays_structured(
         "total_lines":2,"complete":true,"output_id":"saved-read"}),
     );
     let raw = result.clone();
-    let wire = super::projection::wire_message(&message, &[], None);
+    let wire = super::projection::wire_message(&message, &Default::default(), None);
     let expected = format!("a.rs · 第 1–2 行，共 2 行\n\n{source}");
     assert_eq!(wire[1]["content"], expected);
     let anthropic = crate::anthropic::request(&json!({"messages":wire}));
     assert_eq!(anthropic["messages"][1]["content"][0]["content"], expected);
-    let reduced = super::projection::wire_message(&message, &["saved-read".into()], None);
+    let reductions = OutputReductions {
+        reduced_output_ids: vec!["saved-read".into()],
+        ..Default::default()
+    };
+    let reduced = super::projection::wire_message(&message, &reductions, None);
     let receipt: Value =
         serde_json::from_str(reduced[1]["content"].as_str().expect("tool content"))?;
     assert_eq!(receipt["read_output"]["output_id"], "saved-read");
@@ -421,7 +425,7 @@ fn text_read_is_exact_in_both_model_protocols_and_saved_result_stays_structured(
     assert_eq!(*result, raw);
     *state = session::ToolState::Error;
     *result = Some(json!({"error":{"code":"NotFound","message":"missing"}}));
-    let error = super::projection::wire_message(&message, &[], None);
+    let error = super::projection::wire_message(&message, &Default::default(), None);
     assert_eq!(error[1]["content"], "NotFound · missing");
     Ok(())
 }
@@ -466,19 +470,95 @@ fn continuation_reports_failure_without_changing_user_text() {
 }
 
 #[test]
+fn recovery_survives_blank_errors_and_english_punctuation() {
+    let (mut data, _, _) = fixture();
+    let mut next = data.runs[0].clone();
+    data.runs[0].state = session::RunState::Finished {
+        outcome: session::RunOutcome::Failed,
+    };
+    data.runs[0].error = Some(String::new());
+    next.id = session::RunId::new();
+    let id = next.id.clone();
+    data.runs.push(next);
+    for (text, expected) in [
+        ("继续", true),
+        ("continue, check it", true),
+        ("RESUME.", true),
+        ("continued", false),
+        ("resume_later", false),
+    ] {
+        data.messages.push(session::Message::user(
+            session::MessageId::new(),
+            id.clone(),
+            text.into(),
+            false,
+        ));
+        let messages = build_messages(&data, &id, "", "", false, None);
+        let note = messages.last().expect("continuation")["content"]
+            .as_str()
+            .expect("text");
+        assert_eq!(note.contains("上轮失败"), expected, "{text}");
+        assert!(!note.contains("停止原因"));
+        data.messages.pop();
+    }
+}
+
+#[test]
+fn previously_reduced_reads_become_stale_only_during_maintenance() -> anyhow::Result<()> {
+    let (mut data, run, _) = fixture();
+    data.projection = serde_json::from_value(json!({"reduced_output_ids":["output-0"]}))?;
+    data.messages.truncate(2);
+    let mut edit = mutation_message(&run, "edit", "modified", "sample.rs");
+    if let session::BlockContent::Tool { output_id, .. } = &mut edit.blocks_mut()[0].content {
+        *output_id = Some("write".into());
+    }
+    data.messages.push(edit);
+    data.messages.push(mutation_message(&run, "run", "ok", "."));
+    let receipt = |data: &session::Session| {
+        super::projection::wire_message(&data.messages[1],&data.projection.reductions,None)[1]["content"].clone()
+    };
+    assert!(
+        receipt(&data)
+            .as_str()
+            .expect("before")
+            .contains("read_output")
+    );
+    assert!(reduce_old_outputs(&mut data, 1, None));
+    assert!(
+        !receipt(&data)
+            .as_str()
+            .expect("after")
+            .contains("read_output")
+    );
+    assert!(!reduce_old_outputs(&mut data, 1, None));
+    Ok(())
+}
+
+#[test]
 fn large_write_arguments_shrink_only_on_batch_reduction() -> anyhow::Result<()> {
-    for (name, status) in [("edit", "modified"), ("write_file", "created")] {
+    for (name, status, local) in [
+        ("edit", "modified", false),
+        ("write_file", "created", false),
+        ("edit", "modified", true),
+    ] {
         let (mut data, run, _) = fixture();
-        let mut write = mutation_message(&run, name, status, "sample.rs");
+        let mut write = mutation_message(&run, name, status, "src/sample.rs");
         let session::BlockContent::Tool {
             arguments,
             output_id,
+            result: Some(receipt),
             ..
         } = &mut write.blocks_mut()[0].content
         else {
             unreachable!()
         };
-        *arguments = json!({"path":"sample.rs","content":"x".repeat(5000)}).to_string();
+        *arguments = if local{
+            receipt["matches"]=json!([{"kind":"exact","start_line":1,"end_line":1}]);
+            json!({"path":"src/sample.rs","replacements":[{"old_string":"a","new_string":"x".repeat(5000)}]})
+        }else{
+            if name=="edit"{receipt["matches"]=json!([{"kind":"full_content"}]);}
+            json!({"path":"src/sample.rs","content":"x".repeat(5000)})
+        }.to_string();
         *output_id = Some("large".into());
         data.messages[2] = write;
         let session::BlockContent::Tool { result, .. } =
@@ -487,6 +567,11 @@ fn large_write_arguments_shrink_only_on_batch_reduction() -> anyhow::Result<()> 
             unreachable!()
         };
         result.as_mut().expect("read result")["content"] = json!("a".repeat(900));
+        result.as_mut().expect("read result")["path"] = json!(if cfg!(windows) {
+            r"SRC\.\Sample.rs"
+        } else {
+            "src/./sample.rs"
+        });
         let original = serde_json::to_value(&data.messages)?;
         assert!(
             serde_json::to_string(&build_messages(&data, &run, "", "", false, None))?
@@ -495,26 +580,39 @@ fn large_write_arguments_shrink_only_on_batch_reduction() -> anyhow::Result<()> 
         assert!(reduce_old_outputs(&mut data, 1, None));
         assert!(
             data.projection
+                .reductions
                 .reduced_output_ids
                 .contains(&"output-0".to_string())
         );
-        let wire = super::projection::wire_message(
-            &data.messages[2],
-            &data.projection.reduced_output_ids,
-            None,
-        );
+        let saved: ContextProjection =
+            serde_json::from_value(serde_json::to_value(&data.projection)?)?;
+        let stale = super::projection::wire_message(&data.messages[1], &saved.reductions, None);
+        let notice = stale[1]["content"].as_str().expect("stale read");
+        assert!(notice.contains("read_file") && !notice.contains("read_output"));
+        let wire =
+            super::projection::wire_message(&data.messages[2], &data.projection.reductions, None);
         let args: Value = serde_json::from_str(
             wire[0]["tool_calls"][0]["function"]["arguments"]
                 .as_str()
                 .expect("serialized arguments"),
         )?;
-        assert_eq!(args["path"], "sample.rs");
-        assert!(
-            args["content"]
-                .as_str()
-                .expect("omission marker")
-                .contains("已省略")
-        );
+        assert_eq!(args["path"], "src/sample.rs");
+        if local {
+            assert!(args.get("content").is_none());
+            assert!(
+                args["replacements"][0]["new_string"]
+                    .as_str()
+                    .expect("marker")
+                    .contains("已省略")
+            );
+        } else {
+            assert!(
+                args["content"]
+                    .as_str()
+                    .expect("omission marker")
+                    .contains("已省略")
+            );
+        }
         let anthropic = crate::anthropic::request(&json!({"messages":wire}));
         assert_eq!(anthropic["messages"][0]["content"][0]["input"], args);
         assert_eq!(serde_json::to_value(&data.messages)?, original);
@@ -764,12 +862,14 @@ fn automatic_budget_keeps_recent_results_and_reopens_old_bodies() -> anyhow::Res
     assert!(
         session
             .projection
+            .reductions
             .reduced_output_ids
             .contains(&"output-0".into())
     );
     assert!(
         !session
             .projection
+            .reductions
             .reduced_output_ids
             .contains(&"output-6".into())
     );

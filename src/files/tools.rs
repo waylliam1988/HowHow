@@ -244,7 +244,7 @@ pub(super) fn preview_large_file(
     path: &Path,
     request: &ReadRequest,
     size: u64,
-) -> anyhow::Result<ToolExecution> {
+) -> anyhow::Result<Value> {
     use std::io::{BufRead, BufReader, Read};
     crate::errors::require(
         request.offset == 1,
@@ -265,6 +265,7 @@ pub(super) fn preview_large_file(
             break;
         }
         if !bytes.ends_with(b"\n") {
+            check_binary(&bytes[start..])?;
             bytes.truncate(start);
             break;
         }
@@ -276,14 +277,12 @@ pub(super) fn preview_large_file(
         "大文件前 50 KiB 内没有完整文本行，无法预览",
     )?;
     validate_text_bytes(&bytes)?;
-    let mut execution = ToolExecution::new(
+    Ok(
         json!({"path":request.path,"content":std::str::from_utf8(&bytes)?,
         "range":{"start_line":1,"end_line":lines},"file_bytes":size,"complete":false,
+        "instructions":instructions_for(root,&request.path)?,
         "unit":"lines","truncation":"large_file","notice":"文件超过 8 MiB，仅预览开头，不支持编辑或删除。"}),
-    );
-    execution.metadata.instruction_changes =
-        serde_json::from_value(instructions_for(root, &request.path)?)?;
-    Ok(execution)
+    )
 }
 
 pub(super) fn read_lines_from_bytes(
@@ -369,12 +368,16 @@ fn read_text_bytes(root: &Path, relative: &str) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn validate_text_bytes(bytes: &[u8]) -> anyhow::Result<()> {
+fn check_binary(bytes: &[u8]) -> anyhow::Result<()> {
     crate::errors::require(
         !bytes.contains(&0),
         ErrorCode::BinaryFile,
         "不按文本读取二进制文件",
-    )?;
+    )
+}
+
+pub(super) fn validate_text_bytes(bytes: &[u8]) -> anyhow::Result<()> {
+    check_binary(bytes)?;
     std::str::from_utf8(bytes).map_err(|_| {
         crate::errors::error(
             ErrorCode::UnsupportedEncoding,

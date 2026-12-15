@@ -51,7 +51,7 @@ fn system_prompt(
 
 pub(super) fn wire_message(
     message: &session::Message,
-    reduced: &[String],
+    reduced: &super::OutputReductions,
     image_directory: Option<&Path>,
 ) -> Vec<Value> {
     match message.role {
@@ -82,13 +82,14 @@ pub(super) fn wire_message(
                         }
                         let result = result.clone().unwrap_or_else(|| json!({"error":{
                             "code":"Interrupted","message":"此工具未执行完成，不得重放或推断成功。"}}));
-                        let is_reduced = output_id.as_ref().is_some_and(|id| reduced.contains(id));
+                        let is_reduced = output_id
+                            .as_ref()
+                            .is_some_and(|id| reduced.reduced_output_ids.contains(id));
                         let omit_arguments =
                             is_reduced && large_write(name, state, &result, arguments);
                         let reduce_receipt = is_reduced && !omit_arguments;
-                        let projected = omit_arguments.then(|| {
-                            json!({"path":result["path"],"content":"[历史写入参数已省略，勿重放]"}).to_string()
-                        });
+                        let projected =
+                            omit_arguments.then(|| omitted_write(name, &result).to_string());
                         let arguments = projected.as_ref().unwrap_or(arguments);
                         calls.push(json!({"id":call_id,"type":"function",
                             "function":{"name":name,"arguments":arguments}}));
@@ -117,7 +118,8 @@ pub(super) fn wire_message(
                             }
                             result
                         } else if reduce_receipt {
-                            reduce_result(&result, output_id.as_deref().unwrap_or(""), state)
+                            let id = output_id.as_deref().unwrap_or("");
+                            reduce_result(&result, id, state, reduced.stale_read_ids.contains(id))
                         } else {
                             result
                         };
@@ -285,7 +287,16 @@ fn prune_tool_result(name: &str, result: &mut Value) {
     }
 }
 
-fn reduce_result(result: &Value, output_id: &str, state: &session::ToolState) -> Value {
+fn reduce_result(
+    result: &Value,
+    output_id: &str,
+    state: &session::ToolState,
+    stale: bool,
+) -> Value {
+    if stale {
+        return json!({"reduced":true,"output_id":output_id,"tool_state":state,"path":result["path"],
+            "notice":"该路径后续已变更，旧版本正文已省略。如需当前内容，请重新调用 read_file。"});
+    }
     let body = serde_json::to_string(result).unwrap_or_default();
     let mut reduced = json!({"reduced":true,"output_id":output_id,"tool_state":state,
         "original_bytes":body.len(),
@@ -311,6 +322,7 @@ fn reduce_result(result: &Value, output_id: &str, state: &session::ToolState) ->
 }
 
 fn recovery_note(owner: &session::Session, message: &session::Message) -> Option<String> {
+    use crate::approval::{CommandOutcome, CommandState};
     use session::{RunOutcome, RunState};
     if message.delivery.is_some() {
         return None;
@@ -320,7 +332,7 @@ fn recovery_note(owner: &session::Session, message: &session::Message) -> Option
     if !task.starts_with("继续")
         && !task.starts_with("接着")
         && !matches!(
-            task.split_whitespace()
+            task.split(|c: char| !c.is_alphanumeric() && c != '_')
                 .next()?
                 .to_ascii_lowercase()
                 .as_str(),
@@ -347,11 +359,15 @@ fn recovery_note(owner: &session::Session, message: &session::Message) -> Option
         _ => return None,
     };
     let mut note = format!("上轮{cause}，本轮修改前请重新 read_file，不要自动重放命令。");
-    if let Some(error) = &prior.error {
+    if let Some(line) = prior
+        .error
+        .as_deref()
+        .and_then(|s| s.lines().find(|line| !line.trim().is_empty()))
+    {
         let _ = write!(
             note,
             "\n停止原因 {}",
-            error.lines().next()?.chars().take(160).collect::<String>()
+            line.chars().take(160).collect::<String>()
         );
     }
     if prior.undo.is_some() {
@@ -377,14 +393,23 @@ fn recovery_note(owner: &session::Session, message: &session::Message) -> Option
         .rev()
         .filter(|cmd| cmd.run_id == prior.id)
     {
-        let Some(code) = cmd.exit_code() else {
+        let CommandState::Finished { outcome } = &cmd.state else {
             continue;
         };
-        if !seen.insert((&cmd.binding.cwd, &cmd.binding.command, cmd.binding.mode)) || code == 0 {
+        if !matches!(
+            outcome,
+            CommandOutcome::Exited { .. } | CommandOutcome::TimedOut
+        ) || !seen.insert((&cmd.binding.cwd, &cmd.binding.command, cmd.binding.mode))
+        {
             continue;
         }
+        let reason = match outcome {
+            CommandOutcome::TimedOut => "超时".to_owned(),
+            CommandOutcome::Exited { code: Some(code) } if *code != 0 => format!("退出码 {code}"),
+            _ => continue,
+        };
         let command = cmd.binding.command.chars().take(100).collect::<String>();
-        let _ = write!(note, "\n上轮最近失败命令（退出码 {code}） {command}");
+        let _ = write!(note, "\n上轮最近失败命令（{reason}） {command}");
         if cmd.output.saved_bytes > 0 {
             let _ = write!(
                 note,
@@ -400,7 +425,7 @@ fn recovery_note(owner: &session::Session, message: &session::Message) -> Option
 fn wire_context_message(
     owner: &session::Session,
     message: &session::Message,
-    reduced: &[String],
+    reduced: &super::OutputReductions,
     image_directory: Option<&Path>,
 ) -> Vec<Value> {
     if message.role == session::Role::User {
@@ -527,7 +552,7 @@ pub fn project_messages(
         messages.extend(wire_context_message(
             session,
             message,
-            &session.projection.reduced_output_ids,
+            &session.projection.reductions,
             image_directory,
         ));
         messages.extend(instruction_message(
@@ -720,6 +745,18 @@ fn file_ledger(checkpoint: &ContextCheckpoint, index: &CheckpointIndex<'_>) -> S
     ledger
 }
 
+fn omitted_write(name: &str, result: &Value) -> Value {
+    if name == "edit"
+        && result["matches"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|m| m["kind"] != "full_content"))
+    {
+        json!({"path":result["path"],"replacements":[{"old_string":"[历史原文已省略，勿重放]","new_string":"[历史替换已省略，勿重放]"}]})
+    } else {
+        json!({"path":result["path"],"content":"[历史写入参数已省略，勿重放]"})
+    }
+}
+
 fn large_write(name: &str, state: &session::ToolState, result: &Value, arguments: &str) -> bool {
     matches!(state, session::ToolState::Ok)
         && matches!(
@@ -743,7 +780,7 @@ fn smaller_receipt(
     if !stale && size < 2400 {
         return false;
     }
-    let reduced = reduce_result(result, id, state);
+    let reduced = reduce_result(result, id, state, stale);
     render_tool_content(name, state, reduced, true)
         .chars()
         .count()
@@ -761,6 +798,8 @@ pub fn reduce_old_outputs(
     let mut outputs = Vec::new();
     // Walk backwards so a successful later mutation supersedes only earlier reads.
     let mut changed = HashSet::new();
+    let mut stale_reads = Vec::new();
+    let mut newly_stale = 0;
     for (index, span) in spans.iter().enumerate().rev() {
         if span.checkpoint.is_some() {
             continue;
@@ -781,9 +820,18 @@ pub fn reduce_old_outputs(
             if !matches!(state, session::ToolState::Ok | session::ToolState::Error) {
                 continue;
             }
-            let path = result["path"]
-                .as_str()
-                .map(|s| s.replace('\\', "/").trim_start_matches("./").to_owned());
+            let path = result["path"].as_str().map(|s| {
+                let path = s
+                    .split(['/', '\\'])
+                    .filter(|part| !matches!(*part, "" | "."))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if cfg!(windows) {
+                    path.to_lowercase()
+                } else {
+                    path
+                }
+            });
             if *state == session::ToolState::Ok
                 && matches!(
                     result["status"].as_str(),
@@ -793,13 +841,21 @@ pub fn reduce_old_outputs(
             {
                 changed.insert(path.clone());
             }
-            if Some(index) == latest_tool
-                || index >= spans.len().saturating_sub(2)
-                || session.projection.reduced_output_ids.contains(id)
-            {
+            if Some(index) == latest_tool || index >= spans.len().saturating_sub(2) {
                 continue;
             }
-            let stale = name == "read_file" && path.is_some_and(|p| changed.contains(&p));
+            let stale = name == "read_file"
+                && *state == session::ToolState::Ok
+                && result["kind"] != "image"
+                && path.is_some_and(|p| changed.contains(&p));
+            let existing = &session.projection.reductions;
+            if existing.reduced_output_ids.contains(id) {
+                if stale && !existing.stale_read_ids.contains(id) {
+                    stale_reads.push(id.clone());
+                    newly_stale += 1;
+                }
+                continue;
+            }
             let image = image_directory.is_some()
                 && metadata.as_ref().is_some_and(|meta| meta.image.is_some());
             if image
@@ -807,14 +863,23 @@ pub fn reduce_old_outputs(
                 || smaller_receipt(name, state, result, id, stale)
             {
                 outputs.push(id.clone());
+                if stale {
+                    stale_reads.push(id.clone());
+                }
             }
         }
     }
-    if outputs.len() < minimum {
+    if outputs.len() + newly_stale < minimum {
         return false;
     }
     session
         .projection
+        .reductions
+        .stale_read_ids
+        .extend(stale_reads);
+    session
+        .projection
+        .reductions
         .reduced_output_ids
         .extend(outputs.into_iter().rev());
     true
@@ -891,7 +956,7 @@ pub fn closed_spans<'a>(
             let mut wire = wire_context_message(
                 session,
                 message,
-                &session.projection.reduced_output_ids,
+                &session.projection.reductions,
                 image_directory,
             );
             wire.extend(instruction_message(instructions.iter().copied(), true));

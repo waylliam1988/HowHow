@@ -26,7 +26,10 @@ fn looks_binary(text: &str) -> bool {
 }
 
 pub(super) fn render(name: &str, state: &ToolState, result: &Value) -> Option<String> {
-    if name == "run" && matches!(state, ToolState::Ok | ToolState::Error) {
+    if name == "run"
+        && result["state"].is_object()
+        && matches!(state, ToolState::Ok | ToolState::Error)
+    {
         return run(result);
     }
     if !matches!(state, ToolState::Ok) || !result["error"].is_null() {
@@ -42,15 +45,6 @@ pub(super) fn render(name: &str, state: &ToolState, result: &Value) -> Option<St
 
 fn diagnostic(error: &Value) -> Option<String> {
     let code = error["code"].as_str()?;
-    if !matches!(
-        code,
-        "NotFound" | "ParentMissing" | "WrongType" | "IdenticalReplacement"
-    ) && error.get("replacement_index").is_none()
-        && error.get("next_action").is_none()
-        && error.get("candidates").is_none()
-    {
-        return None;
-    }
     let mut text = format!("{code} · {}", error["message"].as_str()?);
     if let Some(index) = error["replacement_index"].as_u64() {
         let _ = write!(text, "\n第 {} 项替换（索引 {index}）", index + 1);

@@ -399,25 +399,30 @@ pub fn execute(
         ToolRequest::ReadFile(request) => {
             let (path, meta) = path_diagnostic::model_read_target(root, &request.path, data_dir)?;
             if meta.is_file() && meta.len() > MAX_FILE_BYTES as u64 {
-                return tools::preview_large_file(root, &path, &request, meta.len());
+                (
+                    tools::preview_large_file(root, &path, &request, meta.len())?,
+                    None,
+                )
+            } else {
+                let bytes = sandbox::read_bytes_with_metadata(&path, &meta)?;
+                if let Some(format) = crate::image_resize::supported_format(&bytes) {
+                    let directory = image_directory.ok_or_else(|| {
+                        crate::errors::error(ErrorCode::UnsupportedImage, "当前模型未启用视觉能力")
+                    })?;
+                    let image = crate::image_resize::prepare(&bytes, format)?;
+                    let mut execution = ToolExecution::new(json!({
+                        "kind":"image", "path":request.path, "mime":image.mime(),
+                        "width":image.width, "height":image.height,
+                        "original_width":image.original_width, "original_height":image.original_height,
+                    }));
+                    execution.metadata.image = Some(image.save(directory)?);
+                    // Image reads do not discover directory instructions.
+                    return Ok(execution);
+                }
+                let (result, reference) =
+                    tools::read_lines_from_bytes(root, run_id, &request, &bytes)?;
+                (result, Some(reference))
             }
-            let bytes = sandbox::read_bytes_with_metadata(&path, &meta)?;
-            if let Some(format) = crate::image_resize::supported_format(&bytes) {
-                let directory = image_directory.ok_or_else(|| {
-                    crate::errors::error(ErrorCode::UnsupportedImage, "当前模型未启用视觉能力")
-                })?;
-                let image = crate::image_resize::prepare(&bytes, format)?;
-                let mut execution = ToolExecution::new(json!({
-                    "kind":"image", "path":request.path, "mime":image.mime(),
-                    "width":image.width, "height":image.height,
-                    "original_width":image.original_width, "original_height":image.original_height,
-                }));
-                execution.metadata.image = Some(image.save(directory)?);
-                // Image reads do not discover directory instructions.
-                return Ok(execution);
-            }
-            let (result, reference) = tools::read_lines_from_bytes(root, run_id, &request, &bytes)?;
-            (result, Some(reference))
         }
         ToolRequest::Search(request) => (search_files(root, &request, data_dir)?, None),
         ToolRequest::ReadOutput(_) => {

@@ -100,16 +100,8 @@ impl CommandRecord {
             _ => None,
         }
     }
-}
-
-impl CommandRecord {
     pub fn succeeded(&self) -> bool {
-        matches!(
-            self.state,
-            CommandState::Finished {
-                outcome: CommandOutcome::Exited { code: Some(0) }
-            }
-        )
+        self.exit_code() == Some(0)
     }
 }
 

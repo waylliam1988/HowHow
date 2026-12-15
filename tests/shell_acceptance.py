@@ -374,16 +374,18 @@ class ShellAcceptance(unittest.TestCase):
         os.environ['HOWHOW_IDLE_TIMEOUT_SECS'] = '1'
         self.addCleanup(lambda: os.environ.__setitem__('HOWHOW_IDLE_TIMEOUT_SECS', previous)
                         if previous is not None else os.environ.pop('HOWHOW_IDLE_TIMEOUT_SECS', None))
-        f = self.use([('Start-Sleep -Seconds 20', '.')])
+        f = self.use([('Start-Sleep -Seconds 20', '.'), (BASE, '.')])
         decide(f, command(f, kind='awaiting_approval'))
-        final = f.client.wait_finished(f.sid)
-        self.assertEqual(final['commands'][0]['state']['outcome']['kind'], 'timed_out')
-        f.requests.clear(); f.scripts = [(BASE, '.')]; f.start()
         record = command(f, 1, 'awaiting_approval')
         f.client.call(f'/api/runs/{f.run}/stop', {})
-        f.client.wait_finished(f.sid)
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['commands'][0]['state']['outcome']['kind'], 'timed_out')
         self.assertEqual(decide(f, record)['state']['outcome']['kind'], 'cancelled')
         self.assertFalse((f.project / 'runs.txt').exists())
+        f.client.call(f'/api/sessions/{f.sid}/runs', {
+            'client_message_id': str(uuid.uuid4()), 'text': 'continue, check it'})
+        f.client.wait_finished(f.sid)
+        self.assertIn('超时） Start-Sleep -Seconds 20', f.requests[-1]['messages'][-1]['content'])
 
 
 if __name__ == '__main__':

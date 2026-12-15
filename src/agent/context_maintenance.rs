@@ -23,7 +23,7 @@ async fn measured_budget(
     Ok(budget)
 }
 struct ContextWork {
-    reduced_outputs: Vec<String>,
+    reductions: Option<context::OutputReductions>,
     summaries: Vec<(context::CompactionSelection, provider::Generation)>,
 }
 
@@ -279,7 +279,7 @@ impl ContextMaintenance<'_> {
         let mut next = source.clone();
         let original_budget = budget.clone();
         let mut work = ContextWork {
-            reduced_outputs: Vec::new(),
+            reductions: None,
             summaries: Vec::new(),
         };
         while budget.input_tokens > budget.hard_input_limit {
@@ -287,17 +287,14 @@ impl ContextMaintenance<'_> {
                 let reduced = self.budget(&next).await?;
                 if reduced.input_tokens < budget.input_tokens {
                     budget = reduced;
-                    work.reduced_outputs
-                        .clone_from(&next.projection.reduced_output_ids);
+                    work.reductions = Some(next.projection.reductions.clone());
                     continue;
                 }
-                next.projection
-                    .reduced_output_ids
-                    .clone_from(if work.reduced_outputs.is_empty() {
-                        &source.projection.reduced_output_ids
-                    } else {
-                        &work.reduced_outputs
-                    });
+                next.projection.reductions.clone_from(
+                    work.reductions
+                        .as_ref()
+                        .unwrap_or(&source.projection.reductions),
+                );
             }
             let selection = self
                 .select(&next, &budget, fixed, latest_user_id, fixed_input_tokens)
@@ -338,17 +335,15 @@ impl ContextMaintenance<'_> {
         handle: &session::SessionHandle,
         work: &ContextWork,
     ) -> anyhow::Result<()> {
-        if work.reduced_outputs.is_empty() && work.summaries.is_empty() {
+        if work.reductions.is_none() && work.summaries.is_empty() {
             return Ok(());
         }
         loop {
             check_cancel(self.cancel).await?;
             let source = handle.owner.lock().await.clone();
             let mut next = source.clone();
-            for id in &work.reduced_outputs {
-                if !next.projection.reduced_output_ids.contains(id) {
-                    next.projection.reduced_output_ids.push(id.clone());
-                }
+            if let Some(reductions) = &work.reductions {
+                next.projection.reductions.clone_from(reductions);
             }
             for (selection, summary) in &work.summaries {
                 context::stage_summary(&mut next, self.run_id, selection, summary)?;

@@ -352,6 +352,18 @@ pub fn prepare(
     let mut matches = Vec::new();
     for (index, replacement) in replacements.iter().enumerate() {
         let old = NormalizedView::for_matching(replacement.old_string.as_bytes())?;
+        let new = NormalizedView::new(replacement.new_string.as_bytes())?;
+        let identical = || {
+            let mut problem = error(
+                ErrorCode::IdenticalReplacement,
+                "old_string 与 new_string 规范化后完全相同。请提供有差异的替换或移除此项，整次编辑未写入。",
+            );
+            problem.replacement_index = Some(index);
+            problem
+        };
+        if old.text == new.text || replacement.old_string == replacement.new_string {
+            return Err(identical());
+        }
         let span = find_unique_match(&view.text, &old.text).map_err(|mut error| {
             error.replacement_index = Some(index);
             for offset in &mut error.candidate_offsets {
@@ -373,23 +385,16 @@ pub fn prepare(
                 matched_span: Some(start..end),
             });
         }
-        let new_bytes = replacement.new_string.as_bytes();
-        let new = if start == 3 && source.starts_with(b"\xef\xbb\xbf") {
-            NormalizedView::for_matching(new_bytes)?
-        } else {
-            NormalizedView::new(new_bytes)?
-        };
-        if old.text == new.text {
-            let mut problem = error(
-                ErrorCode::IdenticalReplacement,
-                "old_string 与 new_string 规范化后完全相同。请提供有差异的替换或移除此项，整次编辑未写入。",
-            );
-            problem.replacement_index = Some(index);
-            return Err(problem);
+        let mut new = new.text;
+        if start == 3 && source.starts_with(b"\xef\xbb\xbf") && new.starts_with('\u{feff}') {
+            new.remove(0);
+            if old.text == new {
+                return Err(identical());
+            }
         }
         let new = match span.kind {
-            EditMatchKind::UniformSpaceIndent { delta } => align_indent(&new.text, delta)?,
-            _ => new.text,
+            EditMatchKind::UniformSpaceIndent { delta } => align_indent(&new, delta)?,
+            _ => new,
         };
         planned.push((
             start,
@@ -461,6 +466,11 @@ mod tests {
         .expect_err("identical normalized replacement");
         assert_eq!(err.code, ErrorCode::IdenticalReplacement);
         assert_eq!(err.replacement_index, Some(1));
+        for old in ["a", "missing"] {
+            let err =
+                prepare(source, &[replacement(old, old)], &[]).expect_err("no-op before matching");
+            assert_eq!(err.code, ErrorCode::IdenticalReplacement);
+        }
     }
 
     #[test]

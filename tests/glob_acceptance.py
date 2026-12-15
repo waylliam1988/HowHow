@@ -94,7 +94,7 @@ def verify_http(fixture):
     assert forwarded['children'].splitlines() == ['src/a.rs', 'src/empty/', 'src/模块 空格/']
     assert 'result_limit' in forwarded['limited'] and '缩小 path 或 pattern' in forwarded['limited']
     assert forwarded['empty'] == '没有匹配的文件或目录'
-    assert json.loads(forwarded['invalid'])['error']['code'] == 'InvalidPattern'
+    assert forwarded['invalid'].startswith('InvalidPattern · ')
     return {'outcome': 'passed', 'tools': list(schemas),
             'results': {identity: {'state': block['state'],
                         'entry_count': len(block['result'].get('entries', [])),

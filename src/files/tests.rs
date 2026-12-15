@@ -4,7 +4,9 @@ use super::*;
 fn oversized_preview_is_bounded_and_grants_no_read_reference() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
-    let path = root.join("big.txt");
+    std::fs::create_dir(root.join("docs"))?;
+    std::fs::write(root.join("docs/AGENTS.md"), "Use UTF-8")?;
+    let path = root.join("docs/big.txt");
     std::fs::write(&path, "中文\r\nsecond\n")?;
     std::fs::OpenOptions::new()
         .write(true)
@@ -15,7 +17,7 @@ fn oversized_preview_is_bounded_and_grants_no_read_reference() -> anyhow::Result
             &root,
             &RunId::new(),
             ToolRequest::ReadFile(ReadRequest {
-                path: "big.txt".into(),
+                path: "docs/big.txt".into(),
                 offset,
                 limit: 1,
             }),
@@ -29,6 +31,12 @@ fn oversized_preview_is_bounded_and_grants_no_read_reference() -> anyhow::Result
     assert_eq!(result.result["truncation"], "large_file");
     assert!(preview(2).is_err());
     assert!(read_bytes(&path).is_err());
+    std::fs::File::create(&path)?.set_len(MAX_FILE_BYTES as u64 + 1)?;
+    let error = preview(1).err().expect("binary preview");
+    assert_eq!(error_result(&error)["error"]["code"], "BinaryFile");
+    assert_eq!(result.metadata.instruction_paths, ["docs/AGENTS.md"]);
+    assert_eq!(result.metadata.instruction_changes.len(), 1);
+    assert!(result.result.get("instructions").is_none());
     Ok(())
 }
 
