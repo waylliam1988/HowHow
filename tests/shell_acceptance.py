@@ -138,6 +138,68 @@ class ShellAcceptance(unittest.TestCase):
         self.assertNotIn('调试脚本', receipts['call-6-1'])
         self.assertIn('调试脚本', receipts['call-6-2'])
 
+    def test_consecutive_colored_failures_deliver_third_hint_and_stop_at_five(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        script = ('$esc = [char]27; [Console]::Out.WriteLine("$esc[31mFAILED$esc[0m test_x.py::a - error"); '
+                  '[Console]::Out.WriteLine("$esc[31m1 failed$esc[0m in 0.1s"); exit 1')
+        f.tool_batches = [[('run', {'command': script})]] * 6
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'allow_commands', 'PUT')
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(len(f.requests), 5)
+        self.assertEqual(len(final['commands']), 5)
+        self.assertIn('\x1b[31mFAILED', final['commands'][0]['output']['tail'])
+        self.assertIn('持续失败 1', f.requests[2]['messages'][-1]['content'])
+        self.assertIn('连续三次', f.requests[3]['messages'][-1]['content'])
+        self.assertTrue(final['runs'][-1]['error'].startswith('RepeatedCommand:'))
+
+    def test_invalid_command_still_stops_after_three_attempts(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        f.tool_batches = [[('run', {'command': ' '})]] * 4
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(len(f.requests), 3)
+        self.assertFalse(final['commands'])
+        self.assertTrue(final['runs'][-1]['error'].startswith('RepeatedToolError:'))
+
+    def test_passed_file_is_not_reported_as_failed(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        paths = ['test_x.py', 'test_y.py']
+        script = ("Write-Output 'test_x.py::example PASSED'; Write-Output 'FAILED test_y.py::other[see test_x.py:10] - error'; "
+                  "Write-Output '1 failed, 1 passed in 0.1s'; exit 1")
+        f.tool_batches = [
+            [('write_file', {'path': path, 'content': 'before'}) for path in paths],
+            [('run', {'command': script})],
+            [('edit', {'path': path, 'old_string': 'before', 'new_string': 'after'}) for path in paths],
+        ]
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'allow_commands', 'PUT')
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['runs'][-1]['state']['outcome'], 'completed')
+        passed, failed = f.requests[-1]['messages'][-2:]
+        self.assertIn('已编辑 test_x.py', passed['content'])
+        self.assertNotIn('验收要求', passed['content'])
+        self.assertIn('刚刚失败的测试文件', failed['content'])
+
+    def test_incomplete_summary_only_warns_about_the_failed_command(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        script = "Write-Output 'FAILED test_x.py::a - error'; Write-Output '2 failed in 0.1s'; exit 1"
+        f.tool_batches = [
+            [('write_file', {'path': 'test_x.py', 'content': 'before'})],
+            [('run', {'command': script})],
+            [('edit', {'path': 'test_x.py', 'old_string': 'before', 'new_string': 'after'})],
+        ]
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'allow_commands', 'PUT')
+        f.start()
+        f.client.wait_finished(f.sid)
+        receipt = f.requests[-1]['messages'][-1]['content']
+        self.assertIn('最近一次命令执行失败', receipt)
+        self.assertNotIn('刚刚失败的测试文件', receipt)
+
     def test_fifth_identical_command_stops_after_saving_receipt(self):
         f = fixture([])
         self.addCleanup(f.close)

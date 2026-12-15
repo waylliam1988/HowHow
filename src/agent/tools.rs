@@ -339,17 +339,29 @@ pub(super) async fn execute_tool_batch(
                     execution.result["read_scope"] = json!({"start_byte":reference.start_byte,
                         "end_byte":reference.end_byte,"complete":reference.complete});
                 }
+                let command = execution.metadata.command_id.as_ref().and_then(|id| {
+                    owner
+                        .commands
+                        .iter()
+                        .rev()
+                        .find(|command| &command.id == id)
+                });
                 let state = if execution
                     .result
                     .get("error")
                     .is_some_and(|error| !error.is_null())
                 {
-                    let failure = format!("{name}\n{arguments}\n{}", execution.result["error"]);
-                    if progress.failure.record(failure.clone()) {
-                        stop = Some(crate::errors::error(
-                            ErrorCode::RepeatedToolError,
-                            format!("相同参数和错误连续三次，停止空转。\n{failure}"),
-                        ));
+                    // Completed commands have their own output-aware repetition guard below.
+                    if command.and_then(CommandRecord::exit_code).is_some() {
+                        progress.failure = FailureStreak::None;
+                    } else {
+                        let failure = format!("{name}\n{arguments}\n{}", execution.result["error"]);
+                        if progress.failure.record(failure.clone()) {
+                            stop = Some(crate::errors::error(
+                                ErrorCode::RepeatedToolError,
+                                format!("相同参数和错误连续三次，停止空转。\n{failure}"),
+                            ));
+                        }
                     }
                     session::ToolState::Error
                 } else {
@@ -383,13 +395,7 @@ pub(super) async fn execute_tool_batch(
                         .observe_edit(&mut execution.result, edit_intent)
                         .err());
                 }
-                if let Some(id) = &execution.metadata.command_id
-                    && let Some(command) = owner
-                        .commands
-                        .iter()
-                        .rev()
-                        .find(|command| &command.id == id)
-                {
+                if let Some(command) = command {
                     let count = progress.observe_command(command);
                     if let Some(hint) = super::feedback::command_hint(command, &owner.commands) {
                         execution.result["command_hint"] = json!(hint);

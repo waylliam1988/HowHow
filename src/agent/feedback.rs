@@ -54,8 +54,15 @@ fn shell_hint(command: &str, output: &str) -> Option<&'static str> {
     None
 }
 
+fn strip_colors(output: &str) -> std::borrow::Cow<'_, str> {
+    static COLORS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;:]*m").expect("ANSI colors"));
+    COLORS.replace_all(output, "")
+}
+
 // Require a complete failure list confirmed by the runner's own summary.
-fn failed_tests(output: &str) -> Option<BTreeSet<&str>> {
+fn failed_tests(output: &str) -> Option<BTreeSet<String>> {
+    let output = strip_colors(output);
     let mut lines = output.lines().rev().filter(|line| !line.trim().is_empty());
     let summary = lines
         .find(|line| !line.starts_with("error: test failed,"))?
@@ -77,7 +84,7 @@ fn failed_tests(output: &str) -> Option<BTreeSet<&str>> {
             if line.trim() == "failures:" {
                 break;
             }
-            names.insert(line.strip_prefix("    ")?);
+            names.insert(line.strip_prefix("    ")?.to_owned());
         }
         names
     } else {
@@ -85,12 +92,13 @@ fn failed_tests(output: &str) -> Option<BTreeSet<&str>> {
             .filter_map(|line| line.strip_prefix("FAILED "))
             .map(|s| s.split_once(" - ").map_or(s, |(name, _)| name))
             .filter(|name| name.contains("::") && !name.ends_with("..."))
+            .map(str::to_owned)
             .collect()
     };
     (count > 0 && names.len() == count).then_some(names)
 }
 
-fn failures(record: &CommandRecord) -> Option<BTreeSet<&str>> {
+fn failures(record: &CommandRecord) -> Option<BTreeSet<String>> {
     if record.exit_code()? == 0 || record.output.encoding_loss || record.output.truncated {
         return None;
     }
@@ -125,23 +133,20 @@ pub(super) fn command_hint(current: &CommandRecord, commands: &[CommandRecord]) 
         .or_else(|| shell_hint(&current.binding.command, &current.output.tail).map(str::to_owned))
 }
 
-fn mentions_test(output: &str, relative: &str, absolute: &Path) -> bool {
-    static COLORS: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*m").expect("ANSI colors"));
-    let normalize = |text: &str| {
-        let text = text.replace('\\', "/");
-        if cfg!(windows) {
-            text.to_lowercase()
-        } else {
-            text
-        }
-    };
-    let output = normalize(&COLORS.replace_all(output, ""));
-    let absolute = normalize(&crate::terminal::console_path(absolute).to_string_lossy());
-    let relative = normalize(relative);
+fn normalize_path(text: &str) -> String {
+    let text = text.replace('\\', "/");
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+fn mentions_test(output: &str, paths: &[String]) -> bool {
+    let output = normalize_path(&strip_colors(output));
     let matches = |field: &str| {
         let path = field.trim_start_matches("./");
-        [&relative, &absolute].iter().any(|candidate| {
+        paths.iter().any(|candidate| {
             path.strip_prefix(candidate.as_str())
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', ',']))
         })
@@ -208,11 +213,24 @@ pub(super) fn edit_hint(session: &Session, run: &RunId, result: &Value) -> Optio
                 || test.contains(".test.")
                 || path.starts_with("tests/")
                 || path.contains("/tests/");
-            (looks_test
-                && mentions_test(&command.output.tail, relative, &session.project.join(path)))
-            .then_some(
-                "本次修改涉及刚刚失败的测试文件。请核对原验收要求，并说明测试条件为何需要修改。",
-            )
+            if !looks_test {
+                return None;
+            }
+            let absolute = crate::terminal::console_path(&session.project.join(path));
+            let paths = [
+                normalize_path(relative),
+                normalize_path(&absolute.to_string_lossy()),
+            ];
+            if let Some(names) = failures(command) {
+                return names.iter().filter_map(|name| name.split_once("::")).any(|(file, _)| {
+                    let file = normalize_path(file);
+                    paths.iter().any(|path| file.trim_start_matches("./") == path)
+                }).then_some(
+                    "本次修改涉及刚刚失败的测试文件。请核对原验收要求，并说明测试条件为何需要修改。",
+                );
+            }
+            mentions_test(&command.output.tail, &paths)
+                .then_some("最近一次命令执行失败，本次修改涉及测试文件，请核对原验收要求。")
         }
         _ => None,
     }
@@ -225,13 +243,13 @@ mod tests {
     fn test_summaries_require_complete_names() {
         assert_eq!(
             failed_tests("FAILED tests/test_x.py::a - error\n=== 1 failed, 1 passed in 1.23s ==="),
-            Some(BTreeSet::from(["tests/test_x.py::a"]))
+            Some(BTreeSet::from(["tests/test_x.py::a".into()]))
         );
         assert_eq!(
             failed_tests(
                 "failures:\n    x::a\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\nerror: test failed, to rerun pass --lib"
             ),
-            Some(BTreeSet::from(["x::a"]))
+            Some(BTreeSet::from(["x::a".into()]))
         );
         assert_eq!(
             failed_tests("FAILED tests/a.py::test_b\n2 failed in 0.1s"),
@@ -243,6 +261,22 @@ mod tests {
         );
         assert_eq!(failed_tests("1 failed in run"), None);
     }
+    #[test]
+    fn colors_do_not_change_failure_names_or_counts() {
+        assert_eq!(
+            failed_tests(
+                "\x1b[31mFAILED\x1b[0m tests/test_x.py::\x1b[1ma\x1b[0m - error\n\x1b[31m1 failed\x1b[0m in 0.1s"
+            ),
+            Some(BTreeSet::from(["tests/test_x.py::a".into()]))
+        );
+        assert_eq!(
+            failed_tests(
+                "failures:\n    \x1b[31mx::a\x1b[0m\n\ntest result: \x1b[31mFAILED\x1b[0m. 0 passed; 1 failed; 0 ignored"
+            ),
+            Some(BTreeSet::from(["x::a".into()]))
+        );
+    }
+
     #[test]
     fn shell_hint_requires_evidence_of_a_split_path() {
         let valid = r"C:\venv\Scripts\python tests/test_x.py";
@@ -293,13 +327,11 @@ mod tests {
     }
     #[test]
     fn paths_in_tracebacks_and_colored_pytest_output() {
-        let matches = |text| {
-            mentions_test(
-                text,
-                "tests/test_x.py",
-                Path::new("D:/my project/tests/test_x.py"),
-            )
-        };
+        let paths = [
+            normalize_path("tests/test_x.py"),
+            normalize_path("D:/my project/tests/test_x.py"),
+        ];
+        let matches = |text| mentions_test(text, &paths);
         assert!(matches("\x1b[31mFAILED ./tests/test_x.py\x1b[0m::a"));
         assert!(matches(r#"File "D:\my project\tests\test_x.py", line 10"#));
         assert!(matches(r#"can't open "D:/my project/tests/test_x.py""#));
