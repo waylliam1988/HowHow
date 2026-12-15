@@ -504,6 +504,25 @@ fn recovery_survives_blank_errors_and_english_punctuation() {
 }
 
 #[test]
+fn merging_reductions_keeps_existing_order_and_stale_reads_on_retry() {
+    let mut current = OutputReductions {
+        reduced_output_ids: vec!["shared".into(), "recent".into()],
+        stale_read_ids: ["recent".into()].into(),
+    };
+    let incoming = OutputReductions {
+        reduced_output_ids: vec!["shared".into(), "extra".into()],
+        stale_read_ids: ["shared".into()].into(),
+    };
+    current.merge(&incoming);
+    current.merge(&incoming);
+    assert_eq!(current.reduced_output_ids, ["shared", "recent", "extra"]);
+    assert_eq!(
+        current.stale_read_ids,
+        ["recent".into(), "shared".into()].into()
+    );
+}
+
+#[test]
 fn previously_reduced_reads_become_stale_only_during_maintenance() -> anyhow::Result<()> {
     let (mut data, run, _) = fixture();
     data.projection = serde_json::from_value(json!({"reduced_output_ids":["output-0"]}))?;

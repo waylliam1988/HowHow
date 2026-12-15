@@ -27,8 +27,8 @@ fn looks_binary(text: &str) -> bool {
 
 pub(super) fn render(name: &str, state: &ToolState, result: &Value) -> Option<String> {
     if name == "run"
-        && result["state"].is_object()
         && matches!(state, ToolState::Ok | ToolState::Error)
+        && (result["error"].is_null() || result["error"]["code"] == "CommandFailed")
     {
         return run(result);
     }
@@ -45,7 +45,14 @@ pub(super) fn render(name: &str, state: &ToolState, result: &Value) -> Option<St
 
 fn diagnostic(error: &Value) -> Option<String> {
     let code = error["code"].as_str()?;
-    let mut text = format!("{code} · {}", error["message"].as_str()?);
+    let message = error["message"].as_str()?;
+    let mut text = format!("{code} · {message}");
+    if let Some(details) = error["details"].as_str().map(str::trim)
+        && !details.is_empty()
+        && details != message.trim()
+    {
+        let _ = write!(text, "\n详细原因 {details}");
+    }
     if let Some(index) = error["replacement_index"].as_u64() {
         let _ = write!(text, "\n第 {} 项替换（索引 {index}）", index + 1);
     }
@@ -91,9 +98,7 @@ fn diagnostic(error: &Value) -> Option<String> {
 
 fn run(result: &Value) -> Option<String> {
     let state = &result["state"];
-    if state["kind"] != "finished"
-        || (!result["error"].is_null() && result["error"]["code"] != "CommandFailed")
-    {
+    if state["kind"] != "finished" {
         return None;
     }
     let outcome = &state["outcome"];
@@ -333,6 +338,36 @@ fn read_output(result: &Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn diagnostics_preserve_distinct_error_details() {
+        let mut result = json!({"error":{"code":"ToolError","message":"read failed",
+            "details":"read failed: permission denied"}});
+        let text = render("read_file", &ToolState::Error, &result).expect("error receipt");
+        assert!(text.contains("read failed: permission denied"));
+        for details in ["", "read failed", "  read failed  "] {
+            result["error"]["details"] = json!(details);
+            assert_eq!(
+                render("read_file", &ToolState::Error, &result).as_deref(),
+                Some("ToolError · read failed")
+            );
+        }
+    }
+
+    #[test]
+    fn run_validation_errors_use_text_with_or_without_state() {
+        for code in ["InvalidCommand", "InvalidCwd", "OutsideProject", "ReadOnly"] {
+            let mut result = json!({"error":{"code":code,"message":"invalid arguments"}});
+            let expected = format!("{code} · invalid arguments");
+            for state in [Value::Null, json!({"kind":"finished"})] {
+                result["state"] = state;
+                assert_eq!(
+                    render("run", &ToolState::Error, &result).as_deref(),
+                    Some(expected.as_str())
+                );
+            }
+        }
+    }
 
     #[test]
     fn command_outcomes_keep_silent_exits_and_only_link_to_retained_logs() {

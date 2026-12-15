@@ -35,6 +35,7 @@ fn shell_hint(command: &str, output: &str) -> Option<&'static str> {
                 if next.starts_with(['-', '"', '\''])
                     || first.to_ascii_lowercase().ends_with(".ps1")
                     || first.to_ascii_lowercase().ends_with(".exe")
+                    || !output.contains(first)
                 {
                     continue;
                 }
@@ -127,27 +128,27 @@ pub(super) fn command_hint(current: &CommandRecord, commands: &[CommandRecord]) 
 fn mentions_test(output: &str, relative: &str, absolute: &Path) -> bool {
     static COLORS: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;]*m").expect("ANSI colors"));
-    let output = COLORS.replace_all(output, "").replace('\\', "/");
-    let absolute = crate::terminal::console_path(absolute)
-        .to_string_lossy()
-        .replace('\\', "/");
-    let relative = relative.replace('\\', "/");
-    output.lines().any(|line| {
-        line.split(['"', '\'']).enumerate().any(|(i, chunk)| {
-            let matches = |field: &str| {
-                let path = field.trim_start_matches("./");
-                [&relative, &absolute].iter().any(|candidate| {
-                    path.strip_prefix(candidate.as_str())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', ',']))
-                })
-            };
-            if i % 2 == 1 {
-                matches(chunk)
-            } else {
-                chunk.split_whitespace().any(matches)
-            }
+    let normalize = |text: &str| {
+        let text = text.replace('\\', "/");
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    let output = normalize(&COLORS.replace_all(output, ""));
+    let absolute = normalize(&crate::terminal::console_path(absolute).to_string_lossy());
+    let relative = normalize(relative);
+    let matches = |field: &str| {
+        let path = field.trim_start_matches("./");
+        [&relative, &absolute].iter().any(|candidate| {
+            path.strip_prefix(candidate.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', ',']))
         })
-    })
+    };
+    output
+        .split(['"', '\'', '\r', '\n'])
+        .any(|chunk| matches(chunk) || chunk.split_whitespace().any(matches))
 }
 
 fn script_group(path: &str) -> Option<(&Path, &str, &str)> {
@@ -243,6 +244,20 @@ mod tests {
         assert_eq!(failed_tests("1 failed in run"), None);
     }
     #[test]
+    fn shell_hint_requires_evidence_of_a_split_path() {
+        let valid = r"C:\venv\Scripts\python tests/test_x.py";
+        assert!(shell_hint(valid, "ParserError: invalid CSV").is_none());
+        assert!(shell_hint(valid, "foo is not recognized").is_none());
+        assert!(
+            shell_hint(
+                "C:/Program Files/python.EXE -m pytest",
+                "The term 'C:/Program' is not recognized"
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn hints_distinguish_valid_shell_and_numbered_scripts() {
         assert!(shell_hint("ls -la .", "").is_some());
         assert!(
@@ -255,7 +270,7 @@ mod tests {
         assert!(
             shell_hint(
                 "C:/Program Files/python.EXE -m pytest",
-                "CommandNotFoundException"
+                "CommandNotFoundException: C:/Program"
             )
             .is_some()
         );
@@ -287,6 +302,12 @@ mod tests {
         };
         assert!(matches("\x1b[31mFAILED ./tests/test_x.py\x1b[0m::a"));
         assert!(matches(r#"File "D:\my project\tests\test_x.py", line 10"#));
+        assert!(matches(r#"can't open "D:/my project/tests/test_x.py""#));
+        assert!(matches("don't fail: tests/test_x.py:10"));
+        assert_eq!(
+            matches(r#"File "d:/MY project/tests/test_x.py", line 10"#),
+            cfg!(windows)
+        );
         assert!(!matches("FAILED other/tests/test_x.py::a"));
         assert!(!matches("tests/test_x.py.bak"));
     }

@@ -63,6 +63,18 @@ pub struct OutputReductions {
     pub stale_read_ids: std::collections::BTreeSet<String>,
 }
 
+impl OutputReductions {
+    pub(crate) fn merge(&mut self, incoming: &Self) {
+        for id in &incoming.reduced_output_ids {
+            if !self.reduced_output_ids.contains(id) {
+                self.reduced_output_ids.push(id.clone());
+            }
+        }
+        self.stale_read_ids
+            .extend(incoming.stale_read_ids.iter().cloned());
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextProjection {
     #[serde(flatten)]
