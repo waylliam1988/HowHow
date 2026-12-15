@@ -40,10 +40,11 @@ struct Terminal {
     pid: u32,
     agent: std::sync::atomic::AtomicBool,
     input_owner: Mutex<Option<InputOwner>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
     state: Mutex<TerminalState>,
     output: Mutex<Output>,
+    reader_done: tokio::sync::watch::Receiver<bool>,
     #[cfg(windows)]
     tree: crate::managed_process::ProcessTree,
 }
@@ -317,6 +318,7 @@ async fn launch(
             let _ = child.kill();
             return Err(error.into());
         }
+        let (reader_done_tx, reader_done) = tokio::sync::watch::channel(false);
         let terminal = Arc::new(Terminal {
             id: uuid::Uuid::new_v4().to_string(),
             session,
@@ -327,8 +329,8 @@ async fn launch(
                 client,
                 seen: Instant::now(),
             })),
-            master: Mutex::new(pair.master),
-            writer: Mutex::new(writer),
+            master: Mutex::new(Some(pair.master)),
+            writer: Mutex::new(Some(writer)),
             state: Mutex::new(TerminalState::Running),
             output: Mutex::new(Output {
                 digest: Sha256::new(),
@@ -336,6 +338,7 @@ async fn launch(
                 data: VecDeque::new(),
                 head: Vec::new(),
             }),
+            reader_done,
             #[cfg(windows)]
             tree,
         });
@@ -349,7 +352,9 @@ async fn launch(
                     Ok(count) => {
                         let mut chunk = &buffer[..count];
                         if initial_cursor_query && let Some(rest) = chunk.strip_prefix(b"\x1b[6n") {
-                            if let Ok(mut writer) = output.writer.lock() {
+                            if let Ok(mut writer) = output.writer.lock()
+                                && let Some(writer) = writer.as_mut()
+                            {
                                 let _ = writer.write_all(b"\x1b[1;1R");
                                 let _ = writer.flush();
                             }
@@ -389,6 +394,7 @@ async fn launch(
                     }
                 }
             }
+            let _ = reader_done_tx.send(true);
         });
         let status = terminal.clone();
         std::thread::spawn(move || {
@@ -557,6 +563,9 @@ async fn input(
             .writer
             .lock()
             .map_err(|_| crate::errors::error(ErrorCode::TerminalInput, "输入暂不可用"))?;
+        let writer = writer.as_mut().ok_or_else(|| {
+            crate::errors::error(ErrorCode::TerminalInput, "终端已关闭，无法输入")
+        })?;
         writer.write_all(request.data.as_bytes())?;
         writer.flush()?;
         Ok(())
@@ -592,16 +601,18 @@ async fn resize(
             ErrorCode::TerminalInputOwned,
             "另一个窗口正在输入，请先接管输入。",
         )?;
-        terminal
+        let master = terminal
             .master
             .lock()
-            .map_err(|_| crate::errors::error(ErrorCode::TerminalSize, "终端暂不可用"))?
-            .resize(PtySize {
+            .map_err(|_| crate::errors::error(ErrorCode::TerminalSize, "终端暂不可用"))?;
+        if let Some(master) = master.as_ref() {
+            master.resize(PtySize {
                 cols: size.cols,
                 rows: size.rows,
                 pixel_width: 0,
                 pixel_height: 0,
             })?;
+        }
         Ok(())
     })
     .await??;
@@ -691,8 +702,30 @@ pub async fn run_agent(
             break outcome;
         }
     };
+    if matches!(outcome, ProcessOutcome::Cancelled)
+        && let Ok(mut state) = terminal.state.lock()
+        && matches!(*state, TerminalState::Running)
+    {
+        *state = TerminalState::Closing;
+    }
     #[cfg(windows)]
     terminal.tree.stop_and_wait().await?;
+    // Close the PTY handles to trigger EOF on ConPTY, then wait briefly for the reader thread to drain.
+    let closer = terminal.clone();
+    let close_pty = tokio::task::spawn_blocking(move || {
+        if let Ok(mut writer) = closer.writer.lock() {
+            writer.take();
+        }
+        if let Ok(mut master) = closer.master.lock() {
+            master.take();
+        }
+    });
+    let _ = tokio::time::timeout(Duration::from_millis(500), async {
+        let _ = close_pty.await;
+        let mut reader_done = terminal.reader_done.clone();
+        let _ = reader_done.wait_for(|done| *done).await;
+    })
+    .await;
     let output = {
         let output = terminal
             .output

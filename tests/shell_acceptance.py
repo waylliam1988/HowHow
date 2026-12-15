@@ -419,6 +419,18 @@ class ShellAcceptance(unittest.TestCase):
         self.assertIn('terminal-head', wire)
         self.assertIn('terminal-tail', wire)
 
+    def test_interactive_exit_drains_final_output_without_sleep(self):
+        f = fixture([("1..200 | ForEach-Object { Write-Output \"line-$_\" }\n"
+                      "Write-Output 'FINAL-INTERACTIVE-MARKER'\nexit 0", '.')])
+        self.addCleanup(f.close)
+        f.interactive = True
+        f.start()
+        decide(f, command(f, kind='awaiting_approval'))
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['runs'][-1]['state']['outcome'], 'completed', final['runs'][-1]['error'])
+        self.assertEqual(final['commands'][0]['state']['outcome']['code'], 0)
+        self.assertIn('FINAL-INTERACTIVE-MARKER', final['commands'][0]['output']['tail'])
+
     def test_stop_waits_for_children_and_grandchildren_and_preserves_steering(self):
         f = self.use([(heartbeat_script(), '.')])
         record = command(f, kind='awaiting_approval')

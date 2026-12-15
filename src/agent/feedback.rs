@@ -60,8 +60,20 @@ fn strip_colors(output: &str) -> std::borrow::Cow<'_, str> {
     COLORS.replace_all(output, "")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestRunner {
+    Cargo,
+    Pytest,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FailedTests {
+    runner: TestRunner,
+    names: BTreeSet<String>,
+}
+
 // Require a complete failure list confirmed by the runner's own summary.
-fn failed_tests(output: &str) -> Option<BTreeSet<String>> {
+fn failed_tests(output: &str) -> Option<FailedTests> {
     let output = strip_colors(output);
     let mut lines = output.lines().rev().filter(|line| !line.trim().is_empty());
     let summary = lines
@@ -95,10 +107,15 @@ fn failed_tests(output: &str) -> Option<BTreeSet<String>> {
             .map(str::to_owned)
             .collect()
     };
-    (count > 0 && names.len() == count).then_some(names)
+    let runner = if cargo {
+        TestRunner::Cargo
+    } else {
+        TestRunner::Pytest
+    };
+    (count > 0 && names.len() == count).then_some(FailedTests { runner, names })
 }
 
-fn failures(record: &CommandRecord) -> Option<BTreeSet<String>> {
+fn failures(record: &CommandRecord) -> Option<FailedTests> {
     if record.exit_code()? == 0 || record.output.encoding_loss || record.output.truncated {
         return None;
     }
@@ -112,11 +129,14 @@ fn test_delta(current: &CommandRecord, history: &[CommandRecord]) -> Option<Stri
         .filter(|old| old.run_id == current.run_id && old.binding == current.binding);
     let now = failures(current)?;
     let last = failures(previous.next()?)?;
+    if now.runner != last.runner {
+        return None;
+    }
     let mut note = format!(
         "与上次同一命令相比，新增失败 {}，不再列为失败 {}，持续失败 {}。",
-        now.difference(&last).count(),
-        last.difference(&now).count(),
-        last.intersection(&now).count()
+        now.names.difference(&last.names).count(),
+        last.names.difference(&now.names).count(),
+        last.names.intersection(&now.names).count()
     );
     if now == last && previous.next().and_then(failures).as_ref() == Some(&now) {
         note.push_str("连续三次失败用例相同，请检查当前假设并定位首个失败原因。");
@@ -221,13 +241,20 @@ pub(super) fn edit_hint(session: &Session, run: &RunId, result: &Value) -> Optio
                 normalize_path(relative),
                 normalize_path(&absolute.to_string_lossy()),
             ];
-            if let Some(names) = failures(command) {
-                return names.iter().filter_map(|name| name.split_once("::")).any(|(file, _)| {
-                    let file = normalize_path(file);
-                    paths.iter().any(|path| file.trim_start_matches("./") == path)
-                }).then_some(
-                    "本次修改涉及刚刚失败的测试文件。请核对原验收要求，并说明测试条件为何需要修改。",
-                );
+            if let Some(failed) = failures(command)
+                && failed.runner == TestRunner::Pytest
+            {
+                return failed
+                    .names
+                    .iter()
+                    .filter_map(|name| name.split_once("::"))
+                    .any(|(file, _)| {
+                        let file = normalize_path(file);
+                        paths.iter().any(|path| file.trim_start_matches("./") == path)
+                    })
+                    .then_some(
+                        "本次修改涉及刚刚失败的测试文件。请核对原验收要求，并说明测试条件为何需要修改。",
+                    );
             }
             mentions_test(&command.output.tail, &paths)
                 .then_some("最近一次命令执行失败，本次修改涉及测试文件，请核对原验收要求。")
@@ -243,13 +270,19 @@ mod tests {
     fn test_summaries_require_complete_names() {
         assert_eq!(
             failed_tests("FAILED tests/test_x.py::a - error\n=== 1 failed, 1 passed in 1.23s ==="),
-            Some(BTreeSet::from(["tests/test_x.py::a".into()]))
+            Some(FailedTests {
+                runner: TestRunner::Pytest,
+                names: BTreeSet::from(["tests/test_x.py::a".into()]),
+            })
         );
         assert_eq!(
             failed_tests(
                 "failures:\n    x::a\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\nerror: test failed, to rerun pass --lib"
             ),
-            Some(BTreeSet::from(["x::a".into()]))
+            Some(FailedTests {
+                runner: TestRunner::Cargo,
+                names: BTreeSet::from(["x::a".into()]),
+            })
         );
         assert_eq!(
             failed_tests("FAILED tests/a.py::test_b\n2 failed in 0.1s"),
@@ -267,13 +300,76 @@ mod tests {
             failed_tests(
                 "\x1b[31mFAILED\x1b[0m tests/test_x.py::\x1b[1ma\x1b[0m - error\n\x1b[31m1 failed\x1b[0m in 0.1s"
             ),
-            Some(BTreeSet::from(["tests/test_x.py::a".into()]))
+            Some(FailedTests {
+                runner: TestRunner::Pytest,
+                names: BTreeSet::from(["tests/test_x.py::a".into()]),
+            })
         );
         assert_eq!(
             failed_tests(
                 "failures:\n    \x1b[31mx::a\x1b[0m\n\ntest result: \x1b[31mFAILED\x1b[0m. 0 passed; 1 failed; 0 ignored"
             ),
-            Some(BTreeSet::from(["x::a".into()]))
+            Some(FailedTests {
+                runner: TestRunner::Cargo,
+                names: BTreeSet::from(["x::a".into()]),
+            })
+        );
+    }
+
+    #[test]
+    fn cargo_test_failure_still_reminds_on_panicking_test_file_edit() {
+        use crate::approval::{
+            CommandBinding, CommandId, CommandMode, CommandOutcome, CommandState, OutputProgress,
+        };
+        use crate::shell::ShellSpec;
+        use serde_json::json;
+        use std::path::PathBuf;
+
+        let project = PathBuf::from(r"D:\demo");
+        let run_id = RunId::new();
+        let mut session = Session::new(project.clone());
+        session.commands.push(CommandRecord {
+            id: CommandId::new(),
+            run_id: run_id.clone(),
+            call_id: "call-1".into(),
+            output_id: "out-1".into(),
+            binding: CommandBinding {
+                project,
+                session_id: session.id.clone(),
+                command: "cargo test".into(),
+                cwd: session.project.clone(),
+                shell: ShellSpec {
+                    executable: PathBuf::from("pwsh.exe"),
+                    version: "7".into(),
+                },
+                mode: CommandMode::Noninteractive,
+            },
+            state: CommandState::Finished {
+                outcome: CommandOutcome::Exited { code: Some(101) },
+            },
+            decision: None,
+            permission_source: None,
+            output: OutputProgress {
+                tail: "thread 'x::a' panicked at tests/foo_test.rs:12:5:\nassertion failed\n\nfailures:\n    x::a\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\nerror: test failed, to rerun pass --test foo_test".into(),
+                ..OutputProgress::default()
+            },
+            terminal_id: None,
+        });
+        assert_eq!(
+            edit_hint(
+                &session,
+                &run_id,
+                &json!({"status":"modified","path":"tests/foo_test.rs"})
+            ),
+            Some("最近一次命令执行失败，本次修改涉及测试文件，请核对原验收要求。")
+        );
+        assert_eq!(
+            edit_hint(
+                &session,
+                &run_id,
+                &json!({"status":"modified","path":"tests/other_test.rs"})
+            ),
+            None
         );
     }
 
