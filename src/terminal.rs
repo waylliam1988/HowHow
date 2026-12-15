@@ -10,6 +10,7 @@ use base64::Engine;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
@@ -27,6 +28,7 @@ enum TerminalState {
     Closing,
 }
 struct Output {
+    digest: Sha256,
     start: u64,
     data: VecDeque<u8>,
     head: Vec<u8>,
@@ -329,6 +331,7 @@ async fn launch(
             writer: Mutex::new(writer),
             state: Mutex::new(TerminalState::Running),
             output: Mutex::new(Output {
+                digest: Sha256::new(),
                 start: 0,
                 data: VecDeque::new(),
                 head: Vec::new(),
@@ -354,6 +357,9 @@ async fn launch(
                         }
                         initial_cursor_query = false;
                         if let Ok(mut target) = output.output.lock() {
+                            if agent {
+                                target.digest.update(chunk);
+                            }
                             target.data.extend(chunk);
                             if target.data.len() > 1024 * 1024 {
                                 if agent && target.start == 0 {
@@ -710,6 +716,7 @@ pub async fn run_agent(
         };
         (
             OutputProgress {
+                sha256: Some(output.digest.clone().finalize().into()),
                 received_bytes: output.start + bytes.len() as u64,
                 saved_bytes: text.len() as u64,
                 tail: text[start..].to_owned(),

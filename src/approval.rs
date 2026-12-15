@@ -66,6 +66,9 @@ pub enum CommandState {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputProgress {
+    // Used only by the current run's repetition guard after output collection finishes.
+    #[serde(skip)]
+    pub(crate) sha256: Option<[u8; 32]>,
     pub received_bytes: u64,
     pub saved_bytes: u64,
     pub tail: String,

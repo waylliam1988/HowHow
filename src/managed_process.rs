@@ -3,6 +3,7 @@ use crate::errors::ErrorCode;
 
 use crate::approval::OutputProgress;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -243,8 +244,11 @@ async fn append_log(
     log: &mut tokio::fs::File,
     progress: &mut OutputProgress,
     head: &mut String,
+    digest: &mut Sha256,
     chunk: Chunk,
 ) -> anyhow::Result<()> {
+    // Include the merged output in log order, even after the saved prefix is full.
+    digest.update(chunk.text.as_bytes());
     if progress.saved_bytes == head.len() as u64 && head.len() < PREVIEW_HEAD_BYTES {
         // Once a scalar crosses the limit, retain a contiguous prefix.
         let end = chunk
@@ -339,6 +343,7 @@ pub async fn run(
     let mut next_check = next_deadline(now, poll_interval);
     let mut progress = OutputProgress::default();
     let mut head = String::new();
+    let mut digest = Sha256::new();
     let mut next_publish = now;
     let settled = async {
         let outcome = loop {
@@ -380,7 +385,7 @@ pub async fn run(
                 status = child.wait() => break ProcessOutcome::Exited { code: status?.code() },
                 Some(chunk) = chunks.recv() => {
                     let has_output = chunk.source_bytes > 0;
-                    append_log(&mut log, &mut progress, &mut head, chunk).await?;
+                    append_log(&mut log, &mut progress, &mut head, &mut digest, chunk).await?;
                     let now = Instant::now();
                     if has_output && idle_timeout.is_some() {
                         last_active = now;
@@ -400,7 +405,8 @@ pub async fn run(
     tree.stop_and_wait().await?;
     let _ = child.wait().await?;
     while let Some(chunk) = chunks.recv().await {
-        if let Err(error) = append_log(&mut log, &mut progress, &mut head, chunk).await {
+        if let Err(error) = append_log(&mut log, &mut progress, &mut head, &mut digest, chunk).await
+        {
             stdout_task.abort();
             stderr_task.abort();
             return Err(error);
@@ -409,6 +415,9 @@ pub async fn run(
     stdout_task.await??;
     stderr_task.await??;
     log.flush().await?;
+    if !progress.encoding_loss {
+        progress.sha256 = Some(digest.finalize().into());
+    }
     // The field is the actual readable log length, including at a multibyte cap boundary.
     progress.saved_bytes = log.metadata().await?.len();
     if progress.truncated || progress.saved_bytes > progress.tail.len() as u64 {
@@ -829,6 +838,14 @@ mod tests {
         assert!(result.output.received_bytes > MAX_LOG_BYTES as u64);
         assert!(result.output.saved_bytes <= MAX_LOG_BYTES as u64);
         assert!(result.output.tail.ends_with("最终尾部"));
+        let mut expected = Sha256::new();
+        expected.update([b'x'; 2047]);
+        expected.update("中文");
+        for _ in 0..9 * 1024 {
+            expected.update([b'y'; 1024]);
+        }
+        expected.update("最终尾部");
+        assert_eq!(result.output.sha256, Some(expected.finalize().into()));
         assert_eq!(
             result.output.preview_head.as_deref(),
             Some("x".repeat(2047).as_str())

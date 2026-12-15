@@ -84,7 +84,7 @@ struct CommandObservation {
     cwd: PathBuf,
     mode: CommandMode,
     code: Option<i32>,
-    output: String,
+    output_sha256: [u8; 32],
 }
 
 #[derive(Default)]
@@ -147,13 +147,9 @@ impl ToolProgress {
         else {
             return 0;
         };
-        let output = &record.output;
-        if output.truncated
-            || output.encoding_loss
-            || output.saved_bytes != output.tail.len() as u64
-        {
+        let Some(output_sha256) = record.output.sha256 else {
             return 0;
-        }
+        };
         let count = self
             .commands
             .entry(CommandObservation {
@@ -161,7 +157,7 @@ impl ToolProgress {
                 cwd: record.binding.cwd.clone(),
                 mode: record.binding.mode,
                 code,
-                output: output.tail.clone(),
+                output_sha256,
             })
             .or_default();
         *count += 1;

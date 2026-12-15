@@ -154,6 +154,36 @@ class ShellAcceptance(unittest.TestCase):
         self.assertIn('连续三次', f.requests[3]['messages'][-1]['content'])
         self.assertTrue(final['runs'][-1]['error'].startswith('RepeatedCommand:'))
 
+    def test_long_identical_failures_stop_at_five(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        script = ("Write-Output ('x' * 9000); Write-Output 'FAILED test_x.py::a - error'; "
+                  "Write-Output '1 failed in 0.1s'; exit 1")
+        f.tool_batches = [[('run', {'command': script})]] * 6
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'allow_commands', 'PUT')
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['commands'][0]['output']['saved_bytes'], 9049)
+        self.assertIn('连续三次', f.requests[3]['messages'][-1]['content'])
+        self.assertEqual(len(final['commands']), 5)
+        self.assertTrue(final['runs'][-1]['error'].startswith('RepeatedCommand:'))
+
+    def test_changing_only_the_middle_of_long_output_is_progress(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        script = "Write-Output (('x' * 3000) + [guid]::NewGuid().ToString() + ('y' * 9000)); exit 1"
+        f.tool_batches = [[('run', {'command': script})]] * 6
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'allow_commands', 'PUT')
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual({c['output']['saved_bytes'] for c in final['commands']}, {12038})
+        self.assertEqual(final['runs'][-1]['state']['outcome'], 'completed', final['runs'][-1]['error'])
+        self.assertEqual(len(final['commands']), 6)
+        self.assertEqual(len({c['output']['tail'] for c in final['commands']}), 1)
+        self.assertEqual(len({c['output']['preview_head'] for c in final['commands']}), 1)
+        self.assertFalse(any('repeat_notice' in b['result'] for m in final['messages']
+                             for b in m['blocks'] if b['kind'] == 'tool'))
+
     def test_invalid_command_still_stops_after_three_attempts(self):
         f = fixture([])
         self.addCleanup(f.close)
