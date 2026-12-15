@@ -19,11 +19,11 @@ pub(super) enum CandidateKind {
     Either,
 }
 
-pub(super) fn model_read_bytes(
+pub(super) fn model_read_target(
     root: &Path,
     relative: &str,
     data_dir: Option<&ProtectedDataDir>,
-) -> anyhow::Result<Vec<u8>> {
+) -> anyhow::Result<(std::path::PathBuf, fs::Metadata)> {
     let path = resolve_project_tool_path(root, relative, data_dir)?;
     let describe = |error| missing_io(root, relative, CandidateKind::File, "文件不存在", error);
     let metadata = fs::metadata(&path).map_err(describe)?;
@@ -36,20 +36,7 @@ pub(super) fn model_read_bytes(
         }
         .into());
     }
-    sandbox::read_bytes_with_metadata(&path, &metadata).map_err(|error| {
-        if let Some(io) = error.downcast_ref::<io::Error>()
-            && io.kind() == io::ErrorKind::NotFound
-        {
-            return missing_path(
-                root,
-                relative,
-                CandidateKind::File,
-                ErrorCode::NotFound,
-                "文件不存在",
-            );
-        }
-        error
-    })
+    Ok((path, metadata))
 }
 
 pub(super) fn missing_io(

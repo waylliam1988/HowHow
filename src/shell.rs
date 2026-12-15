@@ -206,6 +206,45 @@ async fn wait_decision(
     }
 }
 
+fn resolve_cwd(root: &Path, cwd: &str) -> anyhow::Result<std::path::PathBuf> {
+    let path = Path::new(cwd);
+    let checked = if path.is_absolute() {
+        let display = crate::terminal::console_path(path);
+        let project = crate::terminal::console_path(root);
+        let outside = || crate::errors::error(ErrorCode::OutsideProject, "cwd 必须位于项目内");
+        // Compare only the project prefix, including Windows short-name aliases.
+        // The unmodified suffix must still pass the sandbox's per-component checks.
+        let mut parts = display.components();
+        if parts.clone().next() != project.components().next() {
+            return Err(outside());
+        }
+        let prefix: std::path::PathBuf =
+            parts.by_ref().take(project.components().count()).collect();
+        if prefix != project && !prefix.canonicalize().is_ok_and(|p| p == root) {
+            return Err(outside());
+        }
+        let relative = parts.as_path();
+        files::resolve_path(
+            root,
+            if relative.as_os_str().is_empty() {
+                "."
+            } else {
+                relative
+                    .to_str()
+                    .ok_or_else(|| crate::errors::error(ErrorCode::InvalidCwd, "cwd 编码无效"))?
+            },
+        )?
+    } else {
+        files::resolve_path(root, cwd)?
+    };
+    crate::errors::require(
+        checked.is_dir(),
+        ErrorCode::InvalidCwd,
+        "cwd 必须为项目内已有目录",
+    )?;
+    Ok(checked.canonicalize()?)
+}
+
 pub async fn execute(
     app: &Application,
     handle: &session::SessionHandle,
@@ -224,19 +263,7 @@ pub async fn execute(
     )?;
     let idle_timeout = idle_timeout();
     let root = handle.owner.lock().await.project.clone();
-    let cwd = {
-        let relative = request.cwd;
-        tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-            let cwd = files::resolve_path(&root, &relative)?;
-            crate::errors::require(
-                cwd.is_dir(),
-                ErrorCode::InvalidCwd,
-                "cwd 必须为项目内已有目录",
-            )?;
-            Ok(cwd.canonicalize()?)
-        })
-        .await??
-    };
+    let cwd = tokio::task::spawn_blocking(move || resolve_cwd(&root, &request.cwd)).await??;
     let id = approval::CommandId::new();
     let binding = {
         let mut owner = handle.owner.lock().await;
@@ -460,6 +487,30 @@ pub async fn read_output(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn absolute_cwd_stays_in_project() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let sub = root.join("sub dir");
+        std::fs::create_dir(&sub)?;
+        assert_eq!(super::resolve_cwd(&root, &sub.to_string_lossy())?, sub);
+        assert_eq!(
+            super::resolve_cwd(
+                &root,
+                &crate::terminal::console_path(&root).to_string_lossy()
+            )?,
+            root
+        );
+        assert!(
+            super::resolve_cwd(
+                &root,
+                &root.parent().expect("temporary parent").to_string_lossy()
+            )
+            .is_err()
+        );
+        assert!(super::resolve_cwd(&root, "../").is_err());
+        Ok(())
+    }
     use super::*;
 
     #[test]

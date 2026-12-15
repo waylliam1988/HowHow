@@ -239,6 +239,53 @@ pub fn read_file(
     read_lines_from_bytes(root, run_id, request, &bytes)
 }
 
+pub(super) fn preview_large_file(
+    root: &Path,
+    path: &Path,
+    request: &ReadRequest,
+    size: u64,
+) -> anyhow::Result<ToolExecution> {
+    use std::io::{BufRead, BufReader, Read};
+    crate::errors::require(
+        request.offset == 1,
+        ErrorCode::InvalidOffset,
+        "文件超过 8 MiB，仅支持从首行预览，请传 offset=1",
+    )?;
+    crate::errors::require(
+        (1..=MAX_READ_LINES).contains(&request.limit),
+        ErrorCode::InvalidLimit,
+        "limit 为 1..2000 行",
+    )?;
+    let mut reader = BufReader::new(std::fs::File::open(path)?.take(MAX_READ_BYTES as u64));
+    let mut bytes = Vec::new();
+    let mut lines = 0;
+    for _ in 0..request.limit {
+        let start = bytes.len();
+        if reader.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+        if !bytes.ends_with(b"\n") {
+            bytes.truncate(start);
+            break;
+        }
+        lines += 1;
+    }
+    crate::errors::require(
+        lines > 0,
+        ErrorCode::LineTooLong,
+        "大文件前 50 KiB 内没有完整文本行，无法预览",
+    )?;
+    validate_text_bytes(&bytes)?;
+    let mut execution = ToolExecution::new(
+        json!({"path":request.path,"content":std::str::from_utf8(&bytes)?,
+        "range":{"start_line":1,"end_line":lines},"file_bytes":size,"complete":false,
+        "unit":"lines","truncation":"large_file","notice":"文件超过 8 MiB，仅预览开头，不支持编辑或删除。"}),
+    );
+    execution.metadata.instruction_changes =
+        serde_json::from_value(instructions_for(root, &request.path)?)?;
+    Ok(execution)
+}
+
 pub(super) fn read_lines_from_bytes(
     root: &Path,
     run_id: &RunId,
@@ -495,7 +542,7 @@ pub fn tool_schemas() -> Value {
             "run",
             "执行 PowerShell，留存输出和退出码。非交互模式不要启动常驻服务，长脚本建议定期打印进度。只有需要用户在终端输入时才用 interactive。",
             json!({"command":{"type":"string","description":"PowerShell 命令原文"},
-                "cwd":{"type":"string","default":".","description":"项目内已有目录"},
+                "cwd":{"type":"string","default":".","description":"项目内已有目录，优先使用相对路径"},
                 "mode":{"type":"string","enum":["noninteractive","interactive"],"default":"noninteractive"}}),
             vec!["command"],
         ),
@@ -521,7 +568,7 @@ pub fn tool_schemas() -> Value {
             json!({"path":{"type":"string"},"pattern":{"type":"string"},"regex":{"type":"boolean","default":search_regex_default()},
                 "ignore_case":{"type":"boolean","default":false},
                 "glob":{"type":"string","description":"*.rs 匹配任意深度的文件名；含 / 时相对于搜索目录"},
-                "context":{"type":"integer","minimum":0,"maximum":5,"default":0},
+                "context":{"type":"integer","minimum":0,"maximum":MAX_SEARCH_CONTEXT,"default":0},
                 "include_ignored":{"type":"boolean","default":false,"description":"搜索 .gitignore 忽略的文件"},
                 "offset":page["offset"],"limit":{"type":"integer","minimum":1,"maximum":100}}),
             vec!["pattern"],
@@ -540,9 +587,9 @@ pub fn tool_schemas() -> Value {
         ),
         (
             "edit",
-            "修改本轮已读或成功写入的文件。content 完整覆盖与 replacements 二选一。完整覆盖须掌握整文件，局部替换限于已掌握范围。多项替换均匹配修改前的原文。old_string 优先精确匹配，空白兜底也须唯一。",
+            "修改本轮已读或成功写入的文件。先收到 read_file 回执，首次读取和 edit 不能同批。content 完整覆盖与 replacements 二选一。完整覆盖须掌握整文件，局部替换限于已掌握范围。多项替换均匹配修改前的原文。old_string 优先精确匹配，空白兜底也须唯一。",
             json!({"path":{"type":"string"},
-                "content":{"type":"string"},"replacements":{"type":"array","items":{"type":"object",
+                "content":{"type":"string"},"replacements":{"type":"array","minItems":1,"maxItems":100,"items":{"type":"object",
                     "properties":{"old_string":{"type":"string"},"new_string":{"type":"string"}},
                     "required":["old_string","new_string"],"additionalProperties":false}}}),
             vec!["path"],

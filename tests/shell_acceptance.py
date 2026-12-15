@@ -113,6 +113,31 @@ class ShellAcceptance(unittest.TestCase):
         f.start()
         return f
 
+    def test_progress_hints_reach_model_without_blocking_tools(self):
+        f = fixture([])
+        self.addCleanup(f.close)
+        test = {'path': 'test_example.py', 'content': 'before'}
+        script = "Write-Output 'FAILED test_example.py::sample - error'; Write-Output '1 failed in 0.1s'; exit 1"
+        run = ('run', {'command': script, 'cwd': str(f.project)})
+        f.tool_batches = [
+            [('write_file', test)],
+            [run], [('read_file', {'path': test['path']}), run], [('read_file', {'path': test['path']}), run],
+            [('edit', {'path': test['path'], 'old_string': 'before', 'new_string': 'after'})],
+            [('write_file', {'path': f'debug{i}.py', 'content': 'pass'}) for i in range(3)],
+        ]
+        f.client.call(f'/api/sessions/{f.sid}/permission', 'allow_commands', 'PUT')
+        f.start()
+        final = f.client.wait_finished(f.sid)
+        self.assertEqual(final['runs'][-1]['state']['outcome'], 'completed', final['runs'][-1]['error'])
+        receipts = {m['tool_call_id']: m['content'] for m in f.requests[-1]['messages'] if m['role'] == 'tool'}
+        self.assertNotIn('持续失败', receipts['call-2-0'])
+        self.assertIn('持续失败 1', receipts['call-3-1'])
+        self.assertIn('连续三次', receipts['call-4-1'])
+        self.assertIn('退出码 1', receipts['call-4-1'])
+        self.assertIn('验收要求', receipts['call-5-0'])
+        self.assertNotIn('调试脚本', receipts['call-6-1'])
+        self.assertIn('调试脚本', receipts['call-6-2'])
+
     def test_fifth_identical_command_stops_after_saving_receipt(self):
         f = fixture([])
         self.addCleanup(f.close)

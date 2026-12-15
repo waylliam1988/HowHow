@@ -16,6 +16,7 @@ use std::{
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 32 * 1024;
 const MAX_READ_LINES: usize = 2000;
+const MAX_SEARCH_CONTEXT: usize = 20;
 const MAX_READ_BYTES: usize = 50 * 1024;
 
 const EXCLUDED_DIRECTORIES: &[&str] = &[".git", "target", "node_modules", ".venv", "__pycache__"];
@@ -204,6 +205,11 @@ pub fn decode_tool_args(
         .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("参数必须为 JSON 对象"))?;
     let mut repairs = Vec::new();
+    crate::errors::require(
+        name != "run" || !map.contains_key("timeout_seconds"),
+        ErrorCode::InvalidCommand,
+        "run 不支持 timeout_seconds，请移除此参数。长任务请定期输出进度。",
+    )?;
     if let Some(path) = map.remove("filePath") {
         crate::errors::require(
             !map.contains_key("path"),
@@ -391,7 +397,11 @@ pub fn execute(
     let (mut result, reference) = match request {
         ToolRequest::Glob(request) => (glob_paths(root, &request, data_dir)?, None),
         ToolRequest::ReadFile(request) => {
-            let bytes = path_diagnostic::model_read_bytes(root, &request.path, data_dir)?;
+            let (path, meta) = path_diagnostic::model_read_target(root, &request.path, data_dir)?;
+            if meta.is_file() && meta.len() > MAX_FILE_BYTES as u64 {
+                return tools::preview_large_file(root, &path, &request, meta.len());
+            }
+            let bytes = sandbox::read_bytes_with_metadata(&path, &meta)?;
             if let Some(format) = crate::image_resize::supported_format(&bytes) {
                 let directory = image_directory.ok_or_else(|| {
                     crate::errors::error(ErrorCode::UnsupportedImage, "当前模型未启用视觉能力")

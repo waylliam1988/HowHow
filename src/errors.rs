@@ -141,6 +141,7 @@ error_codes! {
         InvalidQuery,
         InvalidRegex,
         InvalidReplacement,
+        IdenticalReplacement,
         InvalidReplacements,
         InvalidRetry,
         InvalidSearch,

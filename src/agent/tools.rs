@@ -373,6 +373,12 @@ pub(super) async fn execute_tool_batch(
                     execution.metadata.instruction_changes.clear();
                 }
                 if matches!(name.as_str(), "edit" | "write_file" | "delete_file") {
+                    if execution.result["notice"].is_null()
+                        && let Some(hint) =
+                            super::feedback::edit_hint(&owner, run_id, &execution.result)
+                    {
+                        execution.result["notice"] = json!(hint);
+                    }
                     stop = stop.or(progress
                         .observe_edit(&mut execution.result, edit_intent)
                         .err());
@@ -385,6 +391,9 @@ pub(super) async fn execute_tool_batch(
                         .find(|command| &command.id == id)
                 {
                     let count = progress.observe_command(command);
+                    if let Some(hint) = super::feedback::command_hint(command, &owner.commands) {
+                        execution.result["command_hint"] = json!(hint);
+                    }
                     if count >= 5 {
                         let notice = "本轮已五次执行相同命令，退出状态和输出相同，已停止。";
                         execution.result["repeat_notice"] = json!(notice);

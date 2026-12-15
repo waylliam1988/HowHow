@@ -164,9 +164,11 @@ pub fn search_files(
     data_dir: Option<&ProtectedDataDir>,
 ) -> anyhow::Result<Value> {
     crate::errors::require(
-        (1..=100).contains(&request.limit) && request.offset <= MAX_OFFSET && request.context <= 5,
+        (1..=100).contains(&request.limit)
+            && request.offset <= MAX_OFFSET
+            && request.context <= MAX_SEARCH_CONTEXT,
         ErrorCode::InvalidPage,
-        "limit 为 1..100，offset 不超过 100000，context 为 0..5",
+        format!("limit 为 1..100，offset 不超过 {MAX_OFFSET}，context 为 0..{MAX_SEARCH_CONTEXT}"),
     )?;
     crate::errors::require(
         !request.pattern.is_empty() && request.pattern.len() <= 4096,

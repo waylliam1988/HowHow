@@ -379,6 +379,14 @@ pub fn prepare(
         } else {
             NormalizedView::new(new_bytes)?
         };
+        if old.text == new.text {
+            let mut problem = error(
+                ErrorCode::IdenticalReplacement,
+                "old_string 与 new_string 规范化后完全相同。请提供有差异的替换或移除此项，整次编辑未写入。",
+            );
+            problem.replacement_index = Some(index);
+            return Err(problem);
+        }
         let new = match span.kind {
             EditMatchKind::UniformSpaceIndent { delta } => align_indent(&new.text, delta)?,
             _ => new.text,
@@ -397,6 +405,8 @@ pub fn prepare(
                 .count()
                 + 1,
             end_line: view.text[..span.end]
+                .strip_suffix('\n')
+                .unwrap_or(&view.text[..span.end])
                 .bytes()
                 .filter(|byte| *byte == b'\n')
                 .count()
@@ -438,6 +448,19 @@ mod tests {
             old_string: old.into(),
             new_string: new.into(),
         }
+    }
+
+    #[test]
+    fn identical_replacement_reports_index_and_newline_normalization() {
+        let source = b"a\nb\n";
+        let err = prepare(
+            source,
+            &[replacement("a", "x"), replacement("b\n", "b\r\n")],
+            std::slice::from_ref(&(0..source.len())),
+        )
+        .expect_err("identical normalized replacement");
+        assert_eq!(err.code, ErrorCode::IdenticalReplacement);
+        assert_eq!(err.replacement_index, Some(1));
     }
 
     #[test]

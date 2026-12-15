@@ -635,9 +635,10 @@ def browser_stops():
                         reports.append({'case': mode, 'terminal_without_sse': True, 'disabled_svg_hidden': True})
                     assert not errors, errors
                 finally:
+                    # HTTP 204 tells EventSource not to reconnect during teardown.
                     for route in held:
                         try:
-                            route.abort()
+                            route.fulfill(status=204)
                         except Exception:
                             pass
                     page.wait_for_timeout(30)

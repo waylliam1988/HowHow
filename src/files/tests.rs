@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn oversized_preview_is_bounded_and_grants_no_read_reference() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let path = root.join("big.txt");
+    std::fs::write(&path, "中文\r\nsecond\n")?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len(MAX_FILE_BYTES as u64 + 1)?;
+    let preview = |offset| {
+        execute(
+            &root,
+            &RunId::new(),
+            ToolRequest::ReadFile(ReadRequest {
+                path: "big.txt".into(),
+                offset,
+                limit: 1,
+            }),
+            None,
+            None,
+        )
+    };
+    let result = preview(1)?;
+    assert!(result.references.is_empty());
+    assert_eq!(result.result["content"], "中文\r\n");
+    assert_eq!(result.result["truncation"], "large_file");
+    assert!(preview(2).is_err());
+    assert!(read_bytes(&path).is_err());
+    Ok(())
+}
+
+#[test]
 fn windows_device_names_include_superscript_digits() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
@@ -1023,7 +1055,8 @@ fn grep_options_inherit_project_ignores_and_merge_context() -> anyhow::Result<()
         search(json!({"path":"src/hidden","pattern":"A.B","include_ignored":true,"limit":1}))?;
     assert_eq!(included["matches"][0]["path"], "src/hidden/never.rs");
     assert!(search(json!({"pattern":"A.B","glob":"../*.rs"})).is_err());
-    assert!(search(json!({"pattern":"A.B","context":6})).is_err());
+    assert!(search(json!({"pattern":"A.B","context":20})).is_ok());
+    assert!(search(json!({"pattern":"A.B","context":21})).is_err());
     let (ToolRequest::Search(request), _) =
         decode_tool_args("grep", r#"{"pattern":"a","context":"2"}"#)?
     else {

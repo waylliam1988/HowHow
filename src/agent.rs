@@ -7,6 +7,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 mod context_maintenance;
+mod feedback;
 mod tools;
 
 use context_maintenance::{ContextMaintenance, PreparedRequest, prepare_request_context};

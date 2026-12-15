@@ -92,6 +92,17 @@ pub struct CommandRecord {
 }
 
 impl CommandRecord {
+    pub(crate) fn exit_code(&self) -> Option<i32> {
+        match self.state {
+            CommandState::Finished {
+                outcome: CommandOutcome::Exited { code },
+            } => code,
+            _ => None,
+        }
+    }
+}
+
+impl CommandRecord {
     pub fn succeeded(&self) -> bool {
         matches!(
             self.state,

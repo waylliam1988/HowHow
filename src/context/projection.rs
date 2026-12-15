@@ -80,11 +80,18 @@ pub(super) fn wire_message(
                         if call_id.is_empty() || name.is_empty() {
                             continue;
                         }
-                        calls.push(json!({"id":call_id,"type":"function",
-                            "function":{"name":name,"arguments":arguments}}));
                         let result = result.clone().unwrap_or_else(|| json!({"error":{
                             "code":"Interrupted","message":"此工具未执行完成，不得重放或推断成功。"}}));
                         let is_reduced = output_id.as_ref().is_some_and(|id| reduced.contains(id));
+                        let omit_arguments =
+                            is_reduced && large_write(name, state, &result, arguments);
+                        let reduce_receipt = is_reduced && !omit_arguments;
+                        let projected = omit_arguments.then(|| {
+                            json!({"path":result["path"],"content":"[历史写入参数已省略，勿重放]"}).to_string()
+                        });
+                        let arguments = projected.as_ref().unwrap_or(arguments);
+                        calls.push(json!({"id":call_id,"type":"function",
+                            "function":{"name":name,"arguments":arguments}}));
                         let image = metadata.as_ref().and_then(|meta| meta.image.as_ref());
                         let result = if let Some(image) = image {
                             let mut result = result;
@@ -109,13 +116,13 @@ pub(super) fn wire_message(
                                 result["notice"] = json!("当前连接以文本模式处理这张历史图片。");
                             }
                             result
-                        } else if is_reduced {
+                        } else if reduce_receipt {
                             reduce_result(&result, output_id.as_deref().unwrap_or(""), state)
                         } else {
                             result
                         };
                         results.push(json!({"role":"tool","tool_call_id":call_id,
-                            "content":render_tool_content(name, state, result, is_reduced)}));
+                            "content":render_tool_content(name, state, result, reduce_receipt)}));
                     }
                 }
             }
@@ -154,6 +161,16 @@ fn render_tool_content(
         && result["kind"] != "image"
         && let Some(path) = result["path"].as_str()
     {
+        if name == "read_file"
+            && result["truncation"] == "large_file"
+            && let (Some(body), Some(notice)) =
+                (result["content"].as_str(), result["notice"].as_str())
+        {
+            return format!(
+                "{path} · 第 1–{} 行 · {notice}\n\n{body}",
+                result["range"]["end_line"]
+            );
+        }
         if name == "read_file"
             && let (Some(body), Some(first), Some(last), Some(total)) = (
                 result["content"].as_str(),
@@ -196,7 +213,29 @@ fn render_tool_content(
                 if matches.len() == 1 && matches[0]["kind"] == "full_content" {
                     format!("已覆盖 {path} 全文")
                 } else {
-                    format!("已编辑 {path}（{} 处替换）", matches.len())
+                    let mut receipt = format!("已编辑 {path}（{} 处替换）", matches.len());
+                    let lines = matches
+                        .iter()
+                        .filter_map(|item| {
+                            let start = item["start_line"].as_u64()?;
+                            let end = item["end_line"].as_u64()?;
+                            Some(if start == end {
+                                start.to_string()
+                            } else {
+                                format!("{start}–{end}")
+                            })
+                        })
+                        .take(8)
+                        .collect::<Vec<_>>();
+                    if !lines.is_empty() {
+                        let _ = write!(
+                            receipt,
+                            "，原文第 {} 行{}",
+                            lines.join("、"),
+                            if matches.len() > 8 { "等" } else { "" }
+                        );
+                    }
+                    receipt
                 }
             }),
             _ => None,
@@ -271,6 +310,93 @@ fn reduce_result(result: &Value, output_id: &str, state: &session::ToolState) ->
     reduced
 }
 
+fn recovery_note(owner: &session::Session, message: &session::Message) -> Option<String> {
+    use session::{RunOutcome, RunState};
+    if message.delivery.is_some() {
+        return None;
+    }
+    let text = message.text();
+    let task = text.trim_start();
+    if !task.starts_with("继续")
+        && !task.starts_with("接着")
+        && !matches!(
+            task.split_whitespace()
+                .next()?
+                .to_ascii_lowercase()
+                .as_str(),
+            "continue" | "resume"
+        )
+    {
+        return None;
+    }
+    let prior = owner
+        .runs
+        .windows(2)
+        .find(|pair| pair[1].id == message.run_id)?
+        .first()?;
+    let cause = match prior.state {
+        RunState::Finished {
+            outcome: RunOutcome::Failed,
+        } => "失败",
+        RunState::Finished {
+            outcome: RunOutcome::Cancelled,
+        } => "取消",
+        RunState::Finished {
+            outcome: RunOutcome::Interrupted,
+        } => "中断",
+        _ => return None,
+    };
+    let mut note = format!("上轮{cause}，本轮修改前请重新 read_file，不要自动重放命令。");
+    if let Some(error) = &prior.error {
+        let _ = write!(
+            note,
+            "\n停止原因 {}",
+            error.lines().next()?.chars().take(160).collect::<String>()
+        );
+    }
+    if prior.undo.is_some() {
+        note.push_str("\n上轮执行过撤回，请重新核对工作区。");
+    } else if !prior.files.is_empty() {
+        let paths = prior
+            .files
+            .iter()
+            .take(6)
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>();
+        let _ = write!(
+            note,
+            "\n涉及 {} 个文件（需复核） {}",
+            prior.files.len(),
+            paths.join("、")
+        );
+    }
+    let mut seen = HashSet::new();
+    for cmd in owner
+        .commands
+        .iter()
+        .rev()
+        .filter(|cmd| cmd.run_id == prior.id)
+    {
+        let Some(code) = cmd.exit_code() else {
+            continue;
+        };
+        if !seen.insert((&cmd.binding.cwd, &cmd.binding.command, cmd.binding.mode)) || code == 0 {
+            continue;
+        }
+        let command = cmd.binding.command.chars().take(100).collect::<String>();
+        let _ = write!(note, "\n上轮最近失败命令（退出码 {code}） {command}");
+        if cmd.output.saved_bytes > 0 {
+            let _ = write!(
+                note,
+                "\n日志 read_output {}",
+                json!({"output_id":cmd.output_id})
+            );
+        }
+        break;
+    }
+    Some(note)
+}
+
 fn wire_context_message(
     owner: &session::Session,
     message: &session::Message,
@@ -278,11 +404,16 @@ fn wire_context_message(
     image_directory: Option<&Path>,
 ) -> Vec<Value> {
     if message.role == session::Role::User {
-        vec![crate::attachments::wire_user(
-            owner,
-            message,
-            image_directory,
-        )]
+        let mut user = crate::attachments::wire_user(owner, message, image_directory);
+        if let Some(note) = recovery_note(owner, message) {
+            let extra = format!("\n\n[HowHow 恢复记录]\n{note}");
+            match &mut user["content"] {
+                Value::String(text) => text.push_str(&extra),
+                Value::Array(parts) => parts.push(json!({"type":"text","text":extra})),
+                _ => {}
+            }
+        }
+        vec![user]
     } else {
         wire_message(message, reduced, image_directory)
     }
@@ -589,6 +720,36 @@ fn file_ledger(checkpoint: &ContextCheckpoint, index: &CheckpointIndex<'_>) -> S
     ledger
 }
 
+fn large_write(name: &str, state: &session::ToolState, result: &Value, arguments: &str) -> bool {
+    matches!(state, session::ToolState::Ok)
+        && matches!(
+            (name, result["status"].as_str()),
+            ("edit", Some("modified")) | ("write_file", Some("created"))
+        )
+        && result["path"].is_string()
+        && arguments.len() >= 4096
+}
+
+fn smaller_receipt(
+    name: &str,
+    state: &session::ToolState,
+    result: &Value,
+    id: &str,
+    stale: bool,
+) -> bool {
+    let size = render_tool_content(name, state, result.clone(), false)
+        .chars()
+        .count();
+    if !stale && size < 2400 {
+        return false;
+    }
+    let reduced = reduce_result(result, id, state);
+    render_tool_content(name, state, reduced, true)
+        .chars()
+        .count()
+        < size
+}
+
 pub fn reduce_old_outputs(
     session: &mut session::Session,
     minimum: usize,
@@ -598,38 +759,52 @@ pub fn reduce_old_outputs(
     let spans = closed_spans(session, None);
     let latest_tool = spans.iter().rposition(|span| span.has_tools);
     let mut outputs = Vec::new();
-    for (index, span) in spans.iter().enumerate().take(spans.len().saturating_sub(2)) {
-        if Some(index) == latest_tool || span.checkpoint.is_some() {
+    // Walk backwards so a successful later mutation supersedes only earlier reads.
+    let mut changed = HashSet::new();
+    for (index, span) in spans.iter().enumerate().rev() {
+        if span.checkpoint.is_some() {
             continue;
         }
-        for block in span.message.blocks.iter() {
-            if let session::BlockContent::Tool {
+        for block in span.message.blocks.iter().rev() {
+            let session::BlockContent::Tool {
                 output_id: Some(id),
                 result: Some(result),
                 name,
                 state,
                 metadata,
+                arguments,
                 ..
             } = &block.content
-                && matches!(state, session::ToolState::Ok | session::ToolState::Error)
-                && ((image_directory.is_some()
-                    && metadata.as_ref().is_some_and(|meta| meta.image.is_some()))
-                    || {
-                        let size = render_tool_content(name, state, result.clone(), false)
-                            .chars()
-                            .count();
-                        size >= 2400
-                            && render_tool_content(
-                                name,
-                                state,
-                                reduce_result(result, id, state),
-                                true,
-                            )
-                            .chars()
-                            .count()
-                                < size
-                    })
-                && !session.projection.reduced_output_ids.contains(id)
+            else {
+                continue;
+            };
+            if !matches!(state, session::ToolState::Ok | session::ToolState::Error) {
+                continue;
+            }
+            let path = result["path"]
+                .as_str()
+                .map(|s| s.replace('\\', "/").trim_start_matches("./").to_owned());
+            if *state == session::ToolState::Ok
+                && matches!(
+                    result["status"].as_str(),
+                    Some("modified" | "created" | "deleted")
+                )
+                && let Some(path) = &path
+            {
+                changed.insert(path.clone());
+            }
+            if Some(index) == latest_tool
+                || index >= spans.len().saturating_sub(2)
+                || session.projection.reduced_output_ids.contains(id)
+            {
+                continue;
+            }
+            let stale = name == "read_file" && path.is_some_and(|p| changed.contains(&p));
+            let image = image_directory.is_some()
+                && metadata.as_ref().is_some_and(|meta| meta.image.is_some());
+            if image
+                || large_write(name, state, result, arguments)
+                || smaller_receipt(name, state, result, id, stale)
             {
                 outputs.push(id.clone());
             }
@@ -638,7 +813,10 @@ pub fn reduce_old_outputs(
     if outputs.len() < minimum {
         return false;
     }
-    session.projection.reduced_output_ids.extend(outputs);
+    session
+        .projection
+        .reduced_output_ids
+        .extend(outputs.into_iter().rev());
     true
 }
 #[derive(Clone)]

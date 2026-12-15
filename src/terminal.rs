@@ -730,7 +730,7 @@ pub async fn run_agent(
 
 // PowerShell treats verbatim drive paths as UNC paths during module discovery.
 // The sandbox has already resolved the path before it reaches the process boundary.
-fn console_path(path: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn console_path(path: &std::path::Path) -> std::path::PathBuf {
     let path = path.to_string_lossy();
     if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
         return std::path::PathBuf::from(format!(r"\\{unc}"));

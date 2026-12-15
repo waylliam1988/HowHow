@@ -33,13 +33,10 @@ class EditModel(MockModel):
         if fixture.mode == 'repeat-unchanged':
             calls = {
                 1: [('original', 'read_file', {'path': 'sample.py'})],
-                2: [('unchanged-1', 'edit', {'path': 'sample.py', 'old_string': 'return 1',
-                                            'new_string': 'return 1'})],
+                2: [('unchanged-1', 'edit', {'path': 'sample.py', 'content': ORIGINAL.decode()})],
                 3: [('reread', 'read_file', {'path': './sample.py'})],
-                4: [('unchanged-2', 'edit', {'filePath': './sample.py', 'replacements': [
-                    {'old_string': 'return 1', 'new_string': 'return 1'}]})],
-                5: [('unchanged-3', 'edit', {'path': 'sample.py', 'old_string': 'return 1',
-                                            'new_string': 'return 1'}),
+                4: [('unchanged-2', 'edit', {'filePath': './sample.py', 'content': ORIGINAL.decode()})],
+                5: [('unchanged-3', 'edit', {'path': 'sample.py', 'content': ORIGINAL.decode()}),
                     ('must-stop', 'write_file', {'path': 'unexpected.txt', 'content': 'unexecuted'})],
             }.get(number, [])
         elif fixture.mode == 'protected-data':
@@ -64,8 +61,8 @@ class EditModel(MockModel):
             elif number in (2, 4):
                 calls = [('attempt', 'edit', edit)]
             elif number == 3:
-                error = json.loads(request['messages'][-1]['content'])['error']
-                calls = [('recover', 'read_file', error['next_action']['arguments'])]
+                receipt = request['messages'][-1]['content']
+                calls = [('recover', 'read_file', json.loads(receipt.split('下一步 read_file ')[1]))]
         elif fixture.mode == 'path-recovery':
             if number == 1:
                 calls = [
@@ -76,12 +73,12 @@ class EditModel(MockModel):
                     ('parent-read', 'read_file', {'path': 'src/Componets/ui.ts'}),
                 ]
             elif number == 2:
-                errors = {message['tool_call_id']: json.loads(message['content'])['error']
+                errors = {message['tool_call_id']: message['content']
                           for message in request['messages'] if message['role'] == 'tool'}
-                candidate = errors['typo']['candidates'][0]
-                action = errors['directory']['next_action']
+                candidate = errors['typo'].split('候选路径 ')[1].splitlines()[0]
+                action = json.loads(errors['directory'].split('下一步 glob ')[1])
                 calls = [('correct', 'read_file', {'path': candidate}),
-                         ('list', action['tool'], action['arguments']),
+                         ('list', 'glob', action),
                          ('premature', 'edit', {'path': candidate, 'content': 'forbidden'})]
             elif number == 3:
                 calls = [('edit-correct', 'edit', {'path': 'src/config.ts',
@@ -388,7 +385,7 @@ class MutationAcceptance(unittest.TestCase):
                            for message in request['messages']
                            if message['role'] == 'tool' and message['tool_call_id'] == 'edit']
         self.assertTrue(request_results)
-        self.assertTrue(all(result == '已编辑 sample.py（1 处替换）' for result in request_results))
+        self.assertTrue(all(result == '已编辑 sample.py（1 处替换），原文第 2 行' for result in request_results))
         page = self.client.call(f'/api/sessions/{f.sid}/outputs', {
             'output_id': first_edit['output_id'], 'offset': 0, 'limit': 16384,
         })

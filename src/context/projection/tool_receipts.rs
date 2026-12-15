@@ -30,7 +30,7 @@ pub(super) fn render(name: &str, state: &ToolState, result: &Value) -> Option<St
         return run(result);
     }
     if !matches!(state, ToolState::Ok) || !result["error"].is_null() {
-        return None;
+        return diagnostic(&result["error"]);
     }
     match name {
         "glob" => glob(result),
@@ -38,6 +38,61 @@ pub(super) fn render(name: &str, state: &ToolState, result: &Value) -> Option<St
         "read_output" => read_output(result),
         _ => None,
     }
+}
+
+fn diagnostic(error: &Value) -> Option<String> {
+    let code = error["code"].as_str()?;
+    if !matches!(
+        code,
+        "NotFound" | "ParentMissing" | "WrongType" | "IdenticalReplacement"
+    ) && error.get("replacement_index").is_none()
+        && error.get("next_action").is_none()
+        && error.get("candidates").is_none()
+    {
+        return None;
+    }
+    let mut text = format!("{code} · {}", error["message"].as_str()?);
+    if let Some(index) = error["replacement_index"].as_u64() {
+        let _ = write!(text, "\n第 {} 项替换（索引 {index}）", index + 1);
+    }
+    if let Some(paths) = error["candidates"].as_array() {
+        for path in paths {
+            let _ = write!(text, "\n候选路径 {}", path.as_str()?);
+        }
+    }
+    if let Some(lines) = error["candidate_lines"].as_array() {
+        let _ = write!(
+            text,
+            "\n候选行 {}",
+            lines
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("、")
+        );
+    }
+    if let Some(context) = error["context"].as_array() {
+        for window in context {
+            let _ = write!(
+                text,
+                "\n第 {}–{} 行\n{}",
+                window["start_line"],
+                window["end_line"],
+                window["content"].as_str()?
+            );
+        }
+    }
+    if let Some(hint) = error["hint"].as_str() {
+        let _ = write!(text, "\n{hint}");
+    }
+    if let Some(tool) = error["next_action"]["tool"].as_str() {
+        let _ = write!(
+            text,
+            "\n下一步 {tool} {}",
+            error["next_action"]["arguments"]
+        );
+    }
+    Some(text)
 }
 
 fn run(result: &Value) -> Option<String> {
@@ -70,6 +125,9 @@ fn run(result: &Value) -> Option<String> {
         "CommandFailed · "
     };
     let mut content = format!("run · {error}{status}");
+    if let Some(hint) = result["command_hint"].as_str() {
+        let _ = write!(content, "\n[提示：{hint}]");
+    }
     let binary = looks_binary(tail) || head.is_some_and(looks_binary);
     if binary {
         content.push_str("\n\n[输出疑似包含二进制或大量不可解码控制字符，已省略预览以避免污染上下文。如需检查请改用文本过滤命令。]");
@@ -180,6 +238,16 @@ fn grep(result: &Value) -> Option<String> {
         "（搜索未完成）"
     };
     let mut content = format!("{} 条命中{status}", matches.len());
+    if matches.is_empty() {
+        if let Some(count) = result["scanned_files"].as_u64() {
+            let _ = write!(content, "，已扫描 {count} 个文件");
+        }
+        if let Some(skipped) = result["skipped"].as_object() {
+            for (reason, count) in skipped {
+                let _ = write!(content, "\n跳过 {reason} {count} 项");
+            }
+        }
+    }
     if complete
         && matches.is_empty()
         && result["regex"] == true
@@ -210,6 +278,11 @@ fn grep(result: &Value) -> Option<String> {
                 row["content"].as_str()?
             );
             last = Some(line);
+        }
+        if matches.len() <= 3 {
+            let first = groups[path].iter().find(|(_, (_, matched))| *matched)?.0;
+            let args = serde_json::json!({"path":path,"offset":first.saturating_sub(20).max(1),"limit":80});
+            let _ = write!(content, "\n查看首处附近 read_file {args}");
         }
     }
     if let Some(reason) = result["truncation"].as_str() {

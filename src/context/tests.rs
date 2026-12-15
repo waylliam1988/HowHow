@@ -422,8 +422,103 @@ fn text_read_is_exact_in_both_model_protocols_and_saved_result_stays_structured(
     *state = session::ToolState::Error;
     *result = Some(json!({"error":{"code":"NotFound","message":"missing"}}));
     let error = super::projection::wire_message(&message, &[], None);
-    let receipt: Value = serde_json::from_str(error[1]["content"].as_str().expect("tool content"))?;
-    assert_eq!(receipt["error"]["code"], "NotFound");
+    assert_eq!(error[1]["content"], "NotFound · missing");
+    Ok(())
+}
+
+#[test]
+fn continuation_reports_failure_without_changing_user_text() {
+    let (mut data, _, _) = fixture();
+    let mut next = data.runs[0].clone();
+    data.runs[0].state = session::RunState::Finished {
+        outcome: session::RunOutcome::Failed,
+    };
+    data.runs[0].error = Some("RepeatedEdit".into());
+    next.id = session::RunId::new();
+    let id = next.id.clone();
+    data.runs.push(next);
+    data.messages.push(session::Message::user(
+        session::MessageId::new(),
+        id.clone(),
+        "继续".into(),
+        false,
+    ));
+    let messages = build_messages(&data, &id, "", "", false, None);
+    assert!(
+        messages.last().expect("continuation")["content"]
+            .as_str()
+            .expect("plain user text")
+            .contains("RepeatedEdit")
+    );
+    assert_eq!(
+        data.messages.last().expect("original message").text(),
+        "继续"
+    );
+    data.runs[0].state = session::RunState::Finished {
+        outcome: session::RunOutcome::Completed,
+    };
+    assert_eq!(
+        build_messages(&data, &id, "", "", false, None)
+            .last()
+            .expect("continuation after completion")["content"],
+        "继续"
+    );
+}
+
+#[test]
+fn large_write_arguments_shrink_only_on_batch_reduction() -> anyhow::Result<()> {
+    for (name, status) in [("edit", "modified"), ("write_file", "created")] {
+        let (mut data, run, _) = fixture();
+        let mut write = mutation_message(&run, name, status, "sample.rs");
+        let session::BlockContent::Tool {
+            arguments,
+            output_id,
+            ..
+        } = &mut write.blocks_mut()[0].content
+        else {
+            unreachable!()
+        };
+        *arguments = json!({"path":"sample.rs","content":"x".repeat(5000)}).to_string();
+        *output_id = Some("large".into());
+        data.messages[2] = write;
+        let session::BlockContent::Tool { result, .. } =
+            &mut data.messages[1].blocks_mut()[0].content
+        else {
+            unreachable!()
+        };
+        result.as_mut().expect("read result")["content"] = json!("a".repeat(900));
+        let original = serde_json::to_value(&data.messages)?;
+        assert!(
+            serde_json::to_string(&build_messages(&data, &run, "", "", false, None))?
+                .contains(&"x".repeat(5000))
+        );
+        assert!(reduce_old_outputs(&mut data, 1, None));
+        assert!(
+            data.projection
+                .reduced_output_ids
+                .contains(&"output-0".to_string())
+        );
+        let wire = super::projection::wire_message(
+            &data.messages[2],
+            &data.projection.reduced_output_ids,
+            None,
+        );
+        let args: Value = serde_json::from_str(
+            wire[0]["tool_calls"][0]["function"]["arguments"]
+                .as_str()
+                .expect("serialized arguments"),
+        )?;
+        assert_eq!(args["path"], "sample.rs");
+        assert!(
+            args["content"]
+                .as_str()
+                .expect("omission marker")
+                .contains("已省略")
+        );
+        let anthropic = crate::anthropic::request(&json!({"messages":wire}));
+        assert_eq!(anthropic["messages"][0]["content"][0]["input"], args);
+        assert_eq!(serde_json::to_value(&data.messages)?, original);
+    }
     Ok(())
 }
 
