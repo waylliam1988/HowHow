@@ -27,6 +27,13 @@ enum TerminalState {
     Failed { message: String },
     Closing,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReaderDrain {
+    Running,
+    Eof,
+    Error,
+}
+
 struct Output {
     digest: Sha256,
     start: u64,
@@ -44,7 +51,7 @@ struct Terminal {
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     state: Mutex<TerminalState>,
     output: Mutex<Output>,
-    reader_done: tokio::sync::watch::Receiver<bool>,
+    reader_done: tokio::sync::watch::Receiver<ReaderDrain>,
     #[cfg(windows)]
     tree: crate::managed_process::ProcessTree,
 }
@@ -318,7 +325,7 @@ async fn launch(
             let _ = child.kill();
             return Err(error.into());
         }
-        let (reader_done_tx, reader_done) = tokio::sync::watch::channel(false);
+        let (reader_done_tx, reader_done) = tokio::sync::watch::channel(ReaderDrain::Running);
         let terminal = Arc::new(Terminal {
             id: uuid::Uuid::new_v4().to_string(),
             session,
@@ -346,6 +353,7 @@ async fn launch(
         std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
             let mut initial_cursor_query = agent;
+            let mut drain = ReaderDrain::Eof;
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
@@ -380,9 +388,12 @@ async fn launch(
                                 target.data.drain(..remove);
                                 target.start += remove as u64;
                             }
+                        } else {
+                            drain = ReaderDrain::Error;
                         }
                     }
                     Err(error) => {
+                        drain = ReaderDrain::Error;
                         if let Ok(mut state) = output.state.lock()
                             && matches!(*state, TerminalState::Running)
                         {
@@ -394,7 +405,7 @@ async fn launch(
                     }
                 }
             }
-            let _ = reader_done_tx.send(true);
+            let _ = reader_done_tx.send(drain);
         });
         let status = terminal.clone();
         std::thread::spawn(move || {
@@ -720,11 +731,11 @@ pub async fn run_agent(
             master.take();
         }
     });
-    let _ = tokio::time::timeout(Duration::from_millis(500), async {
-        let _ = close_pty.await;
-        let mut reader_done = terminal.reader_done.clone();
-        let _ = reader_done.wait_for(|done| *done).await;
-    })
+    let drained_cleanly = wait_for_reader_drain(
+        terminal.reader_done.clone(),
+        close_pty,
+        Duration::from_millis(500),
+    )
     .await;
     let output = {
         let output = terminal
@@ -749,7 +760,7 @@ pub async fn run_agent(
         };
         (
             OutputProgress {
-                sha256: Some(output.digest.clone().finalize().into()),
+                sha256: drained_cleanly.then(|| output.digest.clone().finalize().into()),
                 received_bytes: output.start + bytes.len() as u64,
                 saved_bytes: text.len() as u64,
                 tail: text[start..].to_owned(),
@@ -768,6 +779,22 @@ pub async fn run_agent(
     })
 }
 
+async fn wait_for_reader_drain(
+    mut reader_done: tokio::sync::watch::Receiver<ReaderDrain>,
+    close_pty: impl std::future::Future<Output = Result<(), tokio::task::JoinError>>,
+    timeout: Duration,
+) -> bool {
+    tokio::time::timeout(timeout, async {
+        let _ = close_pty.await;
+        reader_done
+            .wait_for(|state| *state != ReaderDrain::Running)
+            .await
+            .is_ok_and(|state| *state == ReaderDrain::Eof)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 // PowerShell treats verbatim drive paths as UNC paths during module discovery.
 // The sandbox has already resolved the path before it reaches the process boundary.
 pub(crate) fn console_path(path: &std::path::Path) -> std::path::PathBuf {
@@ -781,6 +808,24 @@ pub(crate) fn console_path(path: &std::path::Path) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn reader_drain_only_accepts_clean_eof_within_timeout() {
+        let (tx, rx) = tokio::sync::watch::channel(ReaderDrain::Running);
+        let _ = tx.send(ReaderDrain::Eof);
+        assert!(wait_for_reader_drain(rx, async { Ok(()) }, Duration::from_millis(50)).await);
+
+        let (tx, rx) = tokio::sync::watch::channel(ReaderDrain::Running);
+        let _ = tx.send(ReaderDrain::Error);
+        assert!(!wait_for_reader_drain(rx, async { Ok(()) }, Duration::from_millis(50)).await);
+
+        let (tx, rx) = tokio::sync::watch::channel(ReaderDrain::Running);
+        drop(tx);
+        assert!(!wait_for_reader_drain(rx, async { Ok(()) }, Duration::from_millis(50)).await);
+
+        let (_tx, rx) = tokio::sync::watch::channel(ReaderDrain::Running);
+        assert!(!wait_for_reader_drain(rx, async { Ok(()) }, Duration::from_millis(20)).await);
+    }
+
     #[test]
     fn console_paths_keep_unc_identity_and_unicode_without_verbatim_drive_prefix() {
         assert_eq!(
